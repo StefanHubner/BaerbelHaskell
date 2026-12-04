@@ -1,6 +1,6 @@
 module Baerbel.Runtime.Config
   ( Global (..), User (..), Settings (..), loadSettings, loadFileSettings, loadGlobal, readGlobal, readConfig, resolveSettings
-  , setting, integerSetting, numericSetting, booleanSetting, toolDefinitions, rule, ruleSection
+  , mergeConfig, portalPort, setting, integerSetting, numericSetting, booleanSetting, toolDefinitions, rule, ruleSection
   ) where
 
 import Baerbel.Core.Config
@@ -15,6 +15,8 @@ import Baerbel.Core.Config
       baseLanguage,
       withToolSettings,
       withFileStorage,
+      Installation,
+      releaseInstallation,
       setting,
       integerSetting,
       numericSetting,
@@ -26,13 +28,17 @@ import Baerbel.Core.Error (failure)
 import Baerbel.Core.JSON ( decodeBytes )
 import Baerbel.Runtime.Error ( Result, ioResult )
 import Baerbel.Runtime.Effects (continue)
-import Data.Aeson (FromJSON)
+import Baerbel.Runtime.Storage (atomicWrite)
+import Control.Monad (join)
+import Data.Aeson (FromJSON, object, (.=))
+import Data.Char (isSpace)
 import Data.Maybe (catMaybes)
 import Data.Text (Text, unpack)
-import qualified Data.Yaml as Yaml (decodeEither')
+import qualified Data.Yaml as Yaml (decodeEither', encode)
 import System.Directory (doesFileExist)
 import System.FilePath (replaceFileName, takeDirectory, (</>))
 import qualified Data.ByteString as BS ( ByteString, readFile )
+import qualified Data.ByteString.Char8 as BS8 ( dropWhileEnd )
 
 loadSettings :: FilePath -> FilePath -> IO (Result Settings)
 loadSettings globalPath userPath = loadGlobal globalPath >>= continue (loadFileSettings globalPath userPath)
@@ -79,9 +85,29 @@ readGlobal path = do
     applyLanguages base present = foldr apply base (catMaybes present)
     apply (code, content) acc = withLanguageInstructions code acc content
 
+-- The release's global configuration followed by the installed installation block.
+mergeConfig :: FilePath -> FilePath -> FilePath -> IO (Result ())
+mergeConfig release installed target = do
+  template <- ioResult "global_config_unavailable" (BS.readFile release)
+  previous <- readYaml "installed_config" installed
+  let current = template >>= decodeYaml "global_config_invalid"
+      installation = join (releaseInstallation <$> current <*> previous)
+  continue (atomicWrite target) (withInstallation <$> template <*> installation)
+
+withInstallation :: BS.ByteString -> Installation -> BS.ByteString
+withInstallation template installation = BS8.dropWhileEnd isSpace template <> "\n\n" <> block
+  where block = Yaml.encode (object ["installation" .= installation])
+
+-- The portal's listening port, for the deployment's readiness check.
+portalPort :: FilePath -> IO (Result Int)
+portalPort path = (>>= port) <$> readGlobal path
+  where port global = rule (resolveSettings global (User mempty)) "portal" "port"
+
 readYaml :: FromJSON a => Text -> FilePath -> IO (Result a)
-readYaml name = readWith name decode
-  where decode code = either (const (Left (failure code))) Right . Yaml.decodeEither'
+readYaml name = readWith name decodeYaml
+
+decodeYaml :: FromJSON a => Text -> BS.ByteString -> Result a
+decodeYaml code = either (const (Left (failure code))) Right . Yaml.decodeEither'
 
 readConfig :: FromJSON a => Text -> FilePath -> IO (Result a)
 readConfig name = readWith name decodeBytes

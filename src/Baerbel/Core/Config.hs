@@ -3,7 +3,7 @@ module Baerbel.Core.Config where
 import Baerbel.Core.Error ( Result, failure )
 import Baerbel.Core.JSON ( camelOptions, decodeValue )
 import Data.Either ( fromRight )
-import Data.Aeson ( FromJSON(..), Options(rejectUnknownFields), Value(..), genericParseJSON, toJSON )
+import Data.Aeson ( FromJSON(..), ToJSON(..), Options(rejectUnknownFields), Value(..), genericParseJSON, genericToJSON )
 import qualified Data.Aeson.KeyMap as KeyMap
 import Data.List ( sortOn )
 import Data.Map.Strict ( Map )
@@ -12,7 +12,7 @@ import Data.Text ( Text )
 import GHC.Generics ( Generic )
 import Text.Read ( readMaybe )
 import qualified Data.Map.Strict as Map
-    ( empty, insert, lookup, union, unions, unionWith, findWithDefault, adjust, mapKeys, toList )
+    ( empty, insert, lookup, union, unions, unionWith, findWithDefault, adjust, mapKeys, toList, difference )
 import qualified Data.Text as Text ( toLower, unpack, replace, null, isPrefixOf, length )
 
 data Global = Global
@@ -65,6 +65,17 @@ data Installation = Installation
 
 instance FromJSON Installation where
   parseJSON = genericParseJSON ((camelOptions 12) {rejectUnknownFields = True})
+
+instance ToJSON Installation where
+  toJSON = genericToJSON (camelOptions 12)
+
+-- The installed block for a new release, without the environment keys the release's
+-- defaults now set, so the deploy applies the repository's values.
+releaseInstallation :: Global -> Global -> Result Installation
+releaseInstallation release installed = maybe missing (Right . repositoryFirst) (globalInstallation installed)
+  where
+    missing = Left (failure "installation_required")
+    repositoryFirst current = current {installationEnvironment = Map.difference (installationEnvironment current) (globalDefaults release)}
 
 newtype User = User { userEnvironment :: Map Text Text }
   deriving (Generic)

@@ -15,4 +15,4 @@ The two Haskell processes share `/var/lib/phone-assistant/users.sqlite3`. The po
 
 In the current code, Enterprise accounts can connect Gmail, Calendar, and Contacts. The browser goes to Google for consent, and Haskell exchanges the returned code and saves the grant in SQLite. The private desktop client returns to `/`. A configured web client returns to `/api/oauth/google/callback`. During a call, Haskell uses the saved grant to call the Google APIs over HTTPS.
 
-[Asterisk and call runtime](architecture.md) · [Portal setup](../../frontend/INTEGRATION_HANDOFF.md) · [Registration and API routes](../../backend/registration-backend.md)
+[Asterisk and call runtime](architecture.md) · [Portal setup](../../frontend/INTEGRATION_HANDOFF.md) · [Registration and API routes](registration-backend.md)

@@ -29,7 +29,7 @@ addresses=" $(hostname -I) "
 case "$addresses:$action" in
   *" 192.168.50.83 "*:install|*" 192.168.50.83 "*:stage-portal)
     install -d -m 0700 "$work"
-    install -m 0644 "$root/scripts/remote-deploy.sh" "$root/scripts/prepare-user-config.py" "$work/"
+    install -m 0644 "$root/scripts/remote-deploy.sh" "$work/"
     install -m 0644 "$archive" "$work/release.tar.gz"
     exec bash "$work/remote-deploy.sh" prepare
     ;;
@@ -41,7 +41,7 @@ esac
 case "$action" in
   install|stage-portal)
     ssh -- "$target" "mkdir -p -m 0700 '$work'"
-    scp -- "$root/scripts/remote-deploy.sh" "$root/scripts/prepare-user-config.py" "$target:$work/"
+    scp -- "$root/scripts/remote-deploy.sh" "$target:$work/"
     scp -- "$archive" "$target:$work/release.tar.gz"
     ssh -- "$target" "bash '$work/remote-deploy.sh' prepare"
     ;;
@@ -56,24 +56,11 @@ case "$action" in
     scp -- "$site" "$target:$work/asterisk-source.yaml"
     ssh -t -- "$target" "sudo bash '$work/remote-deploy.sh' install-account-routing '$work/asterisk-source.yaml'"
     ;;
-  archive-legacy)
-    scp -- "$root/scripts/remote-deploy.sh" "$target:$work/"
-    ssh -- "$target" "bash '$work/remote-deploy.sh' archive-legacy-state"
-    ssh -t -- "$target" "sudo bash '$work/remote-deploy.sh' archive-legacy-env"
-    ;;
   origin)
     scp -- "$root/scripts/setup-origin.sh" "$root/config/nginx/baerbel-origin-http.conf" \
       "$root/config/nginx/baerbel-origin.conf" "$target:$work/"
     ssh -t -- "$target" "sudo sh '$work/setup-origin.sh'"
     ;;
-  trace-carrier)
-    scp -- "$root/scripts/trace-carrier.py" "$target:$work/baerbel-sip-capture.py"
-    ssh -t -- "$target" "sudo python3 '$work/baerbel-sip-capture.py'"
-    ;;
-  rollback-accounts)
-    scp -- "$root/scripts/remote-deploy.sh" "$root/scripts/account-incident.py" "$target:$work/"
-    ssh -t -- "$target" "sudo bash '$work/remote-deploy.sh' rollback-accounts"
-    ;;
   activate-portal) ssh -t -- "$target" "sudo bash '$work/remote-deploy.sh' '$action' ${account@Q}" ;;
-  activate|activate-accounts|rollback) ssh -t -- "$target" "sudo bash '$work/remote-deploy.sh' '$action'" ;;
+  activate) ssh -t -- "$target" "sudo bash '$work/remote-deploy.sh' '$action'" ;;
 esac

@@ -73,18 +73,9 @@ extra-source-files:
     scripts/remote-deploy.sh
     scripts/setup-logging.sh
     scripts/setup-origin.sh
-    scripts/account-incident.py
-    scripts/migrate-users.py
-    scripts/prepare-user-config.py
-    scripts/render-asterisk-accounts.py
-    scripts/render-bristol-sip.py
-    scripts/trace-carrier.py
-    scripts/update-phone-metadata.py
     deploy/file-storage.yaml
     deploy/phone-assistant.logrotate
     deploy/phone-assistant.service
-    deploy/asterisk/account-entry.conf.in
-    deploy/asterisk/README.md
     architecture/BAERBEL_SYSTEM_ARCHITECTURE.dot
     architecture/core-imports.txt
     architecture/render.sh

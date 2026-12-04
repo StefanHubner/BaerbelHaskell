@@ -3,6 +3,7 @@ module CoreSpec (spec) where
 import Baerbel.Core.Accounts
 import Baerbel.Core.Pin (encodePinHash, parsePinHash, verifyPin)
 import Baerbel.Runtime.Config
+import Baerbel.Core.Config (Installation(..), releaseInstallation)
 import Baerbel.Core.Error (Failure, failure)
 import Baerbel.Core.OAuth (Credentials(..))
 import Baerbel.Core.Profile (ProfileState(..), emptyProfile)
@@ -55,6 +56,13 @@ spec = do
       local <- loadSettings "config/global.yaml" "test/fixtures/local-user.json"
       fmap (Map.lookup key . globalDefaults) global `shouldBe` Right Nothing
       fmap (`setting` key) local `shouldBe` Right "/var/lib/phone-assistant/gmail-sends.sqlite3"
+    it "keeps installed values except the keys the release defaults now set" $ do
+      let release = Global (Map.singleton "MODEL" "new") Map.empty Map.empty Nothing
+          installed = Global Map.empty Map.empty Map.empty (Just (Installation (Map.fromList [("MODEL", "old"), ("KEY", "secret")]) "users.db"))
+          merged = releaseInstallation release installed
+      fmap installationEnvironment merged `shouldBe` Right (Map.singleton "KEY" "secret")
+      fmap installationDatabase merged `shouldBe` Right "users.db"
+      fmap installationDatabase (releaseInstallation release release) `shouldBe` Left (failure "installation_required")
   describe "account separation" $ do
     it "selects a phone account with private state and central model policy" $ do
       let selected = accountSettings accountGlobal Map.empty accountConfig

@@ -6,6 +6,7 @@ import Baerbel.Core.Error (Result, failure)
 import Baerbel.Runtime.Accounts (issuePin, connectGoogle, loadInstallation)
 import Baerbel.Runtime.Application (checkAccounts, checkConfiguration, runAccounts, runApplication)
 import Baerbel.Runtime.CLI (runProgram, rejected)
+import Baerbel.Runtime.Config (mergeConfig, portalPort)
 import Baerbel.Runtime.Effects (continue)
 import Baerbel.Runtime.Portal (activatePro, preparePro, runPortal)
 import Baerbel.Runtime.Storage (AccountStore(..))
@@ -38,9 +39,11 @@ run ["--activate-pro", path, ident] = portalAction path (\_ db -> activatePro db
 run ["--enable-enterprise", path, ident] = portalAction path (\_ db -> enableEnterprise db (pack ident)) "Enterprise account enabled."
 run ["--import-history", path, ident] = portalAction path (\_ db -> importJournal db (pack ident)) ""
 run ["--set-outbound-sip", path, ident] = portalAction path (\_ db -> configureOutboundSip db (pack ident)) "Outgoing SIP password saved."
+run ["--merge-config", release, installed, target] = mergeConfig release installed target >>= report ""
+run ["--portal-port", path] = portalPort path >>= either rejected print
 run [path] = start path Nothing
 run [globalPath, localPath] = start globalPath (Just localPath)
-run _ = putStrLn "Usage: phone-assistant-server [--check] CONFIG | --import-history CONFIG ACCOUNT < JOURNAL | --portal CONFIG FRONTEND | --stage-pro CONFIG REGISTRATION DID SIP_FILE | --activate-pro CONFIG REGISTRATION | --enable-enterprise CONFIG ACCOUNT | --set-outbound-sip CONFIG ACCOUNT | --issue-pin CONFIG ACCOUNT | --connect-google CONFIG ACCOUNT SERVICE TOKEN_FILE" >> exitFailure
+run _ = putStrLn "Usage: phone-assistant-server [--check] CONFIG | --import-history CONFIG ACCOUNT < JOURNAL | --portal CONFIG FRONTEND | --stage-pro CONFIG REGISTRATION DID SIP_FILE | --activate-pro CONFIG REGISTRATION | --enable-enterprise CONFIG ACCOUNT | --set-outbound-sip CONFIG ACCOUNT | --issue-pin CONFIG ACCOUNT | --connect-google CONFIG ACCOUNT SERVICE TOKEN_FILE | --merge-config RELEASE INSTALLED TARGET | --portal-port CONFIG" >> exitFailure
 
 configureOutboundSip :: FilePath -> Text -> IO (Result ())
 configureOutboundSip path ident = do

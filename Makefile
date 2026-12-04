@@ -6,7 +6,7 @@ SHELL := /bin/bash
 LIVE_CONFIG ?=
 live_config_required = @test -n "$(LIVE_CONFIG)" || { echo 'Set LIVE_CONFIG to a private settings file with the API keys.' >&2; exit 1; }
 
-.PHONY: prepare native build test check live-check live-delivery-check package stage install portal-session activate activate-accounts install-account-routing config origin archive-legacy trace-carrier rollback-accounts rollback
+.PHONY: prepare native build test check live-check live-delivery-check package stage install portal-session activate config origin
 
 prepare:
 	./scripts/prepare-build.sh
@@ -50,25 +50,8 @@ portal-session:
 activate:
 	./scripts/deploy.sh activate
 
-activate-accounts:
-	./scripts/deploy.sh activate-accounts
-
-install-account-routing: config
-
 config:
 	./scripts/deploy.sh install-account-routing
 
 origin:
 	./scripts/deploy.sh origin
-
-archive-legacy:
-	./scripts/deploy.sh archive-legacy
-
-trace-carrier:
-	./scripts/deploy.sh trace-carrier
-
-rollback-accounts:
-	./scripts/deploy.sh rollback-accounts
-
-rollback:
-	./scripts/deploy.sh rollback

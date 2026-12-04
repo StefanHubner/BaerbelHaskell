@@ -17,7 +17,6 @@ dateformat=%F %T
 [logfiles]
 ; Journal: journalctl -u asterisk (verbose 3 shows each dialplan step).
 syslog.local0 => notice,warning,error,verbose(3)
-; Kept for scripts/account-incident.py.
 messages.log => notice,warning,error
 EOF
 chown asterisk:asterisk /etc/asterisk/logger.conf
