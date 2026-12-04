@@ -1,11 +1,10 @@
 module Baerbel.Core.SES (Credentials(..), Mailer(..), awsCredentials, mailer, awsRequest, sendEmailRequest) where
 
 import Baerbel.Core.Config (Settings, requiredSetting, setting)
-import Baerbel.Core.Error (Result, failure)
+import Baerbel.Core.Error (Result)
 import Baerbel.Core.HTTP (Body(..), Request(..))
 import Baerbel.Core.JSON (encodeBytes)
 import Baerbel.Core.Mail (Draft(..))
-import Control.Monad (guard)
 import Crypto.Hash (Digest, SHA256, hash)
 import Crypto.MAC.HMAC (HMAC, hmac)
 import Data.Aeson (object, (.=))
@@ -21,13 +20,10 @@ import Data.Time (UTCTime, defaultTimeLocale, formatTime)
 
 data Credentials = Credentials ByteString ByteString (Maybe ByteString)
 
-awsCredentials :: Settings -> Maybe Credentials
-awsCredentials settings = do
-  guard (not (Text.null access || Text.null secret))
-  pure (Credentials (T.encodeUtf8 access) (T.encodeUtf8 secret) session)
+awsCredentials :: Settings -> Result Credentials
+awsCredentials settings = keys <$> requiredSetting settings "AWS_ACCESS_KEY_ID" <*> requiredSetting settings "AWS_SECRET_ACCESS_KEY"
   where
-    access = setting settings "AWS_ACCESS_KEY_ID"
-    secret = setting settings "AWS_SECRET_ACCESS_KEY"
+    keys access secret = Credentials (T.encodeUtf8 access) (T.encodeUtf8 secret) session
     token = setting settings "AWS_SESSION_TOKEN"
     session = if Text.null token then Nothing else Just (T.encodeUtf8 token)
 
@@ -35,8 +31,7 @@ awsCredentials settings = do
 data Mailer = Mailer { mailerRegion :: Text, mailerSender :: Text, mailerAuth :: Credentials }
 
 mailer :: Settings -> Result Mailer
-mailer settings = Mailer <$> requiredSetting settings "AWS_REGION" <*> requiredSetting settings "BAERBEL_MAIL_FROM" <*> keys
-  where keys = maybe (Left (failure "missing_setting:AWS_ACCESS_KEY_ID")) Right (awsCredentials settings)
+mailer settings = Mailer <$> requiredSetting settings "AWS_REGION" <*> requiredSetting settings "BAERBEL_MAIL_FROM" <*> awsCredentials settings
 
 sendEmailRequest :: Text -> Credentials -> UTCTime -> Text -> Draft -> Request
 sendEmailRequest region auth now sender draft =

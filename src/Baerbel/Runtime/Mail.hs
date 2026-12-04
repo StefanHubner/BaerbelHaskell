@@ -1,11 +1,10 @@
 module Baerbel.Runtime.Mail
   ( Mail(..), withMail, ownerMailTools, runMailWorker, pollMail, sendFromOwner ) where
 
-import Baerbel.Core.Config (Settings, booleanSetting, integerSetting, rule, setting)
 import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Core.JSON (decodeValue)
 import Baerbel.Core.Mail
-import Baerbel.Core.SES (awsCredentials)
+import Baerbel.Core.MailConfig (MailConfig(..))
 import Baerbel.Runtime.Effects (continue, within)
 import Baerbel.Runtime.HTTP (newRawSender)
 import Baerbel.Runtime.InboundMime (TextPart(PlainText), withMimeReader)
@@ -33,23 +32,12 @@ data Mail = Mail
   , mailDelegate :: PhoneTask -> IO ()
   }
 
-withMail :: Settings -> FilePath -> Report -> PlaceCall -> AccountSettings -> (Maybe Mail -> IO a) -> IO a
-withMail settings path report place settingsFor action
-  | booleanSetting settings "BAERBEL_MAIL_ENABLED" /= Right True = action Nothing
-  | otherwise = case integerSetting settings "BAERBEL_MAIL_MAX_SENDS_PER_DAY" of
-      Right limit | limit > 0 && not (any T.null [domain, bucket, region, queue]) ->
-        either stopped (open limit) forwarding
-      _ -> stopped (failure "mail_configuration_missing")
+withMail :: Maybe MailConfig -> FilePath -> Report -> PlaceCall -> AccountSettings -> (Maybe Mail -> IO a) -> IO a
+withMail Nothing _ _ _ _ action = action Nothing
+withMail (Just conf) path report place settingsFor action = withMimeReader (either stopped initialize)
   where
-    domain = setting settings "BAERBEL_MAIL_DOMAIN"
-    bucket = setting settings "BAERBEL_MAIL_BUCKET"
-    region = setting settings "AWS_REGION"
-    queue = setting settings "BAERBEL_MAIL_QUEUE_URL"
-    forwarding = (,) <$> rule settings "mail_forwarding" "to" <*> rule settings "mail_forwarding" "usernames"
-    open limit forward = case awsCredentials settings of
-      Nothing -> stopped (failure "mail_credentials_missing")
-      Just keys -> withMimeReader (either stopped (initialize keys limit forward))
-    initialize keys limit forward parse = do
+    MailConfig domain bucket region queue limit keys target names = conf
+    initialize parse = do
       initialized <- initializeMail path
       either stopped (const start) initialized
       where
@@ -58,22 +46,22 @@ withMail settings path report place settingsFor action
           tasks <- newTQueueIO
           let aws = mailAWS send region keys bucket queue
               mail = Mail domain bucket limit aws (parse PlainText) (atomically . writeTQueue tasks)
-              worker = runMailWorker (pruneAndPoll aws send parse limit forward) (threadDelay . (* 1000000)) logFailure
-              taskWorker = forever (atomically (readTQueue tasks) >>= runPhoneTask aws send limit)
+              worker = runMailWorker (pruneAndPoll aws send parse) (threadDelay . (* 1000000)) logFailure
+              taskWorker = forever (atomically (readTQueue tasks) >>= runPhoneTask aws send)
           report "mail_worker_started" []
           withAsync worker (\_ -> withAsync taskWorker (const (action (Just mail))))
-    runPhoneTask aws send limit task = do
+    runPhoneTask aws send task = do
       now <- getCurrentTime
       let command = phoneCommand settingsFor domain limit report send aws place now task
       result <- within (failure "phone_task_deadline") 420000000 command
       either (\err -> report "phone_task_failed" ["error" .= failureCode err]) (const (report "phone_task_finished" [])) result
-    pruneAndPoll aws send parse limit forward = do
+    pruneAndPoll aws send parse = do
       now <- getCurrentTime
       pruned <- pruneMail path now
       let index time message = do
             indexed <- indexMail path domain time message
             dispatched <- continue (dispatch time message) indexed
-            continue (\count -> fmap (fmap (const count)) (forwardMail aws parse forward message)) dispatched
+            continue (\count -> fmap (fmap (const count)) (forwardMail aws parse message)) dispatched
           dispatch time message count
             | count == 0 = pure (Right count)
             | otherwise = do
@@ -83,7 +71,7 @@ withMail settings path report place settingsFor action
       continue (const (pollMail aws bucket index report)) pruned
     -- Mail to a forwarded username goes on as text to the forwarding address,
     -- sent from the first forwarded address it was written to.
-    forwardMail aws parse (target, names) message = case forwardedPrefixes names domain message of
+    forwardMail aws parse message = case forwardedPrefixes names domain message of
       [] -> pure (Right ())
       alias : _ -> do
         raw <- fetchMail aws (mailKey message)

@@ -9,6 +9,7 @@ import Baerbel.Core.HTTP (Body(..), Request(..), Response(..))
 import Baerbel.Core.JSON (encodeBytes, field, textField)
 import Baerbel.Core.Live (liveGreeting, liveSession)
 import Baerbel.Core.Mail
+import Baerbel.Core.MailConfig (mailConfig)
 import Baerbel.Core.CallTranscript (addDelta, addHeard, answeredStatus, noTurns, renderTurns)
 import Baerbel.Runtime.Session (CallExtras(..), summariseMeeting)
 import Control.Concurrent.STM (newTVarIO)
@@ -171,8 +172,7 @@ spec = describe "Bärbel SES mail" $ do
     check loaded $ \global -> do
       let settings = resolveSettings global (User (Map.singleton "BAERBEL_MAIL_ENABLED" "false"))
           schemas = toolDefinitions settings "MAIL_TOOLS"
-      withMail settings "/unavailable/users.sqlite3" (\_ _ -> expectationFailure "disabled worker reported activity")
-        noCall (const (pure (Right settings))) (pure . isNothing) `shouldReturn` True
+      fmap isNothing (mailConfig settings) `shouldBe` Right True
       map (textField "name") schemas `shouldBe` map Just ["mail_address", "mail_list", "mail_read", "mail_send", "task_delegate"]
       allowedTools Restricted schemas `shouldBe` []
       buildSession settings received schemas `shouldSatisfy` isRight
@@ -487,8 +487,8 @@ spec = describe "Bärbel SES mail" $ do
           configured = resolveSettings global (User private)
           incomplete = resolveSettings global (User (Map.delete "AWS_SECRET_ACCESS_KEY" private))
           values (Credentials access secret token) = (access, secret, token)
-      fmap values (awsCredentials configured) `shouldBe` Just ("test-access", "test-secret", Just "test-token")
-      fmap values (awsCredentials incomplete) `shouldBe` Nothing
+      fmap values (awsCredentials configured) `shouldBe` Right ("test-access", "test-secret", Just "test-token")
+      fmap values (awsCredentials incomplete) `shouldBe` Left (failure "missing_setting:AWS_SECRET_ACCESS_KEY")
 
   it "reports rejected SES identities and access failures without returning provider details" $ withSettings $ \settings -> do
     let region = setting settings "AWS_REGION"

@@ -119,6 +119,7 @@ library
       Baerbel.Core.Live
       Baerbel.Core.Logging
       Baerbel.Core.Mail
+      Baerbel.Core.MailConfig
       Baerbel.Core.MailContent
       Baerbel.Core.ManagedMedia
       Baerbel.Core.Maps

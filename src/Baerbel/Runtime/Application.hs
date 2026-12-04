@@ -15,6 +15,7 @@ import Baerbel.Runtime.Mail (Mail, withMail, ownerMailTools)
 import Baerbel.Runtime.ManagedMedia ( newRegistry )
 import Baerbel.Runtime.Messages ( Messages, withMessages )
 import Baerbel.Runtime.OutboundCall (OutboundCalls, newOutboundCalls, claimOutbound, placeOutboundCall)
+import Baerbel.Core.MailConfig ( mailConfig )
 import Baerbel.Core.PhoneNumber ( numberValidator )
 import Baerbel.Core.Routing ( NumberValidator )
 import Baerbel.Runtime.Pin ( parsePinHash )
@@ -129,14 +130,14 @@ runAccounts shared database accounts = withLogging logPath (withShutdown . start
     path = setting shared "PHONE_ASSISTANT_LOG_FILE"
     logPath | Text.null path = Nothing
             | otherwise = Just (Text.unpack path)
-    start output = Effects.continue (open output) (numberValidator shared)
-    open output validate = Effects.continue run (accountIngress shared accounts current validate)
+    start output = Effects.continue (open output) ((,) <$> numberValidator shared <*> mailConfig shared)
+    open output (validate, mailing) = Effects.continue run (accountIngress shared accounts current validate)
       where
       run entry = do
         calls <- newOutboundCalls
         let place = placeOutboundCall output calls
             serveAccounts = startAccounts shared database current validate output entry calls
-        withMail shared database output place (\ident -> (>>= findSubscriber ident) <$> current) $ \mail ->
+        withMail mailing database output place (\ident -> (>>= findSubscriber ident) <$> current) $ \mail ->
           withAccounts mail database current validate output (Map.toList accounts) Map.empty serveAccounts
     values = Map.restrictKeys (settingsValues shared) (Set.fromList infrastructure)
     current = Effects.mapResult (accountSettings (settingsGlobal shared) values) (readAccounts database)
