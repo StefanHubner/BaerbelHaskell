@@ -73,7 +73,7 @@ ghc-options:
 - -Wall
 - -Wcompat
 - -Wmissing-signatures
-- -Werror=missing-signatures
+- -Werror
 - -Wincomplete-uni-patterns
 - -Wincomplete-record-updates
 library:
