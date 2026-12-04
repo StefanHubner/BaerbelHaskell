@@ -16,10 +16,11 @@ import Data.Map.Strict (Map)
 import Data.Text (Text)
 
 -- What the portal reads from configuration, parsed once when it starts.
--- Revolut stays a result: without its keys, payments answer that they are unavailable.
+-- Revolut and mail forwarding stay results: without them, payments answer that they are
+-- unavailable and operator mail is off.
 data PortalConfig = PortalConfig
   { portalAdmins :: Text, portalClientId :: Text, portalClientSecret :: Text, portalVoice :: Text, portalLanguage :: Text, portalMailDomain :: Maybe Text, portalMailer :: Maybe Mailer
-  , portalRevolut :: Result Revolut, portalCountries :: [Country], portalOffered :: [Text]
+  , portalRevolut :: Result Revolut, portalForwarding :: Result Text, portalCountries :: [Country], portalOffered :: [Text]
   , portalPrices :: Map Text Value, portalFallback :: Text, portalReserved :: [Text]
   , portalVoices :: [LiveVoice], portalLanguages :: [LiveLanguage], portalEmails :: PortalEmails
   , portalCodeText :: Text, portalValidator :: NumberValidator, portalGateway :: Gateway, portalPin :: PinSms
@@ -35,6 +36,7 @@ parsePortal :: Settings -> Result PortalConfig
 parsePortal settings = PortalConfig (value "PHONE_ASSISTANT_PORTAL_ADMINS") (value "PHONE_ASSISTANT_PORTAL_GOOGLE_CLIENT_ID")
     (value "PHONE_ASSISTANT_PORTAL_GOOGLE_CLIENT_SECRET") (value "OPENAI_LIVE_VOICE")
     (value "PHONE_ASSISTANT_DEFAULT_LANGUAGE") mailDomain (mailer settings) (revolutSettings settings)
+    (rule settings "mail_forwarding" "to")
   <$> portal "countries" <*> portal "pro_number_countries" <*> portal "prices" <*> portal "fallback_currency"
   <*> portal "reserved_email_usernames" <*> voices <*> rule settings "live" "languages" <*> emails
   <*> rule settings "portal_sms" "verification" <*> numberValidator settings <*> gateway settings <*> pinSms settings

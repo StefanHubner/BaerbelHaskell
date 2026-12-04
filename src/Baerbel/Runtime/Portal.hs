@@ -55,7 +55,7 @@ import System.Directory (doesFileExist)
 import System.FilePath ((</>), takeDirectory, takeExtension)
 
 data Portal = Portal
-  { settings :: Settings, setup :: PortalConfig, database :: FilePath, frontend :: FilePath, origin :: Text
+  { setup :: PortalConfig, database :: FilePath, frontend :: FilePath, origin :: Text
   , limits :: Limits, portalReport :: Report, portalEmail :: Draft -> IO (Result ()) }
 data Browser = Browser
   { browserToken :: Text, browserSession :: Text, browserNow :: Int, browserRequester :: Text
@@ -97,7 +97,7 @@ runPortal config db files = continue serve prepared
       either (\err -> report "portal_stopped" ["outcome" .= failureCode err]) (const (pure ())) result
       pure result
       where
-        portal = Portal config parsed db files hostOrigin policy report (sendEmail (portalMailer parsed))
+        portal = Portal parsed db files hostOrigin policy report (sendEmail (portalMailer parsed))
         http = ioResult "portal_listener_unavailable" (Warp.runSettings listener (application portal))
         ready = do
           google <- googleConfigured parsed db hostOrigin
@@ -697,7 +697,7 @@ problem err = withOutcome code (json status [] payload)
 
 -- Operator emails go through SES to the configured mail forwarding address.
 mailWorker :: Portal -> IO ()
-mailWorker portal = either unconfigured (forever . deliver) (rule (settings portal) "mail_forwarding" "to")
+mailWorker portal = either unconfigured (forever . deliver) (portalForwarding (setup portal))
   where
     db = database portal
     unconfigured err = portalReport portal "portal_mail" ["outcome" .= failureCode err]

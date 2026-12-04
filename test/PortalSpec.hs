@@ -80,7 +80,7 @@ spec = describe "registration portal" $ do
         stamp = Text.encodeUtf8 (Text.pack (show (now :: Integer)))
         digest = hmac ("wsk_test" :: B.ByteString) ("v1." <> stamp <> "." <> body) :: HMAC SHA256
         headers signature = [("Revolut-Request-Timestamp", stamp), ("Revolut-Signature", signature)]
-        portal global = application (Portal (configured global) (parsed (configured global)) db (takeDirectory db) (setting (configured global) "PHONE_ASSISTANT_PORTAL_ORIGIN") limits (\_ _ -> pure ()) noEmail)
+        portal global = application (Portal (parsed (configured global)) db (takeDirectory db) (setting (configured global) "PHONE_ASSISTANT_PORTAL_ORIGIN") limits (\_ _ -> pure ()) noEmail)
         configured global = resolveSettings global (User secrets)
         webhook signature global = requestStatus (portal global) (headers signature) "POST" ["api", "revolut", "webhook"] body
     either (expectationFailure . show) (webhook ("v1=" <> convertToBase Base16 digest) >=> (`shouldBe` status204)) loaded
@@ -98,7 +98,7 @@ spec = describe "registration portal" $ do
         settings = resolveSettings global (User Map.empty)
         expected = templateSubject <$> rule settings "portal_email" "account_deleted"
         deliver draft = modifyIORef' outbound ((draftRecipient draft, draftSubject draft) :) >> pure (Right ())
-        portal = application (Portal settings (parsed settings) db (takeDirectory db) closingSite limits (\_ _ -> pure ()) deliver)
+        portal = application (Portal (parsed settings) db (takeDirectory db) closingSite limits (\_ _ -> pure ()) deliver)
     reserveCode db limits "text" "requester" mobile fresh (Just (registration "Standard")) `shouldReturn` Right True
     verifyCode db limits fresh token >>= either (expectationFailure . show) (const (pure ()))
     requestStatus portal (closing token) "DELETE" ["api", "me"] "" `shouldReturn` status204
@@ -171,7 +171,7 @@ spec = describe "registration portal" $ do
         config = resolveSettings global (User Map.empty)
         files = takeDirectory db
         assets = files </> "application"
-        app = application (Portal config (parsed config) db files "http://127.0.0.1:8080" limits (\_ _ -> pure ()) noEmail)
+        app = application (Portal (parsed config) db files "http://127.0.0.1:8080" limits (\_ _ -> pure ()) noEmail)
     createDirectory assets
     writeFile (assets </> "portal.js") ""
     observed <- newIORef status200
@@ -196,7 +196,7 @@ spec = describe "registration portal" $ do
         site = "http://127.0.0.1:8080"
         config = resolveSettings global (User Map.empty)
         report name details = modifyIORef' traces ((name, object details) :)
-        app = application (Portal config (parsed config) db (takeDirectory db) site limits report noEmail)
+        app = application (Portal (parsed config) db (takeDirectory db) site limits report noEmail)
         fields = [("Origin", Text.encodeUtf8 site), ("Cookie", "baerbel-session=" <> Text.encodeUtf8 token)]
         send method path = do
           let req = Wai.defaultRequest {Wai.requestMethod = method, Wai.pathInfo = path, Wai.requestHeaders = fields}
@@ -268,7 +268,7 @@ spec = describe "registration portal" $ do
     case configured of
       Left issue -> expectationFailure (show issue)
       Right settings -> do
-        let app = application (Portal settings (parsed settings) db (takeDirectory db) "http://127.0.0.1:8080" limits (\_ _ -> pure ()) noEmail)
+        let app = application (Portal (parsed settings) db (takeDirectory db) "http://127.0.0.1:8080" limits (\_ _ -> pure ()) noEmail)
             origin = [("Origin", "http://127.0.0.1:8080")]
         requestStatus app origin "POST" ["api","sign-in","challenges","unknown","call"] B.empty `shouldReturn` status400
   it "changes the registered phone only after the code sent to the new number" $ withPortal checkPhoneChange
@@ -306,7 +306,7 @@ checkAdmin db = do
     Left issue -> expectationFailure (show issue)
     Right settings -> do
       let admin = settings {settingsValues = Map.insert "PHONE_ASSISTANT_PORTAL_ADMINS" "other-admin, web-signup" (settingsValues settings)}
-          app config = application (Portal config (parsed config) db (takeDirectory db) site limits (\_ _ -> pure ()) noEmail)
+          app config = application (Portal (parsed config) db (takeDirectory db) site limits (\_ _ -> pure ()) noEmail)
       forM_ [["api","admin","usage"], ["api","admin","logs"], ["api","admin","tools"], ["api","admin","api-usage"]] $ \path -> do
         requestStatus (app settings) headers "GET" path B.empty `shouldReturn` status404
         requestStatus (app admin) [] "GET" path B.empty `shouldReturn` status401
@@ -335,7 +335,7 @@ checkAddressBook db = do
   case configured of
     Left issue -> expectationFailure (show issue)
     Right settings -> do
-      let app = application (Portal settings (parsed settings) db (takeDirectory db) site limits (\_ _ -> pure ()) noEmail)
+      let app = application (Portal (parsed settings) db (takeDirectory db) site limits (\_ _ -> pure ()) noEmail)
           submit = requestStatus app headers "POST"
       requestStatus app [] "GET" base B.empty `shouldReturn` status401
       requestStatus app [] "POST" base add `shouldReturn` status403
@@ -381,7 +381,7 @@ checkEmail global db = do
       domain = setting config "BAERBEL_MAIL_DOMAIN"
       expected = templateSubject <$> rule config "portal_email" "verification"
       deliver draft = modifyIORef' outbound ((draftRecipient draft, draftSubject draft, draftBody draft) :) >> pure (Right ())
-      portal cfg = application (Portal cfg (parsed cfg) db (takeDirectory db) site limits (\_ _ -> pure ()) deliver)
+      portal cfg = application (Portal (parsed cfg) db (takeDirectory db) site limits (\_ _ -> pure ()) deliver)
       fields = [("Origin", Text.encodeUtf8 site), ("Cookie", "baerbel-session=" <> Text.encodeUtf8 token)]
       send cfg = postAccountEmail (portal cfg)
       ask cfg headers email = send cfg headers "challenge" (object ["email" .= (email :: Text.Text)])
@@ -476,7 +476,7 @@ checkUsername global domain db = do
       other = "+447700900124"
       values = Map.fromList [("BAERBEL_MAIL_ENABLED", "true"), ("BAERBEL_MAIL_DOMAIN", domain)]
       config = resolveSettings global (User values)
-      portal = application (Portal config (parsed config) db (takeDirectory db) site limits (\_ _ -> pure ()) noEmail)
+      portal = application (Portal (parsed config) db (takeDirectory db) site limits (\_ _ -> pure ()) noEmail)
       headers = [("Origin", Text.encodeUtf8 site), ("Cookie", "baerbel-session=" <> Text.encodeUtf8 token)]
       setUsername input = postAccountEmail portal headers "username" (object ["username" .= (input :: Text.Text)])
   reserveCode db limits "text" "requester" mobile fresh (Just (registration "Standard")) `shouldReturn` Right True
@@ -566,7 +566,7 @@ registration plan = Registration "signup" "Test user" mobile plan (Just "signup@
 
 -- A portal without Revolut settings: closing an account without a subscription needs none.
 closingPortal :: FilePath -> Wai.Application
-closingPortal db = application (Portal config (parsed config) db (takeDirectory db) closingSite limits (\_ _ -> pure ()) noEmail)
+closingPortal db = application (Portal (parsed config) db (takeDirectory db) closingSite limits (\_ _ -> pure ()) noEmail)
   where config = resolveSettings (Global Map.empty Map.empty Map.empty Nothing) (User Map.empty)
 
 -- Parsed lazily: a test that never reaches configuration needs none.
