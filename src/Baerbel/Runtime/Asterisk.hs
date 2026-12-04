@@ -1,5 +1,4 @@
-{-# LANGUAGE TupleSections #-}
-module Baerbel.Runtime.Asterisk (InstallStatus(..), adopt, preview, previewSite, install, installSite, restore) where
+module Baerbel.Runtime.Asterisk (InstallStatus(..), preview, install, restore) where
 
 import Baerbel.Core.Accounts (validId)
 import Baerbel.Core.Asterisk
@@ -12,76 +11,25 @@ import Control.Monad.Trans.Except (ExceptT(..), except, runExceptT)
 import qualified Data.ByteString as Bytes
 import qualified Data.ByteString.Char8 as Bytes8
 import Data.Char (isDigit)
-import Data.List (isSuffixOf, sort)
+import Data.List (sort)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
-import Data.Maybe (isJust, mapMaybe)
+import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import qualified Data.Text.IO as Text
 import qualified Data.Yaml as Yaml
-import Baerbel.Runtime.UserDatabase (sipSchema)
-import Database.SQLite.Simple (Connection, Only(..), Query, execute, execute_, query_, withConnection, withImmediateTransaction, withTransaction)
+import Database.SQLite.Simple (Only(..), query_, withConnection, withTransaction)
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory, removeFile, removeDirectoryRecursive)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Process (readProcessWithExitCode)
 
-adopt :: FilePath -> FilePath -> FilePath -> FilePath -> IO (Result ())
-adopt root routePath config database = runExceptT $ do
-  legacy <- ExceptT (ioResult "asterisk_routes_unavailable" (Text.readFile routePath))
-  (shared, dedicated, previous) <- except (legacyRoutes legacy)
-  names <- ExceptT (ioResult "asterisk_configuration_unavailable" (listDirectory root))
-  files <- ExceptT (ioResult "asterisk_configuration_unavailable" (readManaged root names))
-  (pbx, standard, pro) <- except (capture root previous "stefan" shared dedicated files)
-  ExceptT (writeSip database previous standard pro)
-  ExceptT (atomicWrite config (Yaml.encode pbx))
-
-legacyRoutes :: Text -> Result (Text, Text, Text)
-legacyRoutes input = case Text.words input of
-  [standard, pro, ident] | validPhone standard && validPhone pro && validId ident -> Right (standard, pro, ident)
-  _ -> Left (failure "invalid_legacy_routes")
-
 validPhone :: Text -> Bool
 validPhone phone = Text.length phone == 13 && Text.isPrefixOf "+44" phone
   && Text.all isDigit (Text.drop 3 phone)
-
-readManaged :: FilePath -> [FilePath] -> IO (Map FilePath Text)
-readManaged root names = Map.traverseWithKey (const Text.readFile) sources
-  where
-    selected name = fmap (,source) (managedName name)
-      where source = root </> name
-    sources = Map.fromList (mapMaybe selected (filter (isSuffixOf ".conf") names))
-
-writeSip :: FilePath -> Text -> Sip -> Sip -> IO (Result ())
-writeSip database previous standard pro = databaseResult "sip_database_unavailable" (withConnection database save)
-  where
-    save connection = execute_ connection "PRAGMA foreign_keys=ON" >> withImmediateTransaction connection (migrate connection)
-    migrate connection = do
-      execute_ connection "PRAGMA defer_foreign_keys=ON"
-      execute connection "UPDATE users SET id='stefan' WHERE id=? AND user_type='Pro'" (Only previous)
-      mapM_ (\sql -> execute connection sql (Only previous)) renameStatements
-      mapM_ (execute_ connection) sipSchema
-      insertSip connection standard "INSERT INTO shared_sip_accounts VALUES ('Standard',?)"
-      insertSip connection pro "INSERT INTO pro_sip_accounts VALUES ('stefan',?)"
-
-renameStatements :: [Query]
-renameStatements =
-  [ "UPDATE user_settings SET user_id='stefan' WHERE user_id=?"
-  , "UPDATE user_memory SET user_id='stefan' WHERE user_id=?"
-  , "UPDATE google_grants SET user_id='stefan' WHERE user_id=?"
-  , "UPDATE google_grant_scopes SET user_id='stefan' WHERE user_id=?"
-  , "UPDATE google_connections SET user_id='stefan' WHERE user_id=?"
-  , "UPDATE delivery_receipts SET user_id='stefan' WHERE user_id=?"
-  , "UPDATE sms_receipts SET user_id='stefan' WHERE user_id=?"
-  , "UPDATE event_cursors SET user_id='stefan' WHERE user_id=?" ]
-
-insertSip :: Connection -> Sip -> Query -> IO ()
-insertSip connection line use = do
-  execute connection "INSERT INTO sip_accounts VALUES (?,?,?)" (sipNumber line, sipUser line, sipPassword line)
-  execute connection use (Only (sipNumber line))
 
 readRoster :: FilePath -> IO (Result Roster)
 readRoster path = mapResult buildRoster (databaseResult "sip_database_unavailable" (withConnection path fetch))
@@ -122,17 +70,8 @@ data Plan = Plan
   {planDirectory :: FilePath, planFiles :: Map FilePath Text, planParents :: Map FilePath Bytes.ByteString
   , planEndpoints :: [String]}
 
-readPlan :: FilePath -> FilePath -> IO (Result Plan)
-readPlan config database = runExceptT $ do
-  pbx <- ExceptT (readYaml config)
-  roster <- ExceptT (readRoster database)
-  files <- except (render pbx roster)
-  let root = pbxDirectory pbx
-      normalize _ = includePaths (Map.keys files)
-  ExceptT (completePlan root files normalize ["phone-assistant-aa-bristol"])
-
-readSitePlan :: FilePath -> FilePath -> FilePath -> IO (Result Plan)
-readSitePlan config database templates = runExceptT $ do
+readPlan :: FilePath -> FilePath -> FilePath -> IO (Result Plan)
+readPlan config database templates = runExceptT $ do
   site <- ExceptT (readYaml config)
   roster <- ExceptT (readRoster database)
   sources <- ExceptT (ioResult "asterisk_templates_unavailable" (readTemplates templates))
@@ -157,11 +96,8 @@ completePlan root files wire endpoints = do
       | otherwise = Just new
       where new = Bytes8.pack (Text.unpack (wire name (Text.decodeLatin1 old)))
 
-preview :: FilePath -> FilePath -> FilePath -> IO (Result ())
-preview config database destination = readPlan config database >>= continue (savePlan destination)
-
-previewSite :: FilePath -> FilePath -> FilePath -> FilePath -> IO (Result ())
-previewSite config database templates destination = readSitePlan config database templates >>= continue (savePlan destination)
+preview :: FilePath -> FilePath -> FilePath -> FilePath -> IO (Result ())
+preview config database templates destination = readPlan config database templates >>= continue (savePlan destination)
 
 savePlan :: FilePath -> Plan -> IO (Result ())
 savePlan destination plan = saveBytes destination (stagedFiles (planFiles plan) (planParents plan))
@@ -177,11 +113,8 @@ saveBytes folder files = runExceptT $ do
 
 data InstallStatus = Updated | Current
 
-install :: FilePath -> FilePath -> FilePath -> IO (Result InstallStatus)
-install config database backup = readPlan config database >>= continue (applyPlan backup)
-
-installSite :: FilePath -> FilePath -> FilePath -> FilePath -> IO (Result InstallStatus)
-installSite config database templates backup = readSitePlan config database templates >>= continue (applyPlan backup)
+install :: FilePath -> FilePath -> FilePath -> FilePath -> IO (Result InstallStatus)
+install config database templates backup = readPlan config database templates >>= continue (applyPlan backup)
 
 applyPlan :: FilePath -> Plan -> IO (Result InstallStatus)
 applyPlan backup plan = runExceptT $ do

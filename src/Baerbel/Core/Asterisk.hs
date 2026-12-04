@@ -1,22 +1,16 @@
 module Baerbel.Core.Asterisk
-  ( Pbx(..), Site(..), Sip(..), ProLine(..), Roster(..), capture, render, renderSite
-  , managedName, includePaths, wireModules, moduleNames, templateNames, proEndpoint, outboundProEndpoint, accountLines ) where
+  ( Site(..), Sip(..), ProLine(..), Roster(..), renderSite
+  , managedName, wireModules, moduleNames, templateNames, proEndpoint, outboundProEndpoint, accountLines ) where
 
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.JSON (camelOptions)
-import Data.Aeson (FromJSON(..), Options(rejectUnknownFields), ToJSON(..), genericParseJSON, genericToJSON)
+import Data.Aeson (FromJSON(..), Options(rejectUnknownFields), genericParseJSON)
 import Data.List (stripPrefix)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
 import GHC.Generics (Generic)
-
-data Pbx = Pbx
-  { pbxDirectory :: FilePath, pbxPrimaryPro :: Text, pbxFiles :: Map FilePath Text }
-  deriving (Generic)
-instance FromJSON Pbx where parseJSON = genericParseJSON ((camelOptions 3) {rejectUnknownFields = True})
-instance ToJSON Pbx where toJSON = genericToJSON (camelOptions 3)
 
 data Site = Site
   { siteDirectory :: FilePath, siteLocalAccount :: Text, siteSettings :: Map Text (Map Text Text) }
@@ -33,33 +27,6 @@ managedName name = stripPrefix "phone-assistant-" name >>= valid
     valid path | not (null path) && all allowed path = Just path
                | otherwise = Nothing
     allowed char = char `elem` ("abcdefghijklmnopqrstuvwxyz0123456789-." :: String)
-
-capture :: FilePath -> Text -> Text -> Text -> Text -> Map FilePath Text -> Result (Pbx, Sip, Sip)
-capture root previous primary shared dedicated files = do
-  outbound <- required "outbound.conf" files
-  bristol <- required "bristol-pjsip.conf" files
-  standard <- credentials shared "phone-assistant-aa-outbound-auth" outbound
-  pro <- credentials dedicated "phone-assistant-aa-bristol-auth" bristol
-  let mainFiles = Map.map (markRoutes previous shared dedicated) files
-      managed = Map.insert "outbound.conf" (templateAuth "phone-assistant-aa-outbound-auth" "SHARED" (markRoutes previous shared dedicated outbound)) mainFiles
-      templated = Map.insert "bristol-pjsip.conf" (templateAuth "phone-assistant-aa-bristol-auth" "PRO" (markProNumber pro bristol)) managed
-  pure (Pbx root primary templated, standard, pro)
-
-render :: Pbx -> Roster -> Result (Map FilePath Text)
-render pbx roster = do
-  primary <- proLineSip <$> required (pbxPrimaryPro pbx) (proSip roster)
-  source <- required "bristol-pjsip.conf" (pbxFiles pbx)
-  dialplan <- required "extensions.conf" (pbxFiles pbx)
-  let others = Map.map proLineSip (Map.delete (pbxPrimaryPro pbx) (proSip roster))
-  routes <- extendRoutes dialplan others
-  let shared = standardSip roster
-      replacements = sipFields "SHARED" shared ++ sipFields "PRO" primary ++ [("@@PRIMARY_PRO@@", pbxPrimaryPro pbx)]
-      prepared = Map.map (replaceAll replacements) (pbxFiles pbx)
-      additional = Map.mapWithKey (extraSip source) others
-      sip = replaceAll replacements source <> Text.concat (Map.elems additional)
-      filled = Map.insert "extensions.conf" (replaceAll replacements routes) prepared
-      files = Map.insert "bristol-pjsip.conf" sip filled
-  finishFiles files
 
 renderSite :: Site -> Roster -> Map FilePath Text -> Result (Map FilePath Text)
 renderSite site roster templates = do
@@ -137,38 +104,8 @@ validFile (path, content) = managedName ("phone-assistant-" <> path) == Just pat
 required :: (Ord k) => k -> Map k a -> Result a
 required key = maybe (Left (failure "asterisk_setting_required")) Right . Map.lookup key
 
-credentials :: Text -> Text -> Text -> Result Sip
-credentials number section source =
-  Sip number <$> required "username" values <*> required "password" values
-  where
-    rows = drop 1 (dropWhile ((/= ("[" <> section <> "]")) . Text.strip) (Text.lines source))
-    values = Map.fromList (map field (takeWhile (not . sectionLine) rows))
-    field line = let (key, value) = Text.breakOn "=" line in (Text.strip key, Text.strip (Text.drop 1 value))
-
 sectionLine :: Text -> Bool
 sectionLine = Text.isPrefixOf "[" . Text.strip
-
-templateAuth :: Text -> Text -> Text -> Text
-templateAuth section tag source = Text.unlines (before ++ map mark body ++ after)
-  where
-    (start, following) = break ((== ("[" <> section <> "]")) . Text.strip) (Text.lines source)
-    (header, rest) = splitAt 1 following
-    before = start ++ header
-    (body, after) = break sectionLine rest
-    mark line = case Text.strip (Text.takeWhile (/= '=') line) of
-      "username" -> "username=@@" <> tag <> "_USER@@"
-      "password" -> "password=@@" <> tag <> "_PASSWORD@@"
-      _ -> line
-
-markRoutes :: Text -> Text -> Text -> Text -> Text
-markRoutes previous shared dedicated = replaceAll
-  [ ("PA_ACCOUNT=" <> previous <> ")", "PA_ACCOUNT=@@PRIMARY_PRO@@)")
-  , ("PA_ENTRY=" <> previous <> ")", "PA_ENTRY=@@PRIMARY_PRO@@)")
-  , (shared, "@@SHARED_DID@@"), (Text.drop 1 shared, "@@SHARED_DIGITS@@")
-  , (dedicated, "@@PRO_DID@@"), (Text.drop 1 dedicated, "@@PRO_DIGITS@@") ]
-
-markProNumber :: Sip -> Text -> Text
-markProNumber pro = Text.replace (Text.drop 3 (sipNumber pro)) "@@PRO_LOCAL@@"
 
 sipFields :: Text -> Sip -> [(Text, Text)]
 sipFields tag sip = map field fields
@@ -181,25 +118,6 @@ sipFields tag sip = map field fields
 replaceAll :: [(Text, Text)] -> Text -> Text
 replaceAll fields source = foldl' replace source fields
   where replace content (key, value) = Text.replace key value content
-
-extraSip :: Text -> Text -> Sip -> Text
-extraSip source ident sip = "\n" <> replaceAll fields source
-  where
-    endpoint = proEndpoint ident
-    fields = ("phone-assistant-aa-bristol", endpoint) : sipFields "PRO" sip
-
-extendRoutes :: Text -> Map Text Sip -> Result Text
-extendRoutes source extra
-  | Map.null extra = Right source
-  | Text.count original source == 1 = Right (Text.replace original expanded source <> contexts)
-  | otherwise = Left (failure "asterisk_pro_entry_template_missing")
-  where
-    original = "exten => s,1,GotoIf($[\"${CHANNEL(endpoint)}\"=\"phone-assistant-aa-bristol\"]?dedicated)"
-    expanded = preface <> matches <> Text.replace "exten => s,1," " same => n," original
-    preface = "exten => s,1,NoOp(Baerbel SIP account)\n"
-    matches = Text.concat (map select (Map.keys extra))
-    select ident = " same => n,GotoIf($[\"${CHANNEL(endpoint)}\"=\"phone-assistant-aa-pro-" <> ident <> "\"]?baerbel-pro-" <> ident <> ",s,1)\n"
-    contexts = Text.concat (map proContext (Map.keys extra))
 
 includePaths :: [FilePath] -> Text -> Text
 includePaths paths source = Text.intercalate "\n" (map change rows)
