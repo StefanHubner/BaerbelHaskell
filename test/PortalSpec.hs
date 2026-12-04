@@ -569,9 +569,15 @@ closingPortal :: FilePath -> Wai.Application
 closingPortal db = application (Portal (parsed config) db (takeDirectory db) closingSite limits (\_ _ -> pure ()) noEmail)
   where config = resolveSettings (Global Map.empty Map.empty Map.empty Nothing) (User Map.empty)
 
--- Parsed lazily: a test that never reaches configuration needs none.
+-- Parsed lazily: a test that never reaches configuration needs none. Placeholders stand
+-- in for the installation's secrets; a test's own values take precedence.
 parsed :: Settings -> PortalConfig
-parsed = either (error . show) id . parsePortal
+parsed config = either (error . show) id (parsePortal config {settingsValues = Map.union (settingsValues config) secrets})
+  where
+    secrets = Map.fromList
+      [ ("AWS_ACCESS_KEY_ID", "test-access"), ("AWS_SECRET_ACCESS_KEY", "test-secret"), ("AWS_REGION", "eu-west-2")
+      , ("BAERBEL_MAIL_FROM", "portal@example.com"), ("REVOLUT_SECRET_KEY", "sk_test"), ("REVOLUT_WEBHOOK_SECRET", "wsk_test")
+      , ("PHONE_ASSISTANT_SMS_USERNAME", "+447700900000"), ("PHONE_ASSISTANT_SMS_PASSWORD", "test-password") ]
 
 closingSite :: Text.Text
 closingSite = "http://127.0.0.1:8080"

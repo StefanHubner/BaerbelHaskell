@@ -64,11 +64,11 @@ paymentProgress deliver api db now session = runExceptT $ do
 
 -- Billing stops before the account goes. The settings are needed only when there is a subscription.
 -- Accounts set up outside the portal have no registration; they and Enterprise accounts are closed by the operator.
-closeAccount :: RawSend -> Result Revolut -> FilePath -> WebSession -> IO (Result Registration)
-closeAccount deliver configured db session = runExceptT $ do
+closeAccount :: RawSend -> Revolut -> FilePath -> WebSession -> IO (Result Registration)
+closeAccount deliver api db session = runExceptT $ do
   (reg, payment) <- withExceptT (const (failure "account_closure_unavailable")) (ExceptT (paymentFor db session))
   except . closureAllowed =<< ExceptT (enterpriseAccount db (portalUser (registrationId reg)))
-  traverse_ (\stored -> except configured >>= \api -> ExceptT (cancelSubscription deliver api (paymentSubscription stored))) payment
+  traverse_ (ExceptT . cancelSubscription deliver api . paymentSubscription) payment
   ExceptT (deleteRegistration db reg)
   pure reg
 

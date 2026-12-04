@@ -1,6 +1,7 @@
 module Baerbel.Core.SES (Credentials(..), Mailer(..), awsCredentials, mailer, awsRequest, sendEmailRequest) where
 
-import Baerbel.Core.Config (Settings, setting)
+import Baerbel.Core.Config (Settings, requiredSetting, setting)
+import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.HTTP (Body(..), Request(..))
 import Baerbel.Core.JSON (encodeBytes)
 import Baerbel.Core.Mail (Draft(..))
@@ -30,15 +31,12 @@ awsCredentials settings = do
     token = setting settings "AWS_SESSION_TOKEN"
     session = if Text.null token then Nothing else Just (T.encodeUtf8 token)
 
--- Sending through SES, read once at startup; none without credentials, sender and region.
+-- Sending through SES, read once at startup.
 data Mailer = Mailer { mailerRegion :: Text, mailerSender :: Text, mailerAuth :: Credentials }
 
-mailer :: Settings -> Maybe Mailer
-mailer settings = Mailer region sender <$> (guard configured *> awsCredentials settings)
-  where
-    sender = setting settings "BAERBEL_MAIL_FROM"
-    region = setting settings "AWS_REGION"
-    configured = not (Text.null sender || Text.null region)
+mailer :: Settings -> Result Mailer
+mailer settings = Mailer <$> requiredSetting settings "AWS_REGION" <*> requiredSetting settings "BAERBEL_MAIL_FROM" <*> keys
+  where keys = maybe (Left (failure "missing_setting:AWS_ACCESS_KEY_ID")) Right (awsCredentials settings)
 
 sendEmailRequest :: Text -> Credentials -> UTCTime -> Text -> Draft -> Request
 sendEmailRequest region auth now sender draft =

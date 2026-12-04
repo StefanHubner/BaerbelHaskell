@@ -1,6 +1,6 @@
 module Baerbel.Core.SMS where
 
-import Baerbel.Core.Config ( Settings, rule, setting )
+import Baerbel.Core.Config ( Settings, requiredSetting, rule )
 import Baerbel.Core.Error ( Result, failure )
 import Baerbel.Core.HTTP ( Request(..), Body(..), Response(..) )
 import Baerbel.Core.JSON ( jsonOptions )
@@ -33,11 +33,8 @@ data SMSCredentials = SMSCredentials
 data Gateway = Gateway { gatewayRules :: SMSRules, gatewayUser :: Text, gatewayPassword :: Text }
 
 gateway :: Settings -> Result Gateway
-gateway settings = login <$> rule settings "sms" "transport"
-  where login rules = Gateway rules (setting settings "PHONE_ASSISTANT_SMS_USERNAME") (setting settings "PHONE_ASSISTANT_SMS_PASSWORD")
-
-hasLogin :: Gateway -> Bool
-hasLogin sms = not (Text.null (gatewayUser sms) || Text.null (gatewayPassword sms))
+gateway settings = Gateway <$> rule settings "sms" "transport"
+  <*> requiredSetting settings "PHONE_ASSISTANT_SMS_USERNAME" <*> requiredSetting settings "PHONE_ASSISTANT_SMS_PASSWORD"
 
 addressed :: Gateway -> Text -> SMSCredentials
 addressed sms = SMSCredentials (gatewayUser sms) (gatewayPassword sms)

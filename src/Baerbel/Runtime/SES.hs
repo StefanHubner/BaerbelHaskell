@@ -11,11 +11,10 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Time (getCurrentTime)
 
-sendEmail :: Maybe Mailer -> Draft -> IO (Result ())
-sendEmail (Just (Mailer region sender auth)) draft = do
+sendEmail :: Mailer -> Draft -> IO (Result ())
+sendEmail (Mailer region sender auth) draft = do
   deliver <- newRawSender
   fmap void (deliverEmail deliver region auth sender draft)
-sendEmail Nothing _ = pure (Left (failure "ses_not_configured"))
 
 deliverEmail :: RawSend -> Text -> Credentials -> Text -> Draft -> IO (Result Text)
 deliverEmail deliver region auth sender draft = do

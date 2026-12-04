@@ -169,6 +169,13 @@ setting :: Settings -> Text -> Text
 setting settings key =
   Text.replace "{{assistant_name}}" (settingsAssistantName settings) (Map.findWithDefault "" key (settingsValues settings))
 
+-- A setting that must be set; empty fails with its key.
+requiredSetting :: Settings -> Text -> Result Text
+requiredSetting settings key
+  | Text.null value = Left (failure ("missing_setting:" <> key))
+  | otherwise = Right value
+  where value = setting settings key
+
 integerSetting :: Settings -> Text -> Result Int
 integerSetting = readSetting
 

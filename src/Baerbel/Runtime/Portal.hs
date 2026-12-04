@@ -12,7 +12,7 @@ import Baerbel.Core.Revolut (Revolut, webhookSubscription)
 import Baerbel.Core.Routing (normalizeDestination)
 import Baerbel.Core.PortalConfig
 import Baerbel.Core.Protocol (applyInstructions)
-import Baerbel.Core.SMS (Delivery(..), Gateway(..), addressed, classify, deliveryText, hasLogin, smsRequest)
+import Baerbel.Core.SMS (Delivery(..), Gateway(..), addressed, classify, deliveryText, smsRequest)
 import Baerbel.Runtime.Accounts (issueAccountPin, randomDigits)
 import Baerbel.Runtime.AddressBook (deleteContact, listContacts, saveContacts)
 import Baerbel.Runtime.Effects (continue)
@@ -274,12 +274,10 @@ requestCode portal browser channel kind ident phone signup payload = do
     response = json status202 [cookie portal "baerbel-flow" (browserToken browser) (limitSessionSeconds (limits portal))] payload
 
 deliverCode :: PortalConfig -> Text -> Text -> IO (Result Delivery)
-deliverCode conf phone code
-  | not (hasLogin sms) = pure (Left (failure "sms_unavailable"))
-  | otherwise = do
-      sender <- newRawSender
-      response <- sender (smsRequest rules (addressed sms phone) message)
-      pure (Right (either (const Uncertain) (classify rules) response))
+deliverCode conf phone code = do
+  sender <- newRawSender
+  response <- sender (smsRequest rules (addressed sms phone) message)
+  pure (Right (either (const Uncertain) (classify rules) response))
   where
     sms = portalGateway conf
     rules = gatewayRules sms
@@ -433,7 +431,7 @@ saveChoice portal session name problemCode allowed choice
 payments :: Portal -> (RawSend -> Revolut -> IO (Result a)) -> IO (Result a)
 payments portal action = do
   deliver <- newRawSender
-  continue (action deliver) (portalRevolut (setup portal))
+  action deliver (portalRevolut (setup portal))
 
 startPayment :: Portal -> Browser -> WebSession -> IO Reply
 startPayment portal browser session = payments portal start >>= reply (ok . toJSON)
@@ -680,7 +678,6 @@ problem err = withOutcome code (json status [] payload)
       "pin_sms_failed" -> (status503, "We could not send your Gmail PIN. Please try again later.")
       "sms_unavailable" -> (status503, "We could not send a verification text. Please try again later.")
       "email_unavailable" -> (status503, "Email verification is unavailable.")
-      "ses_not_configured" -> (status503, "Email verification is unavailable.")
       "ses_identity_unverified" -> (status503, "Amazon SES requires a verified sender and, in sandbox mode, a verified recipient.")
       "ses_access_denied" -> (status503, "Amazon SES denied access to the mail service.")
       "ses_send_rejected" -> (status503, "We could not send the verification email. Please try again later.")
@@ -697,10 +694,9 @@ problem err = withOutcome code (json status [] payload)
 
 -- Operator emails go through SES to the configured mail forwarding address.
 mailWorker :: Portal -> IO ()
-mailWorker portal = either unconfigured (forever . deliver) (portalForwarding (setup portal))
+mailWorker portal = forever (deliver (portalForwarding (setup portal)))
   where
     db = database portal
-    unconfigured err = portalReport portal "portal_mail" ["outcome" .= failureCode err]
     -- The operator hears of every settled registration; the customer is welcomed at their verified address.
     deliver operator = do
       worked <- mapM handle [(operatorMail, \item -> Right (operatorTemplate item, operator)), (welcomeMail, welcome)]

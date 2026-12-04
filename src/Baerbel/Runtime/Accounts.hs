@@ -11,7 +11,7 @@ import Baerbel.Runtime.ConfigPaths (validatePaths)
 import Baerbel.Runtime.Effects (continue, mapResult, withResult)
 import Baerbel.Runtime.HTTP (newRawSender)
 import Baerbel.Core.Protocol (applyInstructions)
-import Baerbel.Core.SMS (Delivery(Sent, Uncertain), Gateway(..), PinSms(..), addressed, classify, hasLogin, pinSms, smsRequest)
+import Baerbel.Core.SMS (Delivery(Sent, Uncertain), Gateway(..), PinSms(..), addressed, classify, pinSms, smsRequest)
 import Baerbel.Runtime.OAuth (loadCredentials)
 import Baerbel.Runtime.Storage (AccountStore(..))
 import Baerbel.Runtime.UserDatabase (initializeAccounts, readAccounts, saveGoogleCredentials, updatePin)
@@ -157,7 +157,6 @@ sendPin save (PinSms sms wording) phone digits = continue deliver request
   where
     body = applyInstructions wording [("{{pin}}", Text.decodeUtf8 digits)]
     request
-      | not (hasLogin sms) = Left (failure "pin_delivery_unconfigured")
       | not (T.isPrefixOf "+447" phone && T.length phone == 13) = Left (failure "pin_delivery_requires_uk_mobile")
       | otherwise = Right (gatewayRules sms)
     deliver rules = runExceptT $ do
