@@ -26,7 +26,6 @@ strip "$stage/baerbel/bin/phone-assistant-server" "$stage/baerbel/bin/phone-assi
 install -m 0644 config/global.yaml config/phone-numbers.json config/users.sql "$stage/baerbel/config/"
 install -d "$stage/baerbel/config/instructions"
 install -m 0644 config/instructions/*.yaml "$stage/baerbel/config/instructions/"
-install -m 0644 deploy/file-storage.yaml "$stage/baerbel/deploy/"
 install -d "$stage/baerbel/config/asterisk" "$stage/baerbel/config/tools"
 install -m 0644 config/tools/*.yaml "$stage/baerbel/config/tools/"
 install -m 0644 config/asterisk/*.conf.in "$stage/baerbel/config/asterisk/"

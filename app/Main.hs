@@ -2,9 +2,9 @@ module Main (main) where
 
 import Baerbel.Core.Accounts (Subscriber)
 import Baerbel.Core.Config (Settings)
-import Baerbel.Core.Error (Result, failure)
+import Baerbel.Core.Error (Result)
 import Baerbel.Runtime.Accounts (issuePin, connectGoogle, loadInstallation)
-import Baerbel.Runtime.Application (checkAccounts, checkConfiguration, runAccounts, runApplication)
+import Baerbel.Runtime.Application (checkAccounts, runAccounts)
 import Baerbel.Runtime.CLI (runProgram, rejected)
 import Baerbel.Runtime.Config (mergeConfig, portalPort)
 import Baerbel.Runtime.Effects (continue)
@@ -27,8 +27,7 @@ main :: IO ()
 main = runProgram (getArgs >>= run)
 
 run :: [String] -> IO ()
-run ["--check", path] = check path Nothing
-run ["--check", globalPath, localPath] = check globalPath (Just localPath)
+run ["--check", path] = check path
 run ["--issue-pin", path, ident] = issuePin path (pack ident) >>= report "PIN saved and SMS accepted."
 run ["--connect-google", path, ident, service, token] =
   connectGoogle path (pack ident) (pack service) token >>= report "Google connection saved."
@@ -41,8 +40,7 @@ run ["--import-history", path, ident] = portalAction path (\_ db -> importJourna
 run ["--set-outbound-sip", path, ident] = portalAction path (\_ db -> configureOutboundSip db (pack ident)) "Outgoing SIP password saved."
 run ["--merge-config", release, installed, target] = mergeConfig release installed target >>= report ""
 run ["--portal-port", path] = portalPort path >>= either rejected print
-run [path] = start path Nothing
-run [globalPath, localPath] = start globalPath (Just localPath)
+run [path] = start path
 run _ = putStrLn "Usage: phone-assistant-server [--check] CONFIG | --import-history CONFIG ACCOUNT < JOURNAL | --portal CONFIG FRONTEND | --stage-pro CONFIG REGISTRATION DID SIP_FILE | --activate-pro CONFIG REGISTRATION | --enable-enterprise CONFIG ACCOUNT | --set-outbound-sip CONFIG ACCOUNT | --issue-pin CONFIG ACCOUNT | --connect-google CONFIG ACCOUNT SERVICE TOKEN_FILE | --merge-config RELEASE INSTALLED TARGET | --portal-port CONFIG" >> exitFailure
 
 configureOutboundSip :: FilePath -> Text -> IO (Result ())
@@ -65,21 +63,17 @@ importJournal db ident = do
   traverse Text.putStrLn imported
 
 portalAction :: FilePath -> (Settings -> FilePath -> IO (Result ())) -> String -> IO ()
-portalAction path action message = configure path Nothing selected >>= report message
-  where
-    selected (Right (settings, database, _)) = action settings database
-    selected (Left _) = pure (Left (failure "user_database_required"))
+portalAction path action message = configure path (\(settings, database, _) -> action settings database) >>= report message
 
-check :: FilePath -> Maybe FilePath -> IO ()
-check path local = configure path local inspect >>= report "Configuration and native audio checks passed; API access was not tested."
-  where inspect = either checkConfiguration (\(_, database, accounts) -> checkAccounts database accounts)
+check :: FilePath -> IO ()
+check path = configure path (\(_, database, accounts) -> checkAccounts database accounts)
+  >>= report "Configuration and native audio checks passed; API access was not tested."
 
-start :: FilePath -> Maybe FilePath -> IO ()
-start path local = configure path local open >>= report ""
-  where open = either runApplication (\(settings, database, accounts) -> runAccounts settings database accounts)
+start :: FilePath -> IO ()
+start path = configure path (\(settings, database, accounts) -> runAccounts settings database accounts) >>= report ""
 
-configure :: FilePath -> Maybe FilePath -> (Either Settings (Settings, FilePath, Map Text Subscriber) -> IO (Result ())) -> IO (Result ())
-configure path local action = loadInstallation path local >>= continue action
+configure :: FilePath -> ((Settings, FilePath, Map Text Subscriber) -> IO (Result ())) -> IO (Result ())
+configure path action = loadInstallation path >>= continue action
 
 report :: String -> Result () -> IO ()
 report "" = either rejected pure

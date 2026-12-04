@@ -1,5 +1,5 @@
 module Baerbel.Runtime.Config
-  ( Global (..), User (..), Settings (..), loadSettings, loadFileSettings, loadGlobal, readGlobal, readConfig, resolveSettings
+  ( Global (..), User (..), Settings (..), loadSettings, loadGlobal, readGlobal, readConfig, resolveSettings
   , mergeConfig, portalPort, setting, integerSetting, numericSetting, booleanSetting, toolDefinitions, rule, ruleSection
   ) where
 
@@ -14,7 +14,6 @@ import Baerbel.Core.Config
       languageIds,
       baseLanguage,
       withToolSettings,
-      withFileStorage,
       Installation,
       releaseInstallation,
       setting,
@@ -40,17 +39,12 @@ import System.FilePath (replaceFileName, takeDirectory, (</>))
 import qualified Data.ByteString as BS ( ByteString, readFile )
 import qualified Data.ByteString.Char8 as BS8 ( dropWhileEnd )
 
+-- Shared settings with one environment file ({"environment": {...}}), for the live checks.
 loadSettings :: FilePath -> FilePath -> IO (Result Settings)
-loadSettings globalPath userPath = loadGlobal globalPath >>= continue (loadFileSettings globalPath userPath)
-
-loadFileSettings :: FilePath -> FilePath -> Global -> IO (Result Settings)
-loadFileSettings globalPath userPath global = do
-  storage <- readYaml "file_storage" storagePath
+loadSettings globalPath userPath = do
+  global <- loadGlobal globalPath
   user <- readConfig "user_config" userPath
-  pure (resolveSettings . withFileStorage global <$> storage <*> user)
-  where
-    root = takeDirectory (takeDirectory globalPath)
-    storagePath = root </> "deploy" </> "file-storage.yaml"
+  pure (resolveSettings <$> global <*> user)
 
 loadGlobal :: FilePath -> IO (Result Global)
 loadGlobal path = do

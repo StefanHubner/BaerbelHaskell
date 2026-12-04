@@ -1,4 +1,4 @@
-module Baerbel.Runtime.Application (checkConfiguration, runApplication, checkAccounts, runAccounts) where
+module Baerbel.Runtime.Application (checkAccounts, runAccounts) where
 
 import Baerbel.Core.Accounts (Subscriber(..), accountSettings, infrastructure)
 import Baerbel.Core.Config (Settings(..))
@@ -6,7 +6,7 @@ import Baerbel.Runtime.Accounts (AccountIngress(..), accountIngress)
 import Baerbel.Runtime.Config
     ( setting, rule, booleanSetting )
 import Baerbel.Runtime.Error ( Failure(..), Result, failure )
-import Baerbel.Runtime.Events ( withEvents, withAccountEvents )
+import Baerbel.Runtime.Events ( withAccountEvents )
 import Baerbel.Runtime.HTTP ( newRawSender )
 import Baerbel.Runtime.IncomingSession
     ( IncomingServices(..), incomingSession )
@@ -18,7 +18,7 @@ import Baerbel.Runtime.OutboundCall (OutboundCalls, newOutboundCalls, claimOutbo
 import Baerbel.Core.PhoneNumber ( numberValidator )
 import Baerbel.Core.Routing ( NumberValidator )
 import Baerbel.Runtime.Pin ( parsePinHash )
-import Baerbel.Runtime.SMS ( SMSCredentials(..), withSMS, withAccountSMS )
+import Baerbel.Runtime.SMS ( SMSCredentials(..), withAccountSMS )
 import Baerbel.Runtime.Server
     ( ServerConfig(..), CallHandler, serve )
 import Baerbel.Runtime.Services
@@ -53,10 +53,7 @@ import qualified Data.ByteString as Bytes ( replicate )
 import qualified Baerbel.Runtime.Effects as Effects ( continue, mapResult, runAll )
 import qualified Data.Text as Text ( null, unpack )
 
-checkConfiguration :: Settings -> IO (Result ())
-checkConfiguration = checkConfigured Nothing
-
-checkConfigured :: Maybe AccountStore -> Settings -> IO (Result ())
+checkConfigured :: AccountStore -> Settings -> IO (Result ())
 checkConfigured store settings = Effects.continue check (numberValidator settings)
   where
   check _ = do
@@ -85,20 +82,7 @@ checkEncoder settings
       found <- findExecutable "ffmpeg"
       pure (maybe (Left (failure "note_encoder_unavailable")) (const (Right ())) found)
 
-runApplication :: Settings -> IO (Result ())
-runApplication settings = withLogging logPath (withShutdown . start)
-  where
-  configuredPath = setting settings "PHONE_ASSISTANT_LOG_FILE"
-  logPath
-    | Text.null configuredPath = Nothing
-    | otherwise = Just (Text.unpack configuredPath)
-  start output = Effects.continue (startValidated output) (numberValidator settings)
-  startValidated output validate = do
-    checked <- checkNative settings
-    Effects.continue (const (withServices Nothing settings (serveConfigured output validate))) checked
-  serveConfigured output validate services = withNotifications Nothing settings output (runConfigured settings validate services output)
-
-withNotifications :: Maybe AccountStore -> Settings -> Report -> (Maybe Messages -> IO (Result a)) -> IO (Result a)
+withNotifications :: AccountStore -> Settings -> Report -> (Maybe Messages -> IO (Result a)) -> IO (Result a)
 withNotifications store settings output action
   | booleanSetting settings "INCOMING_SMS_ENABLED" /= Right True = action Nothing
   | otherwise = Effects.continue open configured
@@ -109,18 +93,9 @@ withNotifications store settings output action
   open (smsRules, messageRules, eventRules) = do
     sender <- newRawSender
     let source = path "INCOMING_EVENTS_FILE"
-        events messages = case store of
-          Just scoped -> withAccountEvents eventRules output messages source scoped (action (Just messages))
-          Nothing -> withEvents eventRules output messages source (path "INCOMING_EVENTS_STATE_FILE") (action (Just messages))
+        events messages = withAccountEvents eventRules output messages source store (action (Just messages))
         messageService sms = withMessages messageRules output sms events
-    case store of
-      Just scoped -> withAccountSMS smsRules credentials sender scoped messageService
-      Nothing -> withSMS smsRules credentials sender (path "PHONE_ASSISTANT_SMS_STATE_FILE") messageService
-
-runConfigured :: Settings -> NumberValidator -> Services -> Report -> Maybe Messages -> IO (Result ())
-runConfigured settings validate services output messages =
-  withHandlers settings validate (const output) bind
-  where bind incoming owner = startServer settings validate output (incoming settings services messages) (owner settings services)
+    withAccountSMS smsRules credentials sender store messageService
 
 type IncomingHandler = Settings -> Services -> Maybe Messages -> CallHandler
 type OwnerHandler = Settings -> Services -> CallHandler
@@ -144,7 +119,7 @@ withHandlers settings validate output action = Effects.continue start configured
 
 checkAccounts :: FilePath -> Map Text Subscriber -> IO (Result ())
 checkAccounts database = Effects.runAll check . Map.toList
-  where check (ident, sub) = checkConfigured (Just (AccountStore database ident)) (subscriberSettings sub)
+  where check (ident, sub) = checkConfigured (AccountStore database ident) (subscriberSettings sub)
 
 data AccountCalls = AccountCalls {ownerCall :: CallHandler, publicCall :: Maybe CallHandler}
 
@@ -174,13 +149,12 @@ withAccounts mail database current validate output ((ident, sub) : rest) prepare
   withNotifications store settings output handlers
   where
     settings = subscriberSettings sub
-    scoped = AccountStore database ident
-    store = Just scoped
-    handlers messages = withHandlers settings validate (\kind -> meterReport scoped kind output) (register messages)
-    timed kind = meteredCall scoped kind output
+    store = AccountStore database ident
+    handlers messages = withHandlers settings validate (\kind -> meterReport store kind output) (register messages)
+    timed kind = meteredCall store kind output
     register messages incoming owner = withAccounts mail database current validate output rest updated action
       where
-      ownerWithMail latest services = owner latest services {ownerMail = fmap (`ownerMailTools` scoped) mail}
+      ownerWithMail latest services = owner latest services {ownerMail = fmap (`ownerMailTools` store) mail}
       calls = AccountCalls (timed "owner" (fresh ownerWithMail)) (timed "public" <$> publicHandler (fresh (\latest services -> incoming latest services messages)))
       updated = Map.insert ident calls prepared
     fresh use callId socket = do
@@ -207,7 +181,7 @@ startAccounts shared database current validate output ingress calls accounts = E
     incoming = dispatchAccount ingress False (\ident -> Map.lookup ident accounts >>= publicCall)
     newCaller ident = meteredCall store "owner" output $ \callId socket -> do
       loaded <- current
-      let run settings = withServices (Just store) settings open
+      let run settings = withServices store settings open
             where
               open services = withHandlers settings validate (\kind -> meterReport store kind output) (\_ call -> call settings services callId socket)
       Effects.continue run (loaded >>= findSubscriber ident)
@@ -230,11 +204,6 @@ dispatchAccount ingress owner select ident socket = do
     handler key = maybe rejected Right (select key)
     rejected = Left (failure "account_call_not_permitted")
     run call = call ident socket
-
-startServer :: Settings -> NumberValidator -> Report -> CallHandler -> CallHandler -> IO (Result ())
-startServer settings validate output incoming owner = case serverConfiguration settings validate output incoming owner of
-  Left err -> pure (Left err)
-  Right config -> serveReported output config
 
 serveReported :: Report -> ServerConfig -> IO (Result ())
 serveReported output config = do

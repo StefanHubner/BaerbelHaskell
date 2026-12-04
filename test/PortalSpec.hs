@@ -371,7 +371,7 @@ checkAddressBook db = do
       submit importPath upload `shouldReturn` status200
       listContacts store `shouldReturn` Right [astrid, elodie]
       listContacts stranger `shouldReturn` Right []
-      withServices (Just store) settings (checkCallLookups store) `shouldReturn` Right ()
+      withServices store settings (checkCallLookups store) `shouldReturn` Right ()
       let removal = encodeBytes (Contact "Élodie" "+447781123456" "")
       requestStatus app [] "DELETE" base removal `shouldReturn` status403
       requestStatus app headers "DELETE" base removal `shouldReturn` status200

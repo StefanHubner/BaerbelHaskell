@@ -52,7 +52,6 @@ extra-source-files:
     test/fixtures/maps-routes.json
     test/fixtures/note-completion.json
     test/fixtures/note-quotes.json
-    test/fixtures/offline-check.json
     test/fixtures/owner-notes-workflow.json
     test/fixtures/phone_numbers.json
     test/fixtures/route-gain-loss.json
@@ -73,7 +72,6 @@ extra-source-files:
     scripts/remote-deploy.sh
     scripts/setup-logging.sh
     scripts/setup-origin.sh
-    deploy/file-storage.yaml
     deploy/phone-assistant.logrotate
     deploy/phone-assistant.service
     architecture/BAERBEL_SYSTEM_ARCHITECTURE.dot

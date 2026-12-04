@@ -24,7 +24,6 @@ test: native
 check: test
 	.tools/hlint src app test Setup.hs
 	haskell-language-server-wrapper typecheck src app test Setup.hs --cwd "$(CURDIR)"
-	stack exec phone-assistant-server -- --check config/global.yaml test/fixtures/offline-check.json
 
 live-check: build
 	$(live_config_required)

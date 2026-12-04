@@ -2,6 +2,8 @@ module CoreSpec (spec) where
 
 import Baerbel.Core.Accounts
 import Baerbel.Core.Pin (encodePinHash, parsePinHash, verifyPin)
+import Baerbel.Runtime.Accounts (installedAccounts)
+import Baerbel.Runtime.Application (checkAccounts)
 import Baerbel.Runtime.Config
 import Baerbel.Core.Config (Installation(..), releaseInstallation)
 import Baerbel.Core.Error (Failure, failure)
@@ -50,12 +52,19 @@ spec = do
     it "loads the preserved global tool catalogue" $ do
       result <- loadSettings "config/global.yaml" "test/fixtures/local-user.json"
       fmap (Map.size . globalTools . settingsGlobal) result `shouldBe` Right 18
-    it "uses file-backed defaults only for local configuration" $ do
-      let key = "PHONE_ASSISTANT_GMAIL_STATE_FILE"
-      global <- readGlobal "config/global.yaml"
-      local <- loadSettings "config/global.yaml" "test/fixtures/local-user.json"
-      fmap (Map.lookup key . globalDefaults) global `shouldBe` Right Nothing
-      fmap (`setting` key) local `shouldBe` Right "/var/lib/phone-assistant/gmail-sends.sqlite3"
+    it "checks the shipped configuration for installed accounts" $ withUserFixture $ \pilot _ -> do
+      let database = accountStorePath pilot
+          installation = Installation offline database
+          offline = Map.fromList
+            [ ("OPENAI_API_KEY", "offline-check-not-a-real-key"), ("PHONE_ASSISTANT_AMI_USERNAME", "baerbel")
+            , ("PHONE_ASSISTANT_AMI_PASSWORD", "offline-check-password"), ("PHONE_ASSISTANT_SMS_USERNAME", "+447700900000")
+            , ("PHONE_ASSISTANT_SMS_PASSWORD", "offline-check-password") ]
+          pin = "pbkdf2_sha256:600000:" <> replicate 32 '0' <> ":" <> replicate 64 '0'
+      withConnection database (\connection -> execute_ connection (Query (Text.pack ("UPDATE users SET pin_hash='" <> pin <> "'"))))
+      global <- loadGlobal "config/global.yaml"
+      installed <- either (pure . Left) (\loaded -> installedAccounts "config/global.yaml" loaded installation) global
+      checked <- either (pure . Left) (\(_, _, accounts) -> checkAccounts database accounts) installed
+      checked `shouldBe` Right ()
     it "keeps installed values except the keys the release defaults now set" $ do
       let release = Global (Map.singleton "MODEL" "new") Map.empty Map.empty Nothing
           installed = Global Map.empty Map.empty Map.empty (Just (Installation (Map.fromList [("MODEL", "old"), ("KEY", "secret")]) "users.db"))

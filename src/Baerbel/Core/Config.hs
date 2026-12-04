@@ -83,20 +83,6 @@ newtype User = User { userEnvironment :: Map Text Text }
 instance FromJSON User where
   parseJSON = genericParseJSON (camelOptions 4)
 
-data FileStorage = FileStorage
-  { fileStorageDefaults :: Map Text Text, fileStoragePaths :: [Value] }
-  deriving (Generic)
-
-instance FromJSON FileStorage where
-  parseJSON = genericParseJSON ((camelOptions 11) {rejectUnknownFields = True})
-
-withFileStorage :: Global -> FileStorage -> Global
-withFileStorage global storage = global {globalDefaults = defaults, globalRules = rules}
-  where
-    defaults = Map.union (globalDefaults global) (fileStorageDefaults storage)
-    paths = Map.insert "paths" (toJSON (fileStoragePaths storage))
-    rules = Map.adjust paths "validation" (globalRules global)
-
 data Settings = Settings
   { settingsGlobal :: Global
   , settingsValues :: Map Text Text

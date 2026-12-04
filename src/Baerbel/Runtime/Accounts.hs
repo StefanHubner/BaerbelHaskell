@@ -1,4 +1,4 @@
-module Baerbel.Runtime.Accounts (loadInstallation, AccountIngress(..), accountIngress, issuePin, issueAccountPin, randomDigits, connectGoogle) where
+module Baerbel.Runtime.Accounts (loadInstallation, installedAccounts, AccountIngress(..), accountIngress, issuePin, issueAccountPin, randomDigits, connectGoogle) where
 
 import Baerbel.Core.Accounts
 import Baerbel.Core.Config (Global(..), Installation(..), Settings, User(..), resolveSettings, rule, setting)
@@ -6,7 +6,7 @@ import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Core.Pin (encodePinHash)
 import Baerbel.Core.Telephony (TelephonyConfig(..), TelephonyRules(..))
 import Baerbel.Runtime.AMI (AMI(..), connectAMI, field, incomingMatch, ownerMatch, variable)
-import Baerbel.Runtime.Config (loadFileSettings, loadGlobal)
+import Baerbel.Runtime.Config (loadGlobal)
 import Baerbel.Runtime.ConfigPaths (validatePaths)
 import Baerbel.Runtime.Effects (continue, mapResult, withResult)
 import Baerbel.Runtime.HTTP (newRawSender)
@@ -31,26 +31,25 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as Text
 import Network.Socket (Socket)
 
-loadInstallation :: FilePath -> Maybe FilePath -> IO (Result (Either Settings (Settings, FilePath, Map Text Subscriber)))
-loadInstallation path local = do
-  global <- loadGlobal path
-  continue configure global
+loadInstallation :: FilePath -> IO (Result (Settings, FilePath, Map Text Subscriber))
+loadInstallation path = loadGlobal path >>= continue configure
   where
-    configure global = case (globalInstallation global, local) of
-      (Just installation, Nothing) -> configureAccounts (global {globalInstallation = Nothing}) installation
-      (Nothing, Just config) -> fmap (fmap Left) (configureLocal global config)
-      _ -> pure (Left (failure "invalid_configuration_scope"))
-    configureLocal global config = loadFileSettings path config global >>= continue (validate config)
-    configureAccounts global installation = runExceptT $ do
-      let database = installationDatabase installation
-          values = installationEnvironment installation
-      ExceptT (initializeAccounts database)
-      accounts <- ExceptT (readAccounts database)
-      subscribers <- except (accountSettings global values accounts)
-      ready <- ExceptT (fmap sequenceA (traverse prepare subscribers))
-      pure (Right (resolveSettings global (User values), database, ready))
-    validate config settings = continue (validatePaths path config) (validateSettings settings)
-    prepare sub = fmap (fmap (\settings -> sub {subscriberSettings = settings})) (validate path (subscriberSettings sub))
+    configure global = maybe missing (installedAccounts path (global {globalInstallation = Nothing})) (globalInstallation global)
+    missing = pure (Left (failure "installation_required"))
+
+-- The shared settings, the user database and every account's validated settings.
+installedAccounts :: FilePath -> Global -> Installation -> IO (Result (Settings, FilePath, Map Text Subscriber))
+installedAccounts path global installation = runExceptT $ do
+  ExceptT (initializeAccounts database)
+  accounts <- ExceptT (readAccounts database)
+  subscribers <- except (accountSettings global values accounts)
+  ready <- ExceptT (fmap sequenceA (traverse prepare subscribers))
+  pure (resolveSettings global (User values), database, ready)
+  where
+    database = installationDatabase installation
+    values = installationEnvironment installation
+    validate settings = continue (validatePaths path path) (validateSettings settings)
+    prepare sub = fmap (fmap (\settings -> sub {subscriberSettings = settings})) (validate (subscriberSettings sub))
 
 data AccountIngress = AccountIngress
   { identifyAccount :: Bool -> Text -> IO (Result Text)
@@ -114,13 +113,12 @@ denied = Left (failure "account_authentication_failed")
 
 withAccount :: FilePath -> Text -> (AccountStore -> Subscriber -> IO (Result ())) -> IO (Result ())
 withAccount globalPath ident action = do
-  loaded <- loadInstallation globalPath Nothing
+  loaded <- loadInstallation globalPath
   continue (uncurry action) (loaded >>= selected)
   where
-    selected (Right (_, database, subscribers)) = case Map.lookup ident subscribers of
+    selected (_, database, subscribers) = case Map.lookup ident subscribers of
       Just sub -> Right (AccountStore database ident, sub)
       Nothing -> Left (failure "unknown_account")
-    selected (Left _) = Left (failure "user_database_required")
 
 issuePin :: FilePath -> Text -> IO (Result ())
 issuePin globalPath ident = withAccount globalPath ident issue
