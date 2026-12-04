@@ -100,7 +100,7 @@ runPortal config db files = continue serve prepared
         portal = Portal config parsed db files hostOrigin policy report (sendEmail (portalMailer parsed))
         http = ioResult "portal_listener_unavailable" (Warp.runSettings listener (application portal))
         ready = do
-          google <- googleConfigured config db hostOrigin
+          google <- googleConfigured parsed db hostOrigin
           report "portal_started" ["port" .= port, "google_configured" .= google]
         listener = Warp.setBeforeMainLoop ready (Warp.setPort port (Warp.setHost "127.0.0.1" Warp.defaultSettings))
 
@@ -154,7 +154,7 @@ route portal req browser = case (W.requestMethod req, W.pathInfo req) of
   ("POST", ["api","me","default-language"]) -> traced "default_language_update" (authorized portal browser (parse req . saveDefaultLanguage portal))
   ("POST", ["api","me","payment"]) -> traced "payment_start" (authorized portal browser (startPayment portal browser))
   ("GET", ["api","me","payment"]) -> traced "payment_status" (authorized portal browser (paymentStatus portal browser))
-  ("GET", ["api","me","services"]) -> traced "service_status" (authorized portal browser (serviceStatuses (settings portal) db >=> reply ok))
+  ("GET", ["api","me","services"]) -> traced "service_status" (authorized portal browser (serviceStatuses (setup portal) db >=> reply ok))
   ("POST", ["api","me","services","gmail","pin"]) -> traced "gmail_pin" (authorized portal browser (sendGmailPin portal browser))
   ("POST", ["api","me","services", name,"connect"]) -> tracedService "google_connect" name (authorized portal browser (googleStart portal browser name))
   ("GET", ["api","oauth","google","callback"]) -> callback
@@ -495,13 +495,13 @@ googleStart :: Portal -> Browser -> Text -> WebSession -> IO Reply
 googleStart portal browser name session = do
   state <- randomToken 32
   verifier <- randomToken 32
-  result <- startGoogle (settings portal) (database portal) (origin portal) session (browserNow browser) name state verifier
+  result <- startGoogle (setup portal) (database portal) (origin portal) session (browserNow browser) name state verifier
   reply (\url -> ok (object ["url" .= url])) result
 
 googleCallback :: Portal -> Browser -> ByteString -> Query -> IO Reply
 googleCallback portal browser path query = currentSession portal browser >>= \case
   Right (Just session) -> do
-    result <- finishGoogle newRawSender (settings portal) (database portal) (origin portal) session (browserNow browser) path query
+    result <- finishGoogle newRawSender (setup portal) (database portal) (origin portal) session (browserNow browser) path query
     pure (either failed (const (redirect "/account.html?google=connected")) result)
   Right Nothing -> pure (withOutcome "sign_in_required" (redirect "/login.html"))
   Left err -> pure (withOutcome (failureCode err) (redirect "/login.html"))
@@ -524,13 +524,12 @@ disconnect portal name session = runExceptT remove >>= reply (const (ok (object 
 sendGmailPin :: Portal -> Browser -> WebSession -> IO Reply
 sendGmailPin portal browser session = runExceptT send >>= reply (const (ok (object [])))
   where
-    config = settings portal
     db = database portal
     send = do
       (user, _) <- ExceptT (enterpriseUserFor db session)
       let store = AccountStore db user
           phone = sessionPhone session
-      (rules, required, allowed) <- except (googleAccount "gmail" >>= googleRequirements config)
+      (rules, required, allowed) <- except (googleRequirements (portalGoogle (setup portal)) <$> googleAccount "gmail")
       stored <- ExceptT (googleCredentials store "gmail")
       grant <- except (maybe (Left (failure "gmail_not_connected")) Right stored)
       _ <- except (checkCredentials rules required allowed grant)

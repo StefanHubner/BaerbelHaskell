@@ -18,7 +18,7 @@ import Baerbel.Core.JSON (encodeBytes, numberField, textField)
 import Baerbel.Core.OAuth (Credentials(refreshToken))
 import Baerbel.Core.Portal
 import Baerbel.Runtime.AddressBook (listContacts, saveContacts)
-import Baerbel.Runtime.Config (loadGlobal, loadSettings, readGlobal)
+import Baerbel.Runtime.Config (loadGlobal, loadSettings)
 import Baerbel.Core.PortalConfig (PortalConfig, parsePortal)
 import Baerbel.Runtime.Portal (Portal(Portal), application)
 import Baerbel.Runtime.PortalGoogle (finishGoogle, googleConfigured, startGoogle)
@@ -187,14 +187,13 @@ spec = describe "registration portal" $ do
     request "GET" ["account.html"] status303
     request "GET" ["de", "account.html"] status303
     request "POST" ["api", "registrations"] status403
-  it "restricts Google routes to Enterprise and traces connection failures" $ withPortal $ \db -> do
+  it "restricts Google routes to Enterprise and traces connection failures" $ withGlobal $ \global -> withPortal $ \db -> do
     now <- floor <$> getPOSIXTime
     traces <- newIORef []
     received <- newIORef Nothing
     let fresh = initial {attemptTime = now}
         token = Text.replicate 64 "a"
         site = "http://127.0.0.1:8080"
-        global = Global Map.empty Map.empty Map.empty Nothing
         config = resolveSettings global (User Map.empty)
         report name details = modifyIORef' traces ((name, object details) :)
         app = application (Portal config (parsed config) db (takeDirectory db) site limits report noEmail)
@@ -236,7 +235,7 @@ spec = describe "registration portal" $ do
     paid db
     enableEnterprise db "web-signup" `shouldReturn` Right ()
     withConnection db (`execute_` "INSERT INTO oauth_clients VALUES ('desktop-client','private')")
-    loaded <- readGlobal "config/global.yaml"
+    loaded <- loadGlobal "config/global.yaml"
     either (expectationFailure . show) (checkGoogle db) loaded
   it "verifies a personal email and preserves a unique Bärbel address independently" $ withGlobal (withPortal . checkEmail)
   it "lets an active account choose an available email username once" $ withGlobal (\global -> withMailDomain (withPortal . checkUsername global))
@@ -499,13 +498,13 @@ checkUsername global domain db = do
 
 checkGoogle :: FilePath -> Global -> Expectation
 checkGoogle db global = do
-  googleConfigured config db site `shouldReturn` True
-  googleConfigured config db "https://portal.example.com" `shouldReturn` False
-  desktop <- startGoogle config db site session now "gmail" state "test-verifier"
+  googleConfigured (parsed config) db site `shouldReturn` True
+  googleConfigured (parsed config) db "https://portal.example.com" `shouldReturn` False
+  desktop <- startGoogle (parsed config) db site session now "gmail" state "test-verifier"
   either (expectationFailure . show) (checkConsent "desktop-client" "http://127.0.0.1:8080/") desktop
   finish "/api/oauth/google/callback" declined `shouldReturn` Left (failure "oauth_invalid_callback")
   finish "/" declined `shouldReturn` Left (failure "authorization_declined")
-  restarted <- startGoogle config db site session now "gmail" state "test-verifier"
+  restarted <- startGoogle (parsed config) db site session now "gmail" state "test-verifier"
   either (expectationFailure . show) (const (pure ())) restarted
   withConnection db (`execute_` "DELETE FROM enterprise_accounts WHERE user_id='web-signup'")
   finish "/" consent `shouldReturn` Left (failure "enterprise_required")
@@ -514,7 +513,7 @@ checkGoogle db global = do
   saved <- googleCredentials (AccountStore db "web-signup") "gmail"
   fmap (fmap refreshToken) saved `shouldBe` Right (Just "refresh-test")
   finish "/" consent `shouldReturn` Left (failure "oauth_attempt_expired")
-  web <- startGoogle webConfig db site session now "gmail" "web-state" "test-verifier"
+  web <- startGoogle (parsed webConfig) db site session now "gmail" "web-state" "test-verifier"
   either (expectationFailure . show) (checkConsent "web-client" "http://127.0.0.1:8080/api/oauth/google/callback") web
   where
     config = resolveSettings global (User Map.empty)
@@ -526,7 +525,7 @@ checkGoogle db global = do
     state = "google-state"
     declined = [("state", Just "google-state"), ("error", Just "access_denied")]
     consent = [("state", Just "google-state"), ("code", Just "code-test")]
-    finish = finishGoogle (pure exchange) config db site session now
+    finish = finishGoogle (pure exchange) (parsed config) db site session now
     exchange request = do
       case requestBody request of
         FormBody fields -> do

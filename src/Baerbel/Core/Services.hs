@@ -1,6 +1,7 @@
 module Baerbel.Core.Services where
 
 import Baerbel.Core.Config (Settings, rule)
+import Baerbel.Core.Authorize (AuthorizationRules)
 import Baerbel.Core.OAuth (OAuthRules)
 import Baerbel.Core.Error ( Failure(..), Result, failure )
 import Baerbel.Core.HTTP ( Request(..) )
@@ -14,7 +15,8 @@ import qualified Data.Set as Set
 import Data.Text ( Text )
 import GHC.Generics ( Generic )
 import qualified Baerbel.Core.JSON ( jsonOptions, encodeReference )
-import qualified Data.Map.Strict as Map ( lookup )
+import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map ( findWithDefault, fromList, lookup )
 import qualified Data.Text as Text ( isPrefixOf )
 import qualified Data.Text.Encoding as Text ( encodeUtf8 )
 
@@ -31,11 +33,20 @@ googleAccount service = maybe missing Right (find matches accounts)
     matches (AccountSpec name _ _) = name == service
     missing = Left (failure "unknown_google_service")
 
-googleRequirements :: Settings -> AccountSpec -> Result (OAuthRules, Set Text, Set Text)
-googleRequirements settings (AccountSpec _ _ scopes) = (,,)
-  <$> rule settings "oauth" "refresh"
-  <*> (Set.fromList <$> rule settings "oauth" scopes)
-  <*> (Set.fromList <$> rule settings "oauth" "allowed")
+-- Google OAuth, read once at startup: token refresh, each service's scopes,
+-- the scopes allowed and the sign-in flow.
+data Google = Google
+  { googleRefresh :: OAuthRules, googleScopes :: Map Text (Set Text), googleAllowed :: Set Text
+  , googleAuthorization :: AuthorizationRules }
+
+google :: Settings -> Result Google
+google settings = Google <$> rule settings "oauth" "refresh" <*> (Map.fromList <$> traverse needed accounts)
+  <*> (Set.fromList <$> rule settings "oauth" "allowed") <*> rule settings "oauth" "authorization"
+  where needed (AccountSpec name _ key) = (,) name . Set.fromList <$> rule settings "oauth" key
+
+googleRequirements :: Google -> AccountSpec -> (OAuthRules, Set Text, Set Text)
+googleRequirements oauth (AccountSpec name _ _) =
+  (googleRefresh oauth, Map.findWithDefault Set.empty name (googleScopes oauth), googleAllowed oauth)
 
 data Mutation = Mutation
   { mutationMethod :: Text, mutationUrl :: Text, mutationDefiniteMinimum :: Int

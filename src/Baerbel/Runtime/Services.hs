@@ -5,6 +5,7 @@ import Baerbel.Core.Services
     ( AccountSpec(..),
       accounts,
       googleAccount,
+      google,
       googleRequirements,
       mutationPolicy,
       prefixErrors,
@@ -91,7 +92,7 @@ prepareAccount store settings sender spec@(AccountSpec name _ _)
   | otherwise = Effects.continue prepare requirements
   where
     pin = setting settings "PHONE_ASSISTANT_PRIVATE_PIN_HASH"
-    requirements = googleRequirements settings spec
+    requirements = (`googleRequirements` spec) <$> google settings
     prepare (endpoint, required, allowed) = do
       loaded <- readCredentials endpoint required allowed
       Effects.continue (fmap sequenceA . traverse (bind endpoint required allowed)) loaded

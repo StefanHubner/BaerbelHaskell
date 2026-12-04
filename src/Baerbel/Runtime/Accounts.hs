@@ -15,7 +15,7 @@ import Baerbel.Core.SMS (Delivery(Sent, Uncertain), Gateway(..), PinSms(..), add
 import Baerbel.Runtime.OAuth (loadCredentials)
 import Baerbel.Runtime.Storage (AccountStore(..))
 import Baerbel.Runtime.UserDatabase (initializeAccounts, readAccounts, saveGoogleCredentials, updatePin)
-import Baerbel.Core.Services (googleAccount, googleRequirements)
+import Baerbel.Core.Services (google, googleAccount, googleRequirements)
 
 import Baerbel.Runtime.Telephony (agiCommand, agiSession, routeHome)
 import Baerbel.Core.Routing (NumberValidator, homeEnabled)
@@ -137,7 +137,7 @@ issueAccountPin store sms phone = do
 connectGoogle :: FilePath -> Text -> Text -> FilePath -> IO (Result ())
 connectGoogle globalPath ident service token = withAccount globalPath ident connect
   where
-    connect store sub = continue load (googleAccount service >>= googleRequirements (subscriberSettings sub))
+    connect store sub = continue load (googleRequirements <$> google (subscriberSettings sub) <*> googleAccount service)
       where
         load (rules, required, allowed) = do
           credentials <- loadCredentials rules required allowed token

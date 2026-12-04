@@ -90,12 +90,12 @@ withNotifications store settings output action
   where
   configured = (,,) <$> gateway settings <*> rule settings "incoming_messages" "service" <*> rule settings "incoming_events" "reader"
   path key = Text.unpack (setting settings key)
-  open (sms, messageRules, eventRules) = do
+  open (smsGate, messageRules, eventRules) = do
     sender <- newRawSender
     let source = path "INCOMING_EVENTS_FILE"
         events messages = withAccountEvents eventRules output messages source store (action (Just messages))
         messageService sms = withMessages messageRules output sms events
-    withAccountSMS (gatewayRules sms) (addressed sms (setting settings "OWNER_MOBILE_E164")) sender store messageService
+    withAccountSMS (gatewayRules smsGate) (addressed smsGate (setting settings "OWNER_MOBILE_E164")) sender store messageService
 
 type IncomingHandler = Settings -> Services -> Maybe Messages -> CallHandler
 type OwnerHandler = Settings -> Services -> CallHandler

@@ -7,6 +7,7 @@ import Baerbel.Core.Portal (Country(..), EmailTemplate, LiveLanguage, LiveVoice(
 import Baerbel.Core.Revolut (Revolut, revolutSettings)
 import Baerbel.Core.Routing (NumberValidator)
 import Baerbel.Core.SES (Mailer, mailer)
+import Baerbel.Core.Services (Google, google)
 import Baerbel.Core.Session (telephonyConfiguration)
 import Baerbel.Core.SMS (Gateway, PinSms, gateway, pinSms)
 import Baerbel.Core.Telephony (TelephonyConfig)
@@ -17,12 +18,12 @@ import Data.Text (Text)
 -- What the portal reads from configuration, parsed once when it starts.
 -- Revolut stays a result: without its keys, payments answer that they are unavailable.
 data PortalConfig = PortalConfig
-  { portalAdmins :: Text, portalVoice :: Text, portalLanguage :: Text, portalMailDomain :: Maybe Text, portalMailer :: Maybe Mailer
+  { portalAdmins :: Text, portalClientId :: Text, portalClientSecret :: Text, portalVoice :: Text, portalLanguage :: Text, portalMailDomain :: Maybe Text, portalMailer :: Maybe Mailer
   , portalRevolut :: Result Revolut, portalCountries :: [Country], portalOffered :: [Text]
   , portalPrices :: Map Text Value, portalFallback :: Text, portalReserved :: [Text]
   , portalVoices :: [LiveVoice], portalLanguages :: [LiveLanguage], portalEmails :: PortalEmails
   , portalCodeText :: Text, portalValidator :: NumberValidator, portalGateway :: Gateway, portalPin :: PinSms
-  , portalTelephony :: TelephonyConfig }
+  , portalTelephony :: TelephonyConfig, portalGoogle :: Google }
 
 -- A shared layout and one template per occasion.
 data PortalEmails = PortalEmails
@@ -31,12 +32,13 @@ data PortalEmails = PortalEmails
   , emailWelcomeStandard :: EmailTemplate, emailWelcomePro :: EmailTemplate }
 
 parsePortal :: Settings -> Result PortalConfig
-parsePortal settings = PortalConfig (value "PHONE_ASSISTANT_PORTAL_ADMINS") (value "OPENAI_LIVE_VOICE")
+parsePortal settings = PortalConfig (value "PHONE_ASSISTANT_PORTAL_ADMINS") (value "PHONE_ASSISTANT_PORTAL_GOOGLE_CLIENT_ID")
+    (value "PHONE_ASSISTANT_PORTAL_GOOGLE_CLIENT_SECRET") (value "OPENAI_LIVE_VOICE")
     (value "PHONE_ASSISTANT_DEFAULT_LANGUAGE") mailDomain (mailer settings) (revolutSettings settings)
   <$> portal "countries" <*> portal "pro_number_countries" <*> portal "prices" <*> portal "fallback_currency"
   <*> portal "reserved_email_usernames" <*> voices <*> rule settings "live" "languages" <*> emails
   <*> rule settings "portal_sms" "verification" <*> numberValidator settings <*> gateway settings <*> pinSms settings
-  <*> telephonyConfiguration settings
+  <*> telephonyConfiguration settings <*> google settings
   where
     value = setting settings
     portal, email :: FromJSON a => Text -> Result a
