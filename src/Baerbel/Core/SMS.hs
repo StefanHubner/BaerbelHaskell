@@ -1,5 +1,6 @@
 module Baerbel.Core.SMS where
 
+import Baerbel.Core.Config ( Settings, rule, setting )
 import Baerbel.Core.Error ( Result, failure )
 import Baerbel.Core.HTTP ( Request(..), Body(..), Response(..) )
 import Baerbel.Core.JSON ( jsonOptions )
@@ -27,6 +28,19 @@ data SMSRules = SMSRules
 instance FromJSON SMSRules where parseJSON = genericParseJSON (jsonOptions 3)
 data SMSCredentials = SMSCredentials
   { smsUsername :: Text, smsPassword :: Text, smsRecipient :: Text }
+
+-- The SMS gateway, read once at startup: its rules and the shared login.
+data Gateway = Gateway { gatewayRules :: SMSRules, gatewayUser :: Text, gatewayPassword :: Text }
+
+gateway :: Settings -> Result Gateway
+gateway settings = login <$> rule settings "sms" "transport"
+  where login rules = Gateway rules (setting settings "PHONE_ASSISTANT_SMS_USERNAME") (setting settings "PHONE_ASSISTANT_SMS_PASSWORD")
+
+hasLogin :: Gateway -> Bool
+hasLogin sms = not (Text.null (gatewayUser sms) || Text.null (gatewayPassword sms))
+
+addressed :: Gateway -> Text -> SMSCredentials
+addressed sms = SMSCredentials (gatewayUser sms) (gatewayPassword sms)
 data Delivery = Sent | Failed | Uncertain | Skipped deriving (Eq, Show)
 data Kind = Notification | Message | Outcome deriving (Eq, Show)
 data Receipt = Receipt

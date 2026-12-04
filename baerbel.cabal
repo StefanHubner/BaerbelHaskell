@@ -134,6 +134,7 @@ library
       Baerbel.Core.PhoneNumber
       Baerbel.Core.Pin
       Baerbel.Core.Portal
+      Baerbel.Core.PortalConfig
       Baerbel.Core.Profile
       Baerbel.Core.Protocol
       Baerbel.Core.Provider

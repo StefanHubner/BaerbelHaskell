@@ -18,7 +18,8 @@ import Baerbel.Runtime.OutboundCall (OutboundCalls, newOutboundCalls, claimOutbo
 import Baerbel.Core.PhoneNumber ( numberValidator )
 import Baerbel.Core.Routing ( NumberValidator )
 import Baerbel.Runtime.Pin ( parsePinHash )
-import Baerbel.Runtime.SMS ( SMSCredentials(..), withAccountSMS )
+import Baerbel.Core.SMS ( Gateway(..), addressed, gateway )
+import Baerbel.Runtime.SMS ( withAccountSMS )
 import Baerbel.Runtime.Server
     ( ServerConfig(..), CallHandler, serve )
 import Baerbel.Runtime.Services
@@ -87,15 +88,14 @@ withNotifications store settings output action
   | booleanSetting settings "INCOMING_SMS_ENABLED" /= Right True = action Nothing
   | otherwise = Effects.continue open configured
   where
-  configured = (,,) <$> rule settings "sms" "transport" <*> rule settings "incoming_messages" "service" <*> rule settings "incoming_events" "reader"
-  credentials = SMSCredentials (setting settings "PHONE_ASSISTANT_SMS_USERNAME") (setting settings "PHONE_ASSISTANT_SMS_PASSWORD") (setting settings "OWNER_MOBILE_E164")
+  configured = (,,) <$> gateway settings <*> rule settings "incoming_messages" "service" <*> rule settings "incoming_events" "reader"
   path key = Text.unpack (setting settings key)
-  open (smsRules, messageRules, eventRules) = do
+  open (sms, messageRules, eventRules) = do
     sender <- newRawSender
     let source = path "INCOMING_EVENTS_FILE"
         events messages = withAccountEvents eventRules output messages source store (action (Just messages))
         messageService sms = withMessages messageRules output sms events
-    withAccountSMS smsRules credentials sender store messageService
+    withAccountSMS (gatewayRules sms) (addressed sms (setting settings "OWNER_MOBILE_E164")) sender store messageService
 
 type IncomingHandler = Settings -> Services -> Maybe Messages -> CallHandler
 type OwnerHandler = Settings -> Services -> CallHandler

@@ -1,7 +1,7 @@
 module Baerbel.Runtime.Accounts (loadInstallation, installedAccounts, AccountIngress(..), accountIngress, issuePin, issueAccountPin, randomDigits, connectGoogle) where
 
 import Baerbel.Core.Accounts
-import Baerbel.Core.Config (Global(..), Installation(..), Settings, User(..), resolveSettings, rule, setting)
+import Baerbel.Core.Config (Global(..), Installation(..), Settings, User(..), resolveSettings)
 import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Core.Pin (encodePinHash)
 import Baerbel.Core.Telephony (TelephonyConfig(..), TelephonyRules(..))
@@ -10,7 +10,7 @@ import Baerbel.Runtime.Config (loadGlobal)
 import Baerbel.Runtime.ConfigPaths (validatePaths)
 import Baerbel.Runtime.Effects (continue, mapResult, withResult)
 import Baerbel.Runtime.HTTP (newRawSender)
-import Baerbel.Core.SMS (SMSCredentials(..), Delivery(Sent, Uncertain), classify, smsRequest)
+import Baerbel.Core.SMS (Delivery(Sent, Uncertain), Gateway(..), addressed, classify, gateway, hasLogin, smsRequest)
 import Baerbel.Runtime.OAuth (loadCredentials)
 import Baerbel.Runtime.Storage (AccountStore(..))
 import Baerbel.Runtime.UserDatabase (initializeAccounts, readAccounts, saveGoogleCredentials, updatePin)
@@ -123,15 +123,15 @@ withAccount globalPath ident action = do
 issuePin :: FilePath -> Text -> IO (Result ())
 issuePin globalPath ident = withAccount globalPath ident issue
   where
-    issue store sub = issueAccountPin store (subscriberSettings sub) (accountPhone (subscriberAccount sub))
+    issue store sub = continue (\sms -> issueAccountPin store sms (accountPhone (subscriberAccount sub))) (gateway (subscriberSettings sub))
 
-issueAccountPin :: AccountStore -> Settings -> Text -> IO (Result ())
-issueAccountPin store settings phone = do
+issueAccountPin :: AccountStore -> Gateway -> Text -> IO (Result ())
+issueAccountPin store sms phone = do
   digits <- randomDigits 4
   salt <- getRandomBytes 16
   let encoded = encodePinHash salt digits
       save = updatePin store encoded
-  sendPin save settings phone digits
+  sendPin save sms phone digits
 
 connectGoogle :: FilePath -> Text -> Text -> FilePath -> IO (Result ())
 connectGoogle globalPath ident service token = withAccount globalPath ident connect
@@ -151,19 +151,16 @@ randomDigits count = do
     0 -> pure uniform
     _ -> (uniform <>) <$> randomDigits missing
 
-sendPin :: IO (Result ()) -> Settings -> Text -> Bytes.ByteString -> IO (Result ())
-sendPin save settings phone digits = continue deliver request
+sendPin :: IO (Result ()) -> Gateway -> Text -> Bytes.ByteString -> IO (Result ())
+sendPin save sms phone digits = continue deliver request
   where
-    username = setting settings "PHONE_ASSISTANT_SMS_USERNAME"
-    password = setting settings "PHONE_ASSISTANT_SMS_PASSWORD"
-    credentials = SMSCredentials username password phone
     body = "Your Bärbel telephone PIN is " <> Text.decodeUtf8 digits <> ". Enter it using your keypad."
     request
-      | T.null username || T.null password = Left (failure "pin_delivery_unconfigured")
+      | not (hasLogin sms) = Left (failure "pin_delivery_unconfigured")
       | not (T.isPrefixOf "+447" phone && T.length phone == 13) = Left (failure "pin_delivery_requires_uk_mobile")
-      | otherwise = rule settings "sms" "transport"
+      | otherwise = Right (gatewayRules sms)
     deliver rules = runExceptT $ do
-      let message = smsRequest rules credentials body
+      let message = smsRequest rules (addressed sms phone) body
       sender <- lift newRawSender
       result <- lift (sender message)
       ExceptT (delivery (either (const Uncertain) (classify rules) result))

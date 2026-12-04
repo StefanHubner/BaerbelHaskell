@@ -1,0 +1,53 @@
+module Baerbel.Core.PortalConfig (PortalConfig(..), PortalEmails(..), parsePortal, callingCodes) where
+
+import Baerbel.Core.Config (Settings, booleanSetting, rule, setting)
+import Baerbel.Core.Error (Result)
+import Baerbel.Core.PhoneNumber (numberValidator)
+import Baerbel.Core.Portal (Country(..), EmailTemplate, LiveLanguage, LiveVoice(..), nonempty)
+import Baerbel.Core.Revolut (Revolut, revolutSettings)
+import Baerbel.Core.Routing (NumberValidator)
+import Baerbel.Core.SMS (Gateway, gateway)
+import Data.Aeson (FromJSON, Value)
+import Data.Map.Strict (Map)
+import Data.Text (Text)
+
+-- What the portal reads from configuration, parsed once when it starts.
+-- Revolut stays a result: without its keys, payments answer that they are unavailable.
+data PortalConfig = PortalConfig
+  { portalAdmins :: Text, portalVoice :: Text, portalLanguage :: Text, portalMailDomain :: Maybe Text
+  , portalRevolut :: Result Revolut, portalCountries :: [Country], portalOffered :: [Text]
+  , portalPrices :: Map Text Value, portalFallback :: Text, portalReserved :: [Text]
+  , portalVoices :: [LiveVoice], portalLanguages :: [LiveLanguage], portalEmails :: PortalEmails
+  , portalValidator :: NumberValidator, portalGateway :: Gateway }
+
+-- A shared layout and one template per occasion.
+data PortalEmails = PortalEmails
+  { emailLayout :: Text, emailVerification :: EmailTemplate, emailAccountDeleted :: EmailTemplate
+  , emailRegistrationStandard :: EmailTemplate, emailRegistrationPro :: EmailTemplate
+  , emailWelcomeStandard :: EmailTemplate, emailWelcomePro :: EmailTemplate }
+
+parsePortal :: Settings -> Result PortalConfig
+parsePortal settings = PortalConfig (value "PHONE_ASSISTANT_PORTAL_ADMINS") (value "OPENAI_LIVE_VOICE")
+    (value "PHONE_ASSISTANT_DEFAULT_LANGUAGE") mailDomain (revolutSettings settings)
+  <$> portal "countries" <*> portal "pro_number_countries" <*> portal "prices" <*> portal "fallback_currency"
+  <*> portal "reserved_email_usernames" <*> voices <*> rule settings "live" "languages" <*> emails
+  <*> numberValidator settings <*> gateway settings
+  where
+    value = setting settings
+    portal, email :: FromJSON a => Text -> Result a
+    portal = rule settings "portal"
+    email = rule settings "portal_email"
+    voices = shortlisted <$> rule settings "live" "portal_voices" <*> rule settings "live" "voices"
+    emails = PortalEmails <$> email "layout" <*> email "verification" <*> email "account_deleted"
+      <*> email "registration_standard" <*> email "registration_pro" <*> email "welcome_standard" <*> email "welcome_pro"
+    mailDomain
+      | booleanSetting settings "BAERBEL_MAIL_ENABLED" == Right True = nonempty (value "BAERBEL_MAIL_DOMAIN")
+      | otherwise = Nothing
+
+-- Catalogue voices on the portal shortlist, in shortlist order. Every catalogue
+-- voice stays valid as a config value.
+shortlisted :: [Text] -> [LiveVoice] -> [LiveVoice]
+shortlisted wanted catalogue = [voice | name <- wanted, voice <- catalogue, liveVoiceId voice == name]
+
+callingCodes :: PortalConfig -> [Text]
+callingCodes = map countryCallingCode . portalCountries

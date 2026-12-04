@@ -3,15 +3,15 @@ module Baerbel.Runtime.Portal (Portal(..), application, runPortal, preparePro, a
 
 
 import Baerbel.Core.AddressBook (Contact, validateContact, vCards)
-import Baerbel.Core.Config (Settings, booleanSetting, rule, setting)
+import Baerbel.Core.Config (Settings, rule, setting)
 import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Core.JSON (decodeUnique)
-import Baerbel.Core.PhoneNumber (numberValidator)
 import Baerbel.Core.Mail (Draft, emailAddress)
 import Baerbel.Core.Portal
-import Baerbel.Core.Revolut (Revolut, revolutSettings, webhookSubscription)
+import Baerbel.Core.Revolut (Revolut, webhookSubscription)
 import Baerbel.Core.Routing (normalizeDestination)
-import Baerbel.Core.SMS (SMSCredentials(..), Delivery(..), classify, deliveryText, smsRequest)
+import Baerbel.Core.PortalConfig
+import Baerbel.Core.SMS (Delivery(..), Gateway(..), addressed, classify, deliveryText, hasLogin, smsRequest)
 import Baerbel.Runtime.Accounts (issueAccountPin, randomDigits)
 import Baerbel.Runtime.AddressBook (deleteContact, listContacts, saveContacts)
 import Baerbel.Runtime.Effects (continue)
@@ -42,7 +42,6 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as L
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
-import Data.Either (fromRight)
 import Data.Foldable (traverse_)
 import Data.Maybe (fromMaybe, mapMaybe)
 import qualified Data.Text as T
@@ -55,7 +54,7 @@ import System.Directory (doesFileExist)
 import System.FilePath ((</>), takeDirectory, takeExtension)
 
 data Portal = Portal
-  { settings :: Settings, database :: FilePath, frontend :: FilePath, origin :: Text
+  { settings :: Settings, setup :: PortalConfig, database :: FilePath, frontend :: FilePath, origin :: Text
   , limits :: Limits, portalReport :: Report, portalEmail :: Draft -> IO (Result ()) }
 data Browser = Browser
   { browserToken :: Text, browserSession :: Text, browserNow :: Int, browserRequester :: Text
@@ -87,17 +86,17 @@ runPortal :: Settings -> FilePath -> FilePath -> IO (Result ())
 runPortal config db files = continue serve prepared
   where
     hostOrigin = setting config "PHONE_ASSISTANT_PORTAL_ORIGIN"
-    prepared = (,) <$> rule config "portal" "port" <*> rule config "portal" "limits"
+    prepared = (,,) <$> rule config "portal" "port" <*> rule config "portal" "limits" <*> parsePortal config
     traceFile = takeDirectory db </> "portal-trace.jsonl"
-    serve (port, policy) = do
+    serve (port, policy, parsed) = do
       opened <- privateFile traceFile
-      continue (const (withLogging (Just traceFile) (start port policy))) opened
-    start port policy report = do
+      continue (const (withLogging (Just traceFile) (start port policy parsed))) opened
+    start port policy parsed report = do
       result <- initializePortal db >>= continue (const (withAsync (mailWorker portal) (const http)))
       either (\err -> report "portal_stopped" ["outcome" .= failureCode err]) (const (pure ())) result
       pure result
       where
-        portal = Portal config db files hostOrigin policy report (sendEmail config)
+        portal = Portal config parsed db files hostOrigin policy report (sendEmail config)
         http = ioResult "portal_listener_unavailable" (Warp.runSettings listener (application portal))
         ready = do
           google <- googleConfigured config db hostOrigin
@@ -119,8 +118,8 @@ route :: Portal -> W.Request -> Browser -> IO W.Response
 route portal req browser = case (W.requestMethod req, W.pathInfo req) of
   ("GET", ["api","registration-options"]) -> traced "registration_options" (pure (ok options))
   ("GET", ["api","region"]) -> traced "region" (pure (ok region))
-  ("GET", ["api","voices"]) -> traced "voices" (pure (ok (toJSON (voiceCatalog config))))
-  ("GET", ["api","languages"]) -> traced "languages" (pure (ok (toJSON (languageCatalog config))))
+  ("GET", ["api","voices"]) -> traced "voices" (pure (ok (toJSON (portalVoices conf))))
+  ("GET", ["api","languages"]) -> traced "languages" (pure (ok (toJSON (portalLanguages conf))))
   ("POST", ["api","revolut","webhook"]) -> traced "revolut_webhook" (revolutWebhook portal req)
   ("POST", _) | not originMatches -> traced "mutation" (pure prohibited)
   ("DELETE", _) | not originMatches -> traced "mutation" (pure prohibited)
@@ -154,7 +153,7 @@ route portal req browser = case (W.requestMethod req, W.pathInfo req) of
   ("POST", ["api","me","default-language"]) -> traced "default_language_update" (authorized portal browser (parse req . saveDefaultLanguage portal))
   ("POST", ["api","me","payment"]) -> traced "payment_start" (authorized portal browser (startPayment portal browser))
   ("GET", ["api","me","payment"]) -> traced "payment_status" (authorized portal browser (paymentStatus portal browser))
-  ("GET", ["api","me","services"]) -> traced "service_status" (authorized portal browser (serviceStatuses config db >=> reply ok))
+  ("GET", ["api","me","services"]) -> traced "service_status" (authorized portal browser (serviceStatuses (settings portal) db >=> reply ok))
   ("POST", ["api","me","services","gmail","pin"]) -> traced "gmail_pin" (authorized portal browser (sendGmailPin portal browser))
   ("POST", ["api","me","services", name,"connect"]) -> tracedService "google_connect" name (authorized portal browser (googleStart portal browser name))
   ("GET", ["api","oauth","google","callback"]) -> callback
@@ -164,16 +163,15 @@ route portal req browser = case (W.requestMethod req, W.pathInfo req) of
   ("GET", path) -> responseOnly <$> static portal browser path
   _ -> pure (responseOnly missing)
   where
-    config = settings portal
+    conf = setup portal
     db = database portal
-    offered = fromRight [] (rule config "portal" "pro_number_countries") :: [Text]
-    prices = fromRight Map.empty (rule config "portal" "prices") :: Map.Map Text Value
-    options = object ["countries" .= signupCountries config, "plans" .= (["standard","pro"] :: [Text]), "prices" .= prices
-      , "proCountries" .= [country | country <- signupCountries config, countryCode country `elem` offered]]
+    countries = portalCountries conf
+    prices = portalPrices conf
+    options = object ["countries" .= countries, "plans" .= (["standard","pro"] :: [Text]), "prices" .= prices
+      , "proCountries" .= [country | country <- countries, countryCode country `elem` portalOffered conf]]
     -- CloudFront names the visitor's country; the landing page shows the prices in its currency.
     viewer = maybe "" T.decodeLatin1 (lookup "CloudFront-Viewer-Country" (W.requestHeaders req))
-    fallback = fromRight "" (rule config "portal" "fallback_currency")
-    currency = visitorCurrency (signupCountries config) fallback viewer
+    currency = visitorCurrency countries (portalFallback conf) viewer
     region = object ["currency" .= currency, "prices" .= Map.lookup currency prices]
     expectedOrigin = Just (T.encodeUtf8 (origin portal))
     originMatches = lookup "Origin" (W.requestHeaders req) == expectedOrigin
@@ -184,16 +182,16 @@ route portal req browser = case (W.requestMethod req, W.pathInfo req) of
     admin :: ToJSON a => IO (Result a) -> WebSession -> IO Reply
     admin load session = do
       account <- activeAccountFor db session
-      if either (const False) (isAdmin (setting config "PHONE_ASSISTANT_PORTAL_ADMINS") . accountStoreId) account
+      if either (const False) (isAdmin (portalAdmins conf) . accountStoreId) account
         then load >>= reply (ok . toJSON)
         else pure missing
     parameter key = maybe "" T.decodeUtf8Lenient (join (lookup key (W.queryString req)))
-    loadAccount session = accountView db (sessionPhone session) (mailDomain config) >>= reply (ok . toJSON . effective)
+    loadAccount session = accountView db (sessionPhone session) (portalMailDomain conf) >>= reply (ok . toJSON . effective)
     -- Report the effective voice and language: the user's choice, else the configured default.
     effective account = account
-      { viewVoice = orDefault (viewVoice account) "OPENAI_LIVE_VOICE"
-      , viewDefaultLanguage = orDefault (viewDefaultLanguage account) "PHONE_ASSISTANT_DEFAULT_LANGUAGE" }
-    orDefault value key = if T.null value then setting config key else value
+      { viewVoice = orDefault (viewVoice account) (portalVoice conf)
+      , viewDefaultLanguage = orDefault (viewDefaultLanguage account) (portalLanguage conf) }
+    orDefault value fallback = if T.null value then fallback else value
     traced operation = track operation []
     query = W.queryString req
     callback = traced "google_callback" (googleCallback portal browser (W.rawPathInfo req) query)
@@ -211,14 +209,13 @@ startRegistration :: Portal -> Browser -> Signup -> IO Reply
 startRegistration portal browser fields = do
   ident <- randomToken 16
   let checked = do
-        validate <- numberValidator (settings portal)
-        reg <- validateSignup countries validate ident fields
-        prefix <- proPrefix countries offered (registrationPlan reg) fields
+        reg <- validateSignup countries (portalValidator conf) ident fields
+        prefix <- proPrefix countries (portalOffered conf) (registrationPlan reg) fields
         pure reg {registrationPrefix = prefix}
   either (pure . problem) send checked
   where
-    offered = fromRight [] (rule (settings portal) "portal" "pro_number_countries")
-    countries = signupCountries (settings portal)
+    conf = setup portal
+    countries = portalCountries conf
     send reg = requestCode portal browser ByText "registration" (registrationId reg) (registrationPhone reg) (Just reg)
       (registrationResult reg)
 
@@ -241,7 +238,8 @@ resendRegistration portal browser channel ident = registration portal browser id
 startSignIn :: Portal -> Browser -> Mobile -> IO Reply
 startSignIn portal browser input = either (pure . problem) send checked
   where
-    checked = numberValidator (settings portal) >>= \validate -> validateMobile (signupCountries (settings portal)) validate input
+    checked = validateMobile (portalCountries conf) (portalValidator conf) input
+    conf = setup portal
     send phone = do
       ident <- randomToken 16
       let result = object ["id" .= ident]
@@ -266,7 +264,7 @@ requestCode portal browser channel kind ident phone signup payload = do
     medium | byCall = "call"
            | otherwise = "text"
     notify code = do
-      delivered <- if byCall then callCode (settings portal) phone code else deliverCode (settings portal) phone code
+      delivered <- if byCall then callCode (settings portal) phone code else deliverCode (portalGateway (setup portal)) phone code
       let outcome = either failureCode deliveryText delivered
       portalReport portal (if byCall then "portal_code_call" else "portal_sms") ["request_id" .= browserTrace browser, "flow" .= kind, "outcome" .= outcome]
       pure (if kind == "signin" then Right () else delivered >>= accepted)
@@ -274,19 +272,16 @@ requestCode portal browser channel kind ident phone signup payload = do
     accepted _ = Right ()
     response = json status202 [cookie portal "baerbel-flow" (browserToken browser) (limitSessionSeconds (limits portal))] payload
 
-deliverCode :: Settings -> Text -> Text -> IO (Result Delivery)
-deliverCode config phone code
-  | T.null username || T.null password = pure (Left (failure "sms_unavailable"))
-  | otherwise = continue deliver (rule config "sms" "transport")
-  where
-    username = setting config "PHONE_ASSISTANT_SMS_USERNAME"
-    password = setting config "PHONE_ASSISTANT_SMS_PASSWORD"
-    credentials = SMSCredentials username password phone
-    message = "Your Bärbel verification code is " <> code <> "."
-    deliver rules = do
+deliverCode :: Gateway -> Text -> Text -> IO (Result Delivery)
+deliverCode sms phone code
+  | not (hasLogin sms) = pure (Left (failure "sms_unavailable"))
+  | otherwise = do
       sender <- newRawSender
-      response <- sender (smsRequest rules credentials message)
+      response <- sender (smsRequest rules (addressed sms phone) message)
       pure (Right (either (const Uncertain) (classify rules) response))
+  where
+    rules = gatewayRules sms
+    message = "Your Bärbel verification code is " <> code <> "."
 
 verify :: Portal -> Browser -> Text -> Text -> Code -> IO Reply
 verify portal browser kind ident (Code code)
@@ -319,9 +314,8 @@ addressBook portal action session = do
 addContact :: Portal -> WebSession -> Contact -> IO Reply
 addContact portal session entry = addressBook portal save session
   where
-    checked = do
-      validate <- numberValidator (settings portal)
-      validateContact (callingCodes (settings portal)) validate (sessionPhone session) entry
+    checked = validateContact (callingCodes conf) (portalValidator conf) (sessionPhone session) entry
+    conf = setup portal
     save store = continue (saveContacts store 0 . pure) checked
 
 removeContact :: Portal -> WebSession -> Contact -> IO Reply
@@ -337,23 +331,11 @@ importContacts portal req session = addressBook portal save session
     parseVCards bytes = do
       text <- either (const (Left (failure "invalid_vcard"))) Right (T.decodeUtf8' bytes)
       cards <- vCards text
-      validate <- numberValidator (settings portal)
-      let valid entry = either (const Nothing) Just (validateContact (callingCodes (settings portal)) validate (sessionPhone session) entry)
+      let conf = setup portal
+          valid entry = either (const Nothing) Just (validateContact (callingCodes conf) (portalValidator conf) (sessionPhone session) entry)
           entries = mapMaybe (>>= valid) cards
       pure (length cards - length entries, entries)
     persist store (skipped, entries) = saveContacts store skipped entries
-
-signupCountries :: Settings -> [Country]
-signupCountries config = fromRight [] (rule config "portal" "countries")
-
-callingCodes :: Settings -> [Text]
-callingCodes = map countryCallingCode . signupCountries
-
-mailDomain :: Settings -> Maybe Text
-mailDomain config
-  | booleanSetting config "BAERBEL_MAIL_ENABLED" == Right True = nonempty name
-  | otherwise = Nothing
-  where name = setting config "BAERBEL_MAIL_DOMAIN"
 
 startEmailChallenge :: Portal -> Browser -> WebSession -> PersonalEmail -> IO Reply
 startEmailChallenge portal browser session (PersonalEmail input) = emailChallenge portal session input reserve
@@ -382,16 +364,13 @@ emailCode portal session reserve = runExceptT send >>= reply (const (json status
       _ <- except (requireMail portal)
       code <- T.decodeUtf8 <$> lift (randomDigits 6)
       address <- ExceptT (reserve (codeDigest (sessionKey session) code))
-      draft <- except (portalTemplate portal "verification" [("code", code), ("minutes", minutes)] address)
-      ExceptT (portalEmail portal draft)
+      ExceptT (portalEmail portal (portalTemplate portal emailVerification [("code", code), ("minutes", minutes)] address))
     minutes = T.pack (show (limitCodeSeconds (limits portal) `div` 60))
 
 -- An email from its config/instructions template; the layout links back to the portal.
-portalTemplate :: Portal -> Text -> [(Text, Text)] -> Text -> Result Draft
-portalTemplate portal key values recipient = render <$> rule config "portal_email" "layout" <*> rule config "portal_email" key
-  where
-    config = settings portal
-    render layout template = renderEmail layout template (("site", origin portal) : values) recipient
+portalTemplate :: Portal -> (PortalEmails -> EmailTemplate) -> [(Text, Text)] -> Text -> Draft
+portalTemplate portal pick values = renderEmail (emailLayout emails) (pick emails) (("site", origin portal) : values)
+  where emails = portalEmails (setup portal)
 
 verifyEmailChallenge :: Portal -> Browser -> WebSession -> Code -> IO Reply
 verifyEmailChallenge portal browser session (Code code) = runExceptT verifyAddress >>= reply render
@@ -407,11 +386,12 @@ startPhoneChallenge :: Portal -> Browser -> WebSession -> Mobile -> IO Reply
 startPhoneChallenge portal browser session input = runExceptT send >>= reply (const accepted)
   where
     send = do
-      phone <- except (numberValidator (settings portal) >>= \validate -> validateMobile (signupCountries (settings portal)) validate input)
+      phone <- except (validateMobile (portalCountries conf) (portalValidator conf) input)
       code <- T.decodeUtf8 <$> lift (randomDigits 6)
       ExceptT (reservePhoneCode (database portal) (limits portal) session (browserNow browser) phone (codeDigest (sessionKey session) code))
-      delivered <- ExceptT (deliverCode (settings portal) phone code)
+      delivered <- ExceptT (deliverCode (portalGateway conf) phone code)
       except (if delivered == Failed then Left (failure "sms_unavailable") else Right ())
+    conf = setup portal
     accepted = json status202 [] (object [])
 
 verifyPhoneChallenge :: Portal -> Browser -> WebSession -> Code -> IO Reply
@@ -425,30 +405,18 @@ saveEmailUsername portal session (EmailUsername input) = runExceptT save >>= rep
   where
     save = do
       domain <- except (requireMail portal)
-      reserved <- except (rule (settings portal) "portal" "reserved_email_usernames")
-      username <- except (validateEmailUsername reserved input)
+      username <- except (validateEmailUsername (portalReserved (setup portal)) input)
       prefix <- ExceptT (chooseEmailUsername (database portal) session username)
       pure (emailAddress domain prefix)
     render address = ok (object ["baerbelEmail" .= address])
 
--- Voices offered in the portal: catalogue entries on rules.live.portal_voices,
--- in shortlist order. Every catalogue voice stays valid as a config value.
-voiceCatalog :: Settings -> [LiveVoice]
-voiceCatalog config = [voice | wanted <- shortlist, voice <- catalogue, liveVoiceId voice == wanted]
-  where
-    catalogue = fromRight [] (rule config "live" "voices")
-    shortlist = fromRight [] (rule config "live" "portal_voices") :: [Text]
-
-languageCatalog :: Settings -> [LiveLanguage]
-languageCatalog config = fromRight [] (rule config "live" "languages")
-
 saveVoice :: Portal -> WebSession -> VoiceChoice -> IO Reply
 saveVoice portal session (VoiceChoice choice) = saveChoice portal session "OPENAI_LIVE_VOICE" "invalid_voice"
-  (map liveVoiceId (voiceCatalog (settings portal))) choice
+  (map liveVoiceId (portalVoices (setup portal))) choice
 
 saveDefaultLanguage :: Portal -> WebSession -> DefaultLanguageChoice -> IO Reply
 saveDefaultLanguage portal session (DefaultLanguageChoice choice) = saveChoice portal session "PHONE_ASSISTANT_DEFAULT_LANGUAGE" "invalid_default_language"
-  (map liveLanguageId (languageCatalog (settings portal))) choice
+  (map liveLanguageId (portalLanguages (setup portal))) choice
 
 -- Store a per-user setting only when it names an entry of its config catalogue.
 saveChoice :: Portal -> WebSession -> Text -> Text -> [Text] -> Text -> IO Reply
@@ -463,7 +431,7 @@ saveChoice portal session name problemCode allowed choice
 payments :: Portal -> (RawSend -> Revolut -> IO (Result a)) -> IO (Result a)
 payments portal action = do
   deliver <- newRawSender
-  continue (action deliver) (revolutSettings (settings portal))
+  continue (action deliver) (portalRevolut (setup portal))
 
 startPayment :: Portal -> Browser -> WebSession -> IO Reply
 startPayment portal browser session = payments portal start >>= reply (ok . toJSON)
@@ -477,7 +445,7 @@ paymentStatus portal browser session = payments portal progress >>= reply (\stat
 deleteAccount :: Portal -> WebSession -> IO Reply
 deleteAccount portal session = do
   deliver <- newRawSender
-  closed <- closeAccount deliver (revolutSettings (settings portal)) (database portal) session
+  closed <- closeAccount deliver (portalRevolut (setup portal)) (database portal) session
   traverse_ (confirmClosure portal) closed
   reply (const (signedOut portal)) closed
 
@@ -487,7 +455,7 @@ confirmClosure portal reg = do
   sent <- either (pure . Left) (portalEmail portal) draft
   portalReport portal "portal_account_closed" ["outcome" .= either failureCode (const ("sent" :: Text)) sent]
   where
-    draft = maybe (Left (failure "invalid_email")) (portalTemplate portal "account_deleted" [("name", registrationName reg)]) (registrationEmail reg)
+    draft = maybe (Left (failure "invalid_email")) (Right . portalTemplate portal emailAccountDeleted [("name", registrationName reg)]) (registrationEmail reg)
 
 signedOut :: Portal -> Reply
 signedOut portal = normal (W.responseLBS status204 [cookie portal "baerbel-session" "" 0, (hCacheControl, "no-store")] "")
@@ -514,7 +482,7 @@ webhookReply (Left err) = withOutcome code (normal (W.responseLBS status [] ""))
            | otherwise = status429
 
 requireMail :: Portal -> Result Text
-requireMail = maybe (Left (failure "email_unavailable")) Right . mailDomain . settings
+requireMail = maybe (Left (failure "email_unavailable")) Right . portalMailDomain . setup
 
 currentSession :: Portal -> Browser -> IO (Result (Maybe WebSession))
 currentSession portal browser
@@ -566,7 +534,7 @@ sendGmailPin portal browser session = runExceptT send >>= reply (const (ok (obje
       _ <- except (checkCredentials rules required allowed grant)
       let recent = browserNow browser - sessionTime session <= limitGmailReauthSeconds (limits portal)
       _ <- except (if recent then Right () else Left (failure "reauthentication_required"))
-      ExceptT (issueAccountPin store config phone)
+      ExceptT (issueAccountPin store (portalGateway (setup portal)) phone)
 
 registrationResult :: Registration -> Value
 registrationResult reg = object ["id" .= registrationId reg, "status" .= registrationStatus reg]
@@ -741,18 +709,18 @@ mailWorker portal = either unconfigured (forever . deliver) (rule (settings port
       Right (Just item) -> send queue (target item) item >> pure True
       _ -> pure False
     send queue target item = do
-      result <- either (pure . Left) (\(key, recipient) -> either (pure . Left) (portalEmail portal) (portalTemplate portal key (values item) recipient)) target
+      result <- either (pure . Left) (\(pick, recipient) -> portalEmail portal (portalTemplate portal pick (values item) recipient)) target
       let status = deliveryStatus result
       saved <- finishMail db queue (mailId item) status
       portalReport portal "portal_mail" ["queue" .= queueName queue, "outcome" .= either failureCode (const status) saved, "delivery" .= either failureCode (const "accepted") result]
       when (status == "pending") (threadDelay 30000000)
     values item = [("name", mailName item), ("plan", mailPlan item), ("status", mailStatus item), ("registration", mailId item)
       , ("prefix", fromMaybe "" (mailPrefix item)), ("number", fromMaybe "" (mailNumber item))
-      , ("address", fromMaybe "" (emailAddress <$> mailDomain (settings portal) <*> mailAddress item))
+      , ("address", fromMaybe "" (emailAddress <$> portalMailDomain (setup portal) <*> mailAddress item))
       , ("mobile", T.take 3 (mailPhone item) <> " … " <> T.takeEnd 4 (mailPhone item))]
     operatorTemplate item = case mailStatus item of
-      "pending_provisioning" -> "registration_pro"
-      _ -> "registration_standard"
+      "pending_provisioning" -> emailRegistrationPro
+      _ -> emailRegistrationStandard
     welcomeTemplate item = case mailStatus item of
-      "pending_provisioning" -> "welcome_pro"
-      _ -> "welcome_standard"
+      "pending_provisioning" -> emailWelcomePro
+      _ -> emailWelcomeStandard
