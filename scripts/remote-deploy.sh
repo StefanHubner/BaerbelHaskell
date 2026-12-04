@@ -127,7 +127,6 @@ activate_portal() {
     runuser -u "$service_user" -- "$release/bin/phone-assistant-server" --set-outbound-sip "$work/global.yaml" "$account" || return
   fi
   activate_prepared || return
-  runuser -u "$service_user" -- "$release/bin/phone-assistant-server" --enable-enterprise "$global_config" stefan || return
   install_unit "$portal_unit" <<UNIT || return
 [Unit]
 Description=Bärbel registration portal
