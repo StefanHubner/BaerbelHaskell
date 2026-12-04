@@ -10,7 +10,8 @@ import Baerbel.Runtime.Config (loadGlobal)
 import Baerbel.Runtime.ConfigPaths (validatePaths)
 import Baerbel.Runtime.Effects (continue, mapResult, withResult)
 import Baerbel.Runtime.HTTP (newRawSender)
-import Baerbel.Core.SMS (Delivery(Sent, Uncertain), Gateway(..), addressed, classify, gateway, hasLogin, smsRequest)
+import Baerbel.Core.Protocol (applyInstructions)
+import Baerbel.Core.SMS (Delivery(Sent, Uncertain), Gateway(..), PinSms(..), addressed, classify, hasLogin, pinSms, smsRequest)
 import Baerbel.Runtime.OAuth (loadCredentials)
 import Baerbel.Runtime.Storage (AccountStore(..))
 import Baerbel.Runtime.UserDatabase (initializeAccounts, readAccounts, saveGoogleCredentials, updatePin)
@@ -123,9 +124,9 @@ withAccount globalPath ident action = do
 issuePin :: FilePath -> Text -> IO (Result ())
 issuePin globalPath ident = withAccount globalPath ident issue
   where
-    issue store sub = continue (\sms -> issueAccountPin store sms (accountPhone (subscriberAccount sub))) (gateway (subscriberSettings sub))
+    issue store sub = continue (\sms -> issueAccountPin store sms (accountPhone (subscriberAccount sub))) (pinSms (subscriberSettings sub))
 
-issueAccountPin :: AccountStore -> Gateway -> Text -> IO (Result ())
+issueAccountPin :: AccountStore -> PinSms -> Text -> IO (Result ())
 issueAccountPin store sms phone = do
   digits <- randomDigits 4
   salt <- getRandomBytes 16
@@ -151,10 +152,10 @@ randomDigits count = do
     0 -> pure uniform
     _ -> (uniform <>) <$> randomDigits missing
 
-sendPin :: IO (Result ()) -> Gateway -> Text -> Bytes.ByteString -> IO (Result ())
-sendPin save sms phone digits = continue deliver request
+sendPin :: IO (Result ()) -> PinSms -> Text -> Bytes.ByteString -> IO (Result ())
+sendPin save (PinSms sms wording) phone digits = continue deliver request
   where
-    body = "Your Bärbel telephone PIN is " <> Text.decodeUtf8 digits <> ". Enter it using your keypad."
+    body = applyInstructions wording [("{{pin}}", Text.decodeUtf8 digits)]
     request
       | not (hasLogin sms) = Left (failure "pin_delivery_unconfigured")
       | not (T.isPrefixOf "+447" phone && T.length phone == 13) = Left (failure "pin_delivery_requires_uk_mobile")

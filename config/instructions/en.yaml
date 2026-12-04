@@ -125,6 +125,7 @@ rules:
       recovery_instructions: "The delegated request did not complete. Briefly tell the caller you could not finish that request and ask them to narrow it or ask again. Do not claim a result or that any action succeeded or failed without a verified tool result. Do not automatically retry tools, send messages, create appointments or place calls. Keep listening and wait for the caller's next request."
       recovery_commentary: I couldn't finish that request. Please ask again or narrow it down.
   pin:
+    sms: "Your Bärbel telephone PIN is {{pin}}. Enter it using your keypad."
     prompt:
       type: session.instructions.append
       delegation_id: null
@@ -329,6 +330,8 @@ rules:
   incoming_events:
     reader:
       reasons: *call_outcome_text
+  portal_sms:
+    verification: "Your Bärbel verification code is {{code}}."
   # Portal emails: the code fills {{placeholders}}; the HTML part sits in the layout at {{content}}.
   portal_email:
     layout: |

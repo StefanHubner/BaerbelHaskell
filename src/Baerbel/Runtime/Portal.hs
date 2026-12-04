@@ -11,6 +11,7 @@ import Baerbel.Core.Portal
 import Baerbel.Core.Revolut (Revolut, webhookSubscription)
 import Baerbel.Core.Routing (normalizeDestination)
 import Baerbel.Core.PortalConfig
+import Baerbel.Core.Protocol (applyInstructions)
 import Baerbel.Core.SMS (Delivery(..), Gateway(..), addressed, classify, deliveryText, hasLogin, smsRequest)
 import Baerbel.Runtime.Accounts (issueAccountPin, randomDigits)
 import Baerbel.Runtime.AddressBook (deleteContact, listContacts, saveContacts)
@@ -264,7 +265,7 @@ requestCode portal browser channel kind ident phone signup payload = do
     medium | byCall = "call"
            | otherwise = "text"
     notify code = do
-      delivered <- if byCall then callCode (settings portal) phone code else deliverCode (portalGateway (setup portal)) phone code
+      delivered <- if byCall then callCode (settings portal) phone code else deliverCode (setup portal) phone code
       let outcome = either failureCode deliveryText delivered
       portalReport portal (if byCall then "portal_code_call" else "portal_sms") ["request_id" .= browserTrace browser, "flow" .= kind, "outcome" .= outcome]
       pure (if kind == "signin" then Right () else delivered >>= accepted)
@@ -272,16 +273,17 @@ requestCode portal browser channel kind ident phone signup payload = do
     accepted _ = Right ()
     response = json status202 [cookie portal "baerbel-flow" (browserToken browser) (limitSessionSeconds (limits portal))] payload
 
-deliverCode :: Gateway -> Text -> Text -> IO (Result Delivery)
-deliverCode sms phone code
+deliverCode :: PortalConfig -> Text -> Text -> IO (Result Delivery)
+deliverCode conf phone code
   | not (hasLogin sms) = pure (Left (failure "sms_unavailable"))
   | otherwise = do
       sender <- newRawSender
       response <- sender (smsRequest rules (addressed sms phone) message)
       pure (Right (either (const Uncertain) (classify rules) response))
   where
+    sms = portalGateway conf
     rules = gatewayRules sms
-    message = "Your Bärbel verification code is " <> code <> "."
+    message = applyInstructions (portalCodeText conf) [("{{code}}", code)]
 
 verify :: Portal -> Browser -> Text -> Text -> Code -> IO Reply
 verify portal browser kind ident (Code code)
@@ -389,7 +391,7 @@ startPhoneChallenge portal browser session input = runExceptT send >>= reply (co
       phone <- except (validateMobile (portalCountries conf) (portalValidator conf) input)
       code <- T.decodeUtf8 <$> lift (randomDigits 6)
       ExceptT (reservePhoneCode (database portal) (limits portal) session (browserNow browser) phone (codeDigest (sessionKey session) code))
-      delivered <- ExceptT (deliverCode (portalGateway conf) phone code)
+      delivered <- ExceptT (deliverCode conf phone code)
       except (if delivered == Failed then Left (failure "sms_unavailable") else Right ())
     conf = setup portal
     accepted = json status202 [] (object [])
@@ -534,7 +536,7 @@ sendGmailPin portal browser session = runExceptT send >>= reply (const (ok (obje
       _ <- except (checkCredentials rules required allowed grant)
       let recent = browserNow browser - sessionTime session <= limitGmailReauthSeconds (limits portal)
       _ <- except (if recent then Right () else Left (failure "reauthentication_required"))
-      ExceptT (issueAccountPin store (portalGateway (setup portal)) phone)
+      ExceptT (issueAccountPin store (portalPin (setup portal)) phone)
 
 registrationResult :: Registration -> Value
 registrationResult reg = object ["id" .= registrationId reg, "status" .= registrationStatus reg]

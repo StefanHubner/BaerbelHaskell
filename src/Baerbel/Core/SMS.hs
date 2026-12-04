@@ -41,6 +41,12 @@ hasLogin sms = not (Text.null (gatewayUser sms) || Text.null (gatewayPassword sm
 
 addressed :: Gateway -> Text -> SMSCredentials
 addressed sms = SMSCredentials (gatewayUser sms) (gatewayPassword sms)
+
+-- The telephone PIN message: its gateway and wording.
+data PinSms = PinSms { pinGateway :: Gateway, pinWording :: Text }
+
+pinSms :: Settings -> Result PinSms
+pinSms settings = PinSms <$> gateway settings <*> rule settings "pin" "sms"
 data Delivery = Sent | Failed | Uncertain | Skipped deriving (Eq, Show)
 data Kind = Notification | Message | Outcome deriving (Eq, Show)
 data Receipt = Receipt

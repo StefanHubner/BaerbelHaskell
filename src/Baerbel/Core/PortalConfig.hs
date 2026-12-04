@@ -6,7 +6,7 @@ import Baerbel.Core.PhoneNumber (numberValidator)
 import Baerbel.Core.Portal (Country(..), EmailTemplate, LiveLanguage, LiveVoice(..), nonempty)
 import Baerbel.Core.Revolut (Revolut, revolutSettings)
 import Baerbel.Core.Routing (NumberValidator)
-import Baerbel.Core.SMS (Gateway, gateway)
+import Baerbel.Core.SMS (Gateway, PinSms, gateway, pinSms)
 import Data.Aeson (FromJSON, Value)
 import Data.Map.Strict (Map)
 import Data.Text (Text)
@@ -18,7 +18,7 @@ data PortalConfig = PortalConfig
   , portalRevolut :: Result Revolut, portalCountries :: [Country], portalOffered :: [Text]
   , portalPrices :: Map Text Value, portalFallback :: Text, portalReserved :: [Text]
   , portalVoices :: [LiveVoice], portalLanguages :: [LiveLanguage], portalEmails :: PortalEmails
-  , portalValidator :: NumberValidator, portalGateway :: Gateway }
+  , portalCodeText :: Text, portalValidator :: NumberValidator, portalGateway :: Gateway, portalPin :: PinSms }
 
 -- A shared layout and one template per occasion.
 data PortalEmails = PortalEmails
@@ -31,7 +31,7 @@ parsePortal settings = PortalConfig (value "PHONE_ASSISTANT_PORTAL_ADMINS") (val
     (value "PHONE_ASSISTANT_DEFAULT_LANGUAGE") mailDomain (revolutSettings settings)
   <$> portal "countries" <*> portal "pro_number_countries" <*> portal "prices" <*> portal "fallback_currency"
   <*> portal "reserved_email_usernames" <*> voices <*> rule settings "live" "languages" <*> emails
-  <*> numberValidator settings <*> gateway settings
+  <*> rule settings "portal_sms" "verification" <*> numberValidator settings <*> gateway settings <*> pinSms settings
   where
     value = setting settings
     portal, email :: FromJSON a => Text -> Result a
