@@ -318,7 +318,7 @@ Not sold, and not visible to customers. Only accounts listed by ID in `PHONE_ASS
   - task calls;
   - emails received and sent through the account's Bärbel address;
   - minutes of calls she put through, split into domestic and abroad (abroad = the dialled country differs from the outgoing line's, e.g. a French number on the UK line; an Austrian number on the Austrian line is domestic).
-- **Where it comes from:** counted per day in `usage_daily` in the user database.
+- **Where it comes from:** computed per day from `usage_events` in the user database.
 - **Tested by:** unit (CoreSpec usage, PortalSpec admin).
 
 ### Logs per account

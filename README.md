@@ -1,6 +1,6 @@
 # Bärbel in Haskell
 
-A functional port of the preserved Python telephone assistant, built with GHCup and Stack. See [the module overview](docs/architecture.md), [the editable diagram](architecture/README.md), [current migration evidence](docs/migration.md), [live verification](docs/live-checks.md), and [deployment and Python rollback](docs/deployment.md).
+A functional telephone assistant, built with GHCup and Stack. See [the module overview](docs/architecture.md), [the editable diagram](architecture/README.md), [current migration evidence](docs/migration.md), [live verification](docs/live-checks.md), and [deployment](docs/deployment.md).
 
 ## Build
 
@@ -21,11 +21,11 @@ Shared defaults and runtime policy live in `config/global.yaml`. Prompts live in
 make check
 ```
 
-`--check` validates local configuration and native dependencies without making provider requests. Production uses Live speech; the unused alternate STT/chat/TTS pipeline has been removed from the current source. The deployed backend settings are `gpt-6.2-sol`, `low` reasoning and `priority` service tier (reported as `fast` by the provider); the Live speech model is unchanged.
+`--check` validates the installed configuration, every account and the native dependencies without making provider requests. Production uses Live speech; the unused alternate STT/chat/TTS pipeline has been removed from the current source. The deployed backend settings are `gpt-6.2-sol`, `low` reasoning and `priority` service tier (reported as `fast` by the provider); the Live speech model is unchanged.
 
-The current service loads one private configuration. The staged account mode adds a private account map and keeps models, voice and policy in the shared configuration. See the [configuration reference](docs/configuration.md).
+The service loads the installed configuration and every account from the user database; models, voice and policy stay in the shared configuration. See the [configuration reference](docs/configuration.md).
 
-Haskell now runs in the existing `phone-assistant.service` on the miniserver. The Python application is preserved for rollback. Process and listener checks passed. Real tests on an earlier release verified the owner Gmail path and known-caller forwarding/ringing, followed by caller hangup and an accepted outcome SMS. Answered bridging and other call paths remain unverified. See the migration and live-verification records for the behavior actually exercised.
+Haskell now runs in the existing `phone-assistant.service` on the miniserver. Process and listener checks passed. Real tests on an earlier release verified the owner Gmail path and known-caller forwarding/ringing, followed by caller hangup and an accepted outcome SMS. Answered bridging and other call paths remain unverified. See the migration and live-verification records for the behavior actually exercised.
 
 ## Development checks
 
@@ -67,6 +67,6 @@ archive under `/home/stefan/apps/baerbel`, then requests sudo for activation.
 Activation requires idle Asterisk, switches `phone-assistant.service` to the
 selected release and starts `baerbel-portal.service`.
 
-`make rollback` removes that override and restores the same Python service. The Python application in `/home/stefan/apps/assistant`, its virtual environment and shared state are preserved; no second service is installed. The server supplies Asterisk, libsoxr and ffmpeg. See [deployment.md](docs/deployment.md) for the workflow and [migration.md](docs/migration.md) for what has actually been exercised. Installation, target checks and activation passed on 2026-11-25. The Haskell process is active with zero restarts, its three loopback listeners are bound, Asterisk is active and the old Python process has exited. Real owner Gmail and known-caller forwarding/ringing checks passed; the forwarded caller ended before answer. Answered bridging and other call paths still need verification.
+The server supplies Asterisk, libsoxr and ffmpeg. See [deployment.md](docs/deployment.md) for the workflow and [migration.md](docs/migration.md) for what has actually been exercised. Installation, target checks and activation passed on 2026-11-25. The Haskell process is active with zero restarts, its three loopback listeners are bound, Asterisk is active and the old Python process has exited. Real owner Gmail and known-caller forwarding/ringing checks passed; the forwarded caller ended before answer. Answered bridging and other call paths still need verification.
 
 Release `559d2cdf…` from `95bae182…` is active as of 2026-11-25T19:48:47Z. Verification confirmed the exact executable, zero restarts, all three loopback listeners and active Asterisk. A focused synthetic Live tool check on the miniserver verified the new backend, tool round trip and provider finalization. No real Asterisk call or latency benchmark has been performed for this release. See [the release record](docs/migration.md#live-only-release-activated).

@@ -161,8 +161,8 @@ notification. It does not establish an answered bridge or an owner
 outbound/direct call. Answered bridging, unknown-caller screening, home-phone
 behavior and in-call voice notes remain unverified in real calls. Independent
 inspection of the loaded Asterisk dialplan was denied by the available SSH/AMI
-permissions. See [deployment.md](deployment.md) for the existing-service switch
-and Python rollback, and [migration.md](migration.md) for deployment evidence.
+permissions. See [deployment.md](deployment.md) for the existing-service switch,
+and [migration.md](migration.md) for deployment evidence.
 
 ## Production incidents under investigation
 

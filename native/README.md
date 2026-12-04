@@ -2,7 +2,7 @@
 
 Telephone validation is pure Haskell in `Baerbel.Core.PhoneNumber`. The shared
 `config/phone-numbers.json` contains the same libphonenumber 9.0.42 metadata as
-the preserved Python baseline, with the upstream URL and XML SHA-256 under
+the former Python baseline, with the upstream URL and XML SHA-256 under
 `metadata`. The runtime loads this reference file beside the supplied global
 configuration; it is shared application data, not user credentials or state. Regular expressions are compiled when the
 validator is constructed at application startup and shared across calls;
@@ -16,17 +16,12 @@ are rejected. The C++ bridge, libphonenumber, protobuf and Abseil are no longer
 build or runtime dependencies. The libphonenumber Apache-2.0 notice is retained
 for the reference metadata.
 
-To refresh the metadata after reviewing an upstream revision, download its
-`resources/PhoneNumberMetadata.xml`, then run:
-
-```sh
-python3 scripts/update-phone-metadata.py 9.0.42 /tmp/PhoneNumberMetadata.xml config/phone-numbers.json
-make test
-```
-
-The converter uses Python's standard library, records source provenance and
-rejects unsupported regex/transform syntax instead of silently changing it.
-It translates digit classes and noncapturing groups to POSIX extended regexes,
+The metadata was converted from libphonenumber's
+`resources/PhoneNumberMetadata.xml` by `scripts/update-phone-metadata.py`, a
+Python converter retired with Python; commit `300691b` still holds it. It
+recorded source provenance and
+rejected unsupported regex/transform syntax instead of silently changing it.
+It translated digit classes and noncapturing groups to POSIX extended regexes,
 including the adjusted group indices used by national-prefix replacements.
 Country-specific rules remain data, rather than Haskell branches.
 
