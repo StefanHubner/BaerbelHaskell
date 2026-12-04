@@ -207,9 +207,6 @@ visible event = eventStatus event /= Just "cancelled" && not declined
     attendees = fromMaybe [] (eventAttendees event)
     declined = any (\item -> attendeeSelf item == Just True && attendeeResponseStatus item == Just "declined") attendees
 
-eventSummary :: CalendarRules -> TimeZones -> CalendarEntry -> Event -> Result EventSummary
-eventSummary rules zones entry event = bounds zones (entryTimeZone entry) event >>= summarizeEvent rules zones entry event
-
 summarizeEvent :: CalendarRules -> TimeZones -> CalendarEntry -> Event -> (UTCTime, UTCTime, Bool) -> Result EventSummary
 summarizeEvent rules zones entry event (start, end, allDay) = do
   first <- zonedInstant zones selected start

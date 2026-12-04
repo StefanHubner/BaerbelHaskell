@@ -1,11 +1,10 @@
 {-# LANGUAGE OverloadedStrings #-}
-module Baerbel.Runtime.Usage (initializeUsage, recordUsage, addUsage, meterReport, meteredCall, monthlyUsage, usageReport, apiReport, accountLog, toolCounts, importHistory) where
+module Baerbel.Runtime.Usage (initializeUsage, recordUsage, addUsage, meterReport, meteredCall, monthlyUsage, usageReport, apiReport, accountLog, toolCounts) where
 
-import Baerbel.Core.Error (Failure(..), Result, failure)
+import Baerbel.Core.Error (Failure(..), Result)
 import Baerbel.Core.JSON (field)
 import Baerbel.Core.Usage
 import Baerbel.Core.AccountLog
-import Baerbel.Core.History (Imported(..), historyImport)
 import Baerbel.Runtime.Effects (monotonicSeconds)
 import Baerbel.Runtime.Logging (Report)
 import Baerbel.Runtime.Server (CallHandler)
@@ -15,25 +14,18 @@ import qualified Data.Aeson.Key as Key
 import Data.Aeson (Value(..), object, (.=))
 import Data.Scientific (toBoundedInteger)
 import Data.Text (Text)
-import qualified Data.Text as T
-import Database.SQLite.Simple (Connection, Only(..), Query, changes, execute, execute_, query, query_, withImmediateTransaction)
+import Database.SQLite.Simple (Connection, Query, execute, execute_, query, query_)
 
 -- Both tables only ever receive new rows; nothing is updated, and every total
 -- is computed by the queries below.
 initializeUsage :: Connection -> IO ()
 initializeUsage db = do
-  upgradeEarlyTables db
   execute_ db accountLogTable
   execute_ db "CREATE INDEX IF NOT EXISTS account_log_recent ON account_log(user_id,at)"
   execute_ db "CREATE TABLE IF NOT EXISTS usage_events (user_id TEXT NOT NULL REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE, at TEXT NOT NULL, kind TEXT NOT NULL, call_id TEXT, seconds INTEGER NOT NULL)"
   execute_ db "CREATE INDEX IF NOT EXISTS usage_events_recent ON usage_events(user_id,at)"
   execute_ db "CREATE TABLE IF NOT EXISTS api_usage (user_id TEXT NOT NULL REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE, at TEXT NOT NULL, service TEXT NOT NULL, call_id TEXT, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL)"
   execute_ db "CREATE INDEX IF NOT EXISTS api_usage_recent ON api_usage(user_id,at)"
-
--- The first release on 2026-11-29 also created usage_daily (stored totals);
--- totals are computed from usage_events now, so the unused table goes.
-upgradeEarlyTables :: Connection -> IO ()
-upgradeEarlyTables db = execute_ db "DROP TABLE IF EXISTS usage_daily"
 
 accountLogTable :: Query
 accountLogTable = "CREATE TABLE IF NOT EXISTS account_log (user_id TEXT NOT NULL REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE, at TEXT NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL, call_id TEXT, event TEXT NOT NULL, subject TEXT, summary TEXT NOT NULL)"
@@ -155,25 +147,3 @@ usageReport path = withUserDatabase "usage_unavailable" path $ \db -> do
           \WHERE d.at>=strftime('%Y-%m-01T00:00:00Z','now','start of month','-1 month') \
           \GROUP BY u.id,substr(d.at,1,10),d.kind ORDER BY substr(d.at,1,10) DESC,u.id,d.kind"
 
--- One-off: adds the history of one account from log lines written before
--- usage was counted (see Baerbel.Core.History), and notes that it was done,
--- so a second run adds nothing.
-importHistory :: FilePath -> Text -> [Value] -> IO (Result Text)
-importHistory path account values = withUserDatabase "usage_unavailable" path $ \db -> do
-  initializeUsage db
-  withImmediateTransaction db $ do
-    -- Only what came before the first row counted live, so nothing is counted twice.
-    firsts <- query db "SELECT MIN(at) FROM (SELECT at FROM usage_events WHERE user_id=? UNION ALL SELECT at FROM account_log WHERE user_id=?)" (account, account)
-    let counted = case firsts of
-          [Only first] -> first
-          _ -> Nothing
-        Imported usage entries = historyImport counted values
-    execute_ db "CREATE TABLE IF NOT EXISTS usage_imports (user_id TEXT PRIMARY KEY REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE, imported_at TEXT NOT NULL) WITHOUT ROWID"
-    execute db "INSERT INTO usage_imports VALUES (?,strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT DO NOTHING" [account]
-    fresh <- changes db
-    if fresh == 0 then pure (Left (failure "history_already_imported")) else do
-      mapM_ (\(at, event) -> addUsage db account (Just at) event) usage
-      mapM_ (\(at, kind, call, LogLine level event subject summary) -> execute db
-        "INSERT INTO account_log (user_id,at,level,kind,call_id,event,subject,summary) VALUES (?,?,?,?,?,?,?,?)"
-        (account, at, level, kind, call, event, subject, summary)) entries
-      pure (Right (T.pack (show (length usage) <> " usage events and " <> show (length entries) <> " log lines imported.")))

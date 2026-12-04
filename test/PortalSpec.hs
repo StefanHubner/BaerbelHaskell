@@ -146,30 +146,6 @@ spec = describe "registration portal" $ do
     enableEnterprise db "web-signup" `shouldReturn` Right ()
     requestStatus (closingPortal db) (closing token) "DELETE" ["api", "me"] "" `shouldReturn` status409
     readAccounts db >>= either (expectationFailure . show) (\accounts -> Map.keys accounts `shouldBe` ["web-signup"])
-  it "moves version 1 lines into lines, the shared line and Pro assignments" $ withSystemTempDirectory "sip-migration" $ \dir -> do
-    let db = dir </> "users.sqlite3"
-        version1 =
-          [ "DROP VIEW user_sip_accounts", "DROP TABLE pro_sip_accounts", "DROP TABLE shared_sip_accounts", "DROP TABLE sip_accounts"
-          , "CREATE TABLE sip_accounts (number TEXT PRIMARY KEY, username TEXT NOT NULL, password TEXT NOT NULL, pro_user_id TEXT UNIQUE REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE) WITHOUT ROWID"
-          , "CREATE UNIQUE INDEX one_shared_sip ON sip_accounts ((1)) WHERE pro_user_id IS NULL"
-          , "CREATE VIEW user_sip_accounts AS SELECT users.id AS user_id, sip_accounts.number AS sip_number FROM users JOIN sip_accounts ON (users.user_type='Standard' AND sip_accounts.pro_user_id IS NULL) OR (users.user_type='Pro' AND sip_accounts.pro_user_id=users.id)"
-          , "INSERT INTO users(id,user_type,name,phone,pin_hash) VALUES ('stefan','Pro','Owner','+447700900001',''), ('web-a','Standard','Ann','+447700900002','')"
-          , "INSERT INTO sip_accounts VALUES ('+441170000100','shared','one',NULL), ('+441170000200','own','two','stefan')"
-          , "CREATE TABLE sip_outbound_credentials (number TEXT PRIMARY KEY REFERENCES sip_accounts(number) ON DELETE CASCADE, password TEXT NOT NULL) WITHOUT ROWID"
-          , "INSERT INTO sip_outbound_credentials VALUES ('+441170000200','out')", "PRAGMA user_version = 1" ]
-    schema <- Text.readFile "config/users.sql"
-    withConnection db (\conn -> mapM_ (execute_ conn . Query) (statements schema) >> mapM_ (execute_ conn) version1)
-    initializeAccounts db `shouldReturn` Right ()
-    initializeAccounts db `shouldReturn` Right ()
-    withConnection db $ \conn -> do
-      used <- query_ conn "SELECT user_id, sip_number FROM user_sip_accounts ORDER BY user_id"
-      (used :: [(Text.Text, Text.Text)]) `shouldBe` [("stefan", "+441170000200"), ("web-a", "+441170000100")]
-      outbound <- query_ conn "SELECT number FROM sip_outbound_credentials"
-      outbound `shouldBe` [Only ("+441170000200" :: Text.Text)]
-      columns <- query_ conn "SELECT name FROM pragma_table_info('sip_accounts')"
-      columns `shouldBe` map Only ["number", "username", "password" :: Text.Text]
-      version <- query_ conn "PRAGMA user_version"
-      version `shouldBe` [Only (2 :: Int)]
   it "leaves a verified Pro sign-up for manual provisioning" $ withMailDomain $ \domain -> withPortal $ \db -> do
     reserveCode db limits "text" "requester" mobile initial (Just (registration "Pro")) `shouldReturn` Right True
     verifyCode db limits initial "session" >>= either (expectationFailure . show) (\value -> fmap registrationStatus value `shouldBe` Just "awaiting_email")

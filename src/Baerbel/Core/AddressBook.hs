@@ -83,11 +83,6 @@ localResult rules status query matched = SearchResult status "address_book" cand
 -- Each spoken word scored against its best-matching word of the stored name,
 -- ignoring case and accents; 1 is identical. A close match needs a good average
 -- and no badly-matching word, so a shared surname alone never qualifies.
-nameSimilarity :: Text -> Text -> Double
-nameSimilarity spoken stored = case wordScores spoken stored of
-  [] -> 0
-  scores -> average scores
-
 wordScores :: Text -> Text -> [Double]
 wordScores spoken stored = case words' stored of
   [] -> []

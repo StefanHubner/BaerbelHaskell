@@ -1,5 +1,5 @@
 module Baerbel.Runtime.UserDatabase
-  (initializeAccounts, sipSchema, enableEnterprise, readAccounts, updatePin, googleClients, googleCredentials, saveGoogleCredentials
+  (initializeAccounts, enableEnterprise, readAccounts, updatePin, googleClients, googleCredentials, saveGoogleCredentials
   , removeGoogleConnection, accountMemory, saveOutboundSip) where
 
 import Baerbel.Core.Accounts (Account(..), Plan(..))
@@ -19,7 +19,7 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Database.SQLite.Simple
-    (Connection, Only(..), Query, SQLData, changes, execute, execute_, executeMany, query, query_, withImmediateTransaction, withTransaction)
+    (Connection, Only(..), changes, execute, execute_, executeMany, query, query_, withImmediateTransaction, withTransaction)
 
 initializeAccounts :: FilePath -> IO (Result ())
 initializeAccounts path = withUserDatabase "user_database_unavailable" path $ \db -> do
@@ -27,44 +27,7 @@ initializeAccounts path = withUserDatabase "user_database_unavailable" path $ \d
   execute_ db "CREATE TABLE IF NOT EXISTS sip_outbound_credentials (number TEXT PRIMARY KEY REFERENCES sip_accounts(number) ON DELETE CASCADE, password TEXT NOT NULL) WITHOUT ROWID"
   initializeAddressBook db
   initializeUsage db
-  migrateSipAccounts db
-
--- A line exists on its own; the line a plan shares and a Pro account's own line are separate relations.
-sipSchema :: [Query]
-sipSchema = [lineTable "sip_accounts", sharedTable, proTable, numberView]
-
-lineTable :: Query -> Query
-lineTable name = "CREATE TABLE IF NOT EXISTS " <> name <> " (number TEXT PRIMARY KEY, username TEXT NOT NULL, password TEXT NOT NULL) WITHOUT ROWID"
-
-sharedTable, proTable, numberView :: Query
-sharedTable = "CREATE TABLE IF NOT EXISTS shared_sip_accounts (user_type TEXT PRIMARY KEY REFERENCES user_types(name), number TEXT NOT NULL UNIQUE REFERENCES sip_accounts(number) ON UPDATE CASCADE) WITHOUT ROWID"
-proTable = "CREATE TABLE IF NOT EXISTS pro_sip_accounts (user_id TEXT PRIMARY KEY REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE, number TEXT NOT NULL UNIQUE REFERENCES sip_accounts(number) ON UPDATE CASCADE) WITHOUT ROWID"
-numberView = "CREATE VIEW IF NOT EXISTS user_sip_accounts AS SELECT users.id AS user_id, shared.number AS sip_number FROM users JOIN shared_sip_accounts AS shared ON shared.user_type=users.user_type UNION ALL SELECT user_id, number FROM pro_sip_accounts"
-
--- Version 1 kept the Pro owner on the line itself, with no owner meaning the shared line. SQLite rebuilds a table
--- only with foreign keys off; the transaction is kept only when every reference to the lines still holds.
-migrateSipAccounts :: Connection -> IO (Result ())
-migrateSipAccounts db = do
-  execute_ db "PRAGMA foreign_keys=OFF"
-  execute_ db "BEGIN IMMEDIATE"
-  owners <- query_ db "SELECT 1 FROM pragma_table_info('sip_accounts') WHERE name='pro_user_id'" :: IO [Only Int]
-  mapM_ (execute_ db) (concat [sipMigration | not (null owners)])
-  broken <- concat <$> mapM (query_ db) ["PRAGMA foreign_key_check(shared_sip_accounts)", "PRAGMA foreign_key_check(pro_sip_accounts)", "PRAGMA foreign_key_check(sip_outbound_credentials)"]
-  settled <- finishMigration db (broken :: [[SQLData]])
-  execute_ db "PRAGMA foreign_keys=ON"
-  pure settled
-
-finishMigration :: Connection -> [[SQLData]] -> IO (Result ())
-finishMigration db [] = execute_ db "COMMIT" >> pure (Right ())
-finishMigration db _ = execute_ db "ROLLBACK" >> pure (Left (failure "sip_migration_failed"))
-
-sipMigration :: [Query]
-sipMigration =
-  [ "DROP VIEW IF EXISTS user_sip_accounts", "DROP INDEX IF EXISTS one_shared_sip", lineTable "sip_lines"
-  , "INSERT INTO sip_lines SELECT number, username, password FROM sip_accounts", sharedTable, proTable
-  , "INSERT INTO shared_sip_accounts SELECT 'Standard', number FROM sip_accounts WHERE pro_user_id IS NULL"
-  , "INSERT INTO pro_sip_accounts SELECT pro_user_id, number FROM sip_accounts WHERE pro_user_id IS NOT NULL"
-  , "DROP TABLE sip_accounts", "ALTER TABLE sip_lines RENAME TO sip_accounts", numberView, "PRAGMA user_version = 2" ]
+  pure (Right ())
 
 saveOutboundSip :: AccountStore -> Text -> IO (Result ())
 saveOutboundSip store password

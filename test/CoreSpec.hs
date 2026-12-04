@@ -13,26 +13,22 @@ import Baerbel.Core.Store (StoreRules(..))
 import Baerbel.Runtime.Ledger (durable, withAccountLedger)
 import Baerbel.Runtime.Profile (ProfileStore(..))
 import Baerbel.Runtime.Storage (AccountStore(..))
-import Baerbel.Runtime.Usage (accountLog, apiReport, importHistory, meterReport, monthlyUsage, recordUsage)
+import Baerbel.Runtime.Usage (apiReport, meterReport, monthlyUsage, recordUsage)
 import Baerbel.Core.Logging (projectEvent)
-import Baerbel.Core.History (Imported(..), historyImport)
-import Baerbel.Core.AccountLog (LogEntry(..), LogLine(..))
-import qualified Data.Text.Encoding as Text
 import Baerbel.Core.Usage (ApiRow(..), Usage(..), UsageTotal(..), destinationClass)
 import Baerbel.Core.Routing (Permission(..), RouteSettings(..), selectRoute)
 import Baerbel.Runtime.UserDatabase (accountMemory, enableEnterprise, googleCredentials, initializeAccounts, saveGoogleCredentials, readAccounts)
 import Control.Monad (forM_, void)
-import Data.Either (fromRight)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import qualified Data.Text.IO as Text
-import Database.SQLite.Simple (Only(..), Query(..), execute_, query_, withConnection)
+import Database.SQLite.Simple (Query(..), execute_, withConnection)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Files (setFileMode)
 import Baerbel.Core.JSON (camelOptions, decodeBytes)
 import Baerbel.Core.Ledger (fingerprint)
-import Data.Aeson (FromJSON (..), Value(..), eitherDecodeFileStrict', eitherDecodeStrict, genericParseJSON, object, (.=))
+import Data.Aeson (FromJSON (..), Value(..), eitherDecodeFileStrict', genericParseJSON, object, (.=))
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import GHC.Generics (Generic)
@@ -52,8 +48,8 @@ spec = do
     it "loads the preserved global tool catalogue" $ do
       result <- loadSettings "config/global.yaml" "test/fixtures/local-user.json"
       fmap (Map.size . globalTools . settingsGlobal) result `shouldBe` Right 18
-    it "checks the shipped configuration for installed accounts" $ withUserFixture $ \pilot _ -> do
-      let database = accountStorePath pilot
+    it "checks the shipped configuration for installed accounts" $ withUserFixture $ \standard _ -> do
+      let database = accountStorePath standard
           installation = Installation offline database
           offline = Map.fromList
             [ ("OPENAI_API_KEY", "offline-check-not-a-real-key"), ("PHONE_ASSISTANT_AMI_USERNAME", "baerbel")
@@ -126,53 +122,6 @@ spec = do
       fmap destinationClass (route "+33123456789") `shouldBe` Right "abroad"
       fmap destinationClass (blocked "+4313750466") `shouldBe` Right "domestic"
       blocked "+33123456789" `shouldBe` Left (failure "calls_abroad_not_in_plan")
-    it "imports old journal lines once, before the first counted line, as event rows" $ withUserFixture $ \_ pro -> do
-      let line = fromRight Null . eitherDecodeStrict . Text.encodeUtf8
-          journal = map line
-            [ "{\"timestamp\": \"2026-10-01T10:00:00.5+00:00\", \"event\": \"live_session_started\", \"call_id\": \"a\", \"voice\": \"nuri\"}"
-            , "{\"timestamp\": \"2026-10-01T10:00:05+00:00\", \"event\": \"live_transcript\", \"call_id\": \"a\", \"delta\": \"private\"}"
-            , "{\"timestamp\": \"2026-10-01T10:02:00+00:00\", \"event\": \"live_session_closed\", \"call_id\": \"a\", \"final_usage\": {\"seconds\": 110}, \"duration_ms\": 120400}"
-            , "{\"timestamp\": \"2026-10-01T10:00:06+00:00\", \"event\": \"utterance\", \"call_id\": \"a\", \"transcript\": \"private words\", \"stt_ms\": 10}"
-            , "{\"timestamp\": \"2026-10-01T10:00:07+00:00\", \"event\": \"call_error\", \"call_id\": \"a\", \"error\": \"tts_failed\", \"detail\": \"private words\"}"
-            , "{\"timestamp\": \"2026-10-01T11:00:00+00:00\", \"event\": \"live_session_closed\", \"call_id\": \"e\", \"final_usage\": {\"seconds\": 30}}"
-            , "{\"timestamp\": \"2026-10-02T09:00:00+00:00\", \"event\": \"incoming_classified\", \"call_id\": \"b\", \"caller_class\": \"known\"}"
-            , "{\"timestamp\": \"2026-10-02T09:01:00+00:00\", \"event\": \"live_session_closed\", \"call_id\": \"b\", \"final_usage\": {\"seconds\": 50}, \"duration_ms\": 60000}"
-            , "{\"timestamp\": \"2026-10-03T08:00:00+00:00\", \"event\": \"outbound_call_started\", \"call_id\": \"c\"}"
-            , "{\"timestamp\": \"2026-10-03T08:00:45+00:00\", \"event\": \"outbound_call_finished\", \"call_id\": \"c\", \"status\": \"answered\"}"
-            , "{\"timestamp\": \"2026-10-03T08:01:00+00:00\", \"event\": \"mail_task_reply\", \"task\": \"reply\", \"result\": \"accepted\"}"
-            , "{\"timestamp\": \"2026-10-03T08:02:00+00:00\", \"event\": \"mail_notification_indexed\", \"matched_accounts\": 1}"
-            , "{\"timestamp\": \"2026-11-30T08:00:00+00:00\", \"event\": \"live_session_closed\", \"account\": \"pro\", \"call_id\": \"d\", \"final_usage\": {\"seconds\": 999}}"
-            , "{\"timestamp\": \"2026-10-04T08:00:00+00:00\", \"event\": \"incoming_contacts_refreshed\", \"entries\": 292}"
-            , "{\"timestamp\": \"2026-10-04T09:00:00+00:00\", \"event\": \"call_started\", \"call_id\": \"f\"}"
-            , "{\"timestamp\": \"2026-10-04T09:00:42+00:00\", \"event\": \"call_ended\", \"call_id\": \"f\"}"
-            , "{\"timestamp\": \"2026-10-04T10:00:00+00:00\", \"event\": \"mail_task_reply\", \"task\": \"outbound_call\", \"result\": \"accepted\"}"
-            , "{\"timestamp\": \"2026-10-04T10:01:00+00:00\", \"event\": \"mail_task_reply\", \"task\": \"reply\", \"report\": \"phone\", \"result\": \"accepted\"}"
-            , "Started phone-assistant.service" ]
-          expected = [ ("2026-10-01T10:02:00Z", Usage "owner" (Just "a") 120), ("2026-10-01T10:02:00Z", Usage "assistant" (Just "a") 110)
-                     , ("2026-10-01T11:00:00Z", Usage "owner" (Just "e") 30), ("2026-10-01T11:00:00Z", Usage "assistant" (Just "e") 30)
-                     , ("2026-10-02T09:01:00Z", Usage "public" (Just "b") 60), ("2026-10-02T09:01:00Z", Usage "assistant" (Just "b") 50)
-                     , ("2026-10-03T08:00:45Z", Usage "task" (Just "c") 45), ("2026-10-03T08:01:00Z", Usage "email_sent" Nothing 0)
-                     , ("2026-10-03T08:02:00Z", Usage "email_received" Nothing 0), ("2026-10-04T09:00:42Z", Usage "owner" (Just "f") 42)
-                     , ("2026-10-04T10:00:00Z", Usage "email_sent" Nothing 0) ]
-      importedUsage (historyImport Nothing journal) `shouldBe` expected
-      map (\(_, kind, _, entry) -> (kind, lineEvent entry)) (importedLog (historyImport Nothing journal)) `shouldSatisfy`
-        (\entries -> ("owner", "live_session_started") `elem` entries && all ((`notElem` ["live_transcript", "utterance"]) . snd) entries)
-      map (\(_, _, _, entry) -> lineSummary entry) (importedLog (historyImport Nothing journal)) `shouldSatisfy` (not . any (Text.isInfixOf "private"))
-      importedUsage (historyImport (Just "2026-10-02T00:00:00Z") journal) `shouldBe` take 4 expected
-      importHistory (accountStorePath pro) "pro" journal `shouldReturn` Right "11 usage events and 14 log lines imported."
-      importHistory (accountStorePath pro) "pro" journal `shouldReturn` Left (failure "history_already_imported")
-    it "keeps working with the first release's tables on start" $ withUserFixture $ \_ pro -> do
-      withConnection (accountStorePath pro) $ \db -> do
-        execute_ db "DROP TABLE account_log"
-        execute_ db "CREATE TABLE account_log (user_id TEXT NOT NULL, at TEXT NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL, call_id TEXT, event TEXT NOT NULL, subject TEXT, summary TEXT NOT NULL)"
-        execute_ db "INSERT INTO account_log VALUES ('pro',strftime('%Y-%m-%dT%H:%M:%SZ','now'),'info','owner',NULL,'live_tool','maps_route','Tool maps_route ok')"
-        execute_ db "CREATE TABLE usage_daily (user_id TEXT, day TEXT, kind TEXT)"
-      initializeAccounts (accountStorePath pro) `shouldReturn` Right ()
-      -- The log query that failed on the server (it orders by id) works again.
-      fmap (fmap (map entrySummary)) (accountLog (accountStorePath pro) "pro" "info" 10) `shouldReturn` Right ["Tool maps_route ok"]
-      withConnection (accountStorePath pro) $ \db -> do
-        gone <- query_ db "SELECT name FROM sqlite_master WHERE name='usage_daily'" :: IO [Only Text]
-        gone `shouldBe` []
     it "rejects model and carrier settings in the wrong scope" $ do
       let shared = Map.singleton "AA_SIP_HOST" "pbx"
       fmap Map.size (accountSettings accountGlobal shared accountConfig) `shouldBe` Left (failure "unsupported_account_settings:shared:AA_SIP_HOST")

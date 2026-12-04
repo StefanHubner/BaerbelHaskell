@@ -88,9 +88,6 @@ rules:
       no_reply: The call connected. I couldn't capture a reply.
       no_summary: The call connected. I couldn't produce a summary.
   incoming:
-    SCREENING_CONTEXT: phone-assistant-screening
-    MESSAGE_CONTEXT: phone-assistant-message
-    FORWARD_CONTEXT: phone-assistant-screened-forward
     # The screening prompt is role + forward or message_only + take_message or
     # no_messages + rules, after the assistant's identity.
     screening:

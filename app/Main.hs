@@ -11,10 +11,6 @@ import Baerbel.Runtime.Effects (continue)
 import Baerbel.Runtime.Portal (activatePro, preparePro, runPortal)
 import Baerbel.Runtime.Storage (AccountStore(..))
 import Baerbel.Runtime.UserDatabase (enableEnterprise, saveOutboundSip)
-import Baerbel.Runtime.Usage (importHistory)
-import Data.Aeson (decodeStrict)
-import qualified Data.ByteString.Char8 as BS
-import Data.Maybe (mapMaybe)
 import Control.Exception (bracket)
 import Data.Map.Strict (Map)
 import Data.Text (Text, pack)
@@ -36,12 +32,11 @@ run ["--stage-pro", path, ident, did, file] = portalAction path stage "Pro line 
   where stage _ db = preparePro db (pack ident) (pack did) file
 run ["--activate-pro", path, ident] = portalAction path (\_ db -> activatePro db (pack ident)) "Pro account activated."
 run ["--enable-enterprise", path, ident] = portalAction path (\_ db -> enableEnterprise db (pack ident)) "Enterprise account enabled."
-run ["--import-history", path, ident] = portalAction path (\_ db -> importJournal db (pack ident)) ""
 run ["--set-outbound-sip", path, ident] = portalAction path (\_ db -> configureOutboundSip db (pack ident)) "Outgoing SIP password saved."
 run ["--merge-config", release, installed, target] = mergeConfig release installed target >>= report ""
 run ["--portal-port", path] = portalPort path >>= either rejected print
 run [path] = start path
-run _ = putStrLn "Usage: phone-assistant-server [--check] CONFIG | --import-history CONFIG ACCOUNT < JOURNAL | --portal CONFIG FRONTEND | --stage-pro CONFIG REGISTRATION DID SIP_FILE | --activate-pro CONFIG REGISTRATION | --enable-enterprise CONFIG ACCOUNT | --set-outbound-sip CONFIG ACCOUNT | --issue-pin CONFIG ACCOUNT | --connect-google CONFIG ACCOUNT SERVICE TOKEN_FILE | --merge-config RELEASE INSTALLED TARGET | --portal-port CONFIG" >> exitFailure
+run _ = putStrLn "Usage: phone-assistant-server [--check] CONFIG | --portal CONFIG FRONTEND | --stage-pro CONFIG REGISTRATION DID SIP_FILE | --activate-pro CONFIG REGISTRATION | --enable-enterprise CONFIG ACCOUNT | --set-outbound-sip CONFIG ACCOUNT | --issue-pin CONFIG ACCOUNT | --connect-google CONFIG ACCOUNT SERVICE TOKEN_FILE | --merge-config RELEASE INSTALLED TARGET | --portal-port CONFIG" >> exitFailure
 
 configureOutboundSip :: FilePath -> Text -> IO (Result ())
 configureOutboundSip path ident = do
@@ -54,13 +49,6 @@ configureOutboundSip path ident = do
       hPutStr stderr "A&A outgoing SIP password: "
       hFlush stderr
       Text.getLine
-
--- One-off: reads the old journal (JSON lines, e.g. journalctl -o cat) on stdin.
-importJournal :: FilePath -> Text -> IO (Result ())
-importJournal db ident = do
-  lines' <- BS.lines <$> BS.getContents
-  imported <- importHistory db ident (mapMaybe (decodeStrict . BS.dropWhile (/= '{')) lines')
-  traverse Text.putStrLn imported
 
 portalAction :: FilePath -> (Settings -> FilePath -> IO (Result ())) -> String -> IO ()
 portalAction path action message = configure path (\(settings, database, _) -> action settings database) >>= report message

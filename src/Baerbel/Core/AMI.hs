@@ -142,12 +142,12 @@ incomingMatch identifier message = field "Event" message == "Status"
   && (field "Context" message, variable "PA_INCOMING_MODE" message)
      `elem` [("phone-assistant-screening", "screening"), ("phone-assistant-message", "message")]
 
-legacyIncomingEndpoints :: [Text]
-legacyIncomingEndpoints = ["phone-assistant-aa", "phone-assistant-aa-bristol", "phone-assistant-telematica"]
+carrierEndpoints :: [Text]
+carrierEndpoints = ["phone-assistant-aa", "phone-assistant-telematica"]
 
 incomingEndpoint :: Text -> Bool
 incomingEndpoint endpoint
-  | endpoint `elem` legacyIncomingEndpoints = True
+  | endpoint `elem` carrierEndpoints = True
   | Just ident <- T.stripPrefix "phone-assistant-aa-pro-" endpoint = validId ident
   | otherwise = False
 

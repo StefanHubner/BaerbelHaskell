@@ -1,6 +1,6 @@
-module Baerbel.Runtime.Concurrent (raceWorkers, awaitReady, hasElapsed, stateMVar, updateMVar, paceFrame, paceStream) where
+module Baerbel.Runtime.Concurrent (raceWorkers, awaitReady, hasElapsed, stateMVar, updateMVar, paceStream) where
 
-import Baerbel.Core.Concurrent ( hasElapsed, frameDelay, frameSchedule )
+import Baerbel.Core.Concurrent ( hasElapsed, frameSchedule )
 import Baerbel.Runtime.Error ( Result, failure )
 import Control.Concurrent ( threadDelay )
 import Control.Monad ( when )
@@ -27,18 +27,11 @@ awaitReady code duration started = do
     Nothing -> pure (Left (failure code))
     Just () -> atomically retry
 
-
 stateMVar :: MVar s -> (s -> (s, a)) -> IO a
 stateMVar cell step = modifyMVar cell (pure . step)
 
 updateMVar :: MVar s -> (s -> s) -> IO ()
 updateMVar cell step = modifyMVar_ cell (pure . step)
-
-paceFrame :: Int -> Word64 -> IO ()
-paceFrame duration started = do
-  now <- getMonotonicTimeNSec
-  let remaining = frameDelay duration started now
-  threadDelay remaining
 
 paceStream :: Int -> Word64 -> IO Word64
 paceStream duration deadline = do

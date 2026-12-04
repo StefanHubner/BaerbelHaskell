@@ -111,7 +111,6 @@ library
       Baerbel.Core.Events
       Baerbel.Core.Gmail
       Baerbel.Core.GoogleValidation
-      Baerbel.Core.History
       Baerbel.Core.HTTP
       Baerbel.Core.Incoming
       Baerbel.Core.IncomingSession

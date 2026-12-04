@@ -7,10 +7,6 @@ hasElapsed micros now before = now >= before && now - before >= duration
   where
     duration = fromIntegral micros * 1000
 
-frameDelay :: Int -> Word64 -> Word64 -> Int
-frameDelay duration started now = max 0 (duration - elapsed)
-  where elapsed = fromIntegral ((now - started) `div` 1000)
-
 -- Carry the intended cadence forward; only a genuine stall rebases the clock.
 frameSchedule :: Int -> Word64 -> Word64 -> (Int, Word64)
 frameSchedule micros deadline now = (delay, due + period)

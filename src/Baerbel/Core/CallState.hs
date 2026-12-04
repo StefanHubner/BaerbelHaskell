@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Baerbel.Core.CallState
   ( CallState(..), Phase(..), Proposal(..), DialRequest(..), Effect(..)
-  , initialCall, proposeRoute, requestDial, announcementFinished, nativeEvent
+  , initialCall, proposeRoute, requestDial, nativeEvent
   , finishCall, requestForward, forwardResult, requestTerminate
   ) where
 
@@ -90,19 +90,6 @@ remember :: Value -> CallState -> CallState
 remember result state = case callRequest state of
   Nothing -> state
   Just request -> state { callResults = M.insert (dialRequestId request) result (callResults state) }
-
-announcementFinished :: Bool -> Bool -> CallState -> Result (CallState, [Effect])
-announcementFinished _ _ state | callPhase state /= Announcing = Right (state, [])
-announcementFinished False _ state = Right (cancelled, [])
-  where
-    result :: Value
-    result = object ["status" .= ("ok" :: Text), "result" .= ("cancelled" :: Text), "reason" .= ("owner_interrupted_before_dial" :: Text)]
-    cancelled :: CallState
-    cancelled = (remember result state) { callPhase = Conversing }
-announcementFinished True False _ = Left (failure "owner_call_required")
-announcementFinished True True state = case callRequest state of
-  Nothing -> Left (failure "call_attempt_missing")
-  Just request -> Right (state { callPhase = Dialing }, [DialNative (dialRoute request) (dialAttemptId request)])
 
 nativeEvent :: Message -> CallState -> (CallState, [Effect])
 nativeEvent message state

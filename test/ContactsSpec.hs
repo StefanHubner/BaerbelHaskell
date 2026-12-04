@@ -1,7 +1,7 @@
 module ContactsSpec (spec) where
 
 import Baerbel.Runtime.Contacts (contacts)
-import Baerbel.Core.AddressBook (Contact(..), closeSearch, contactMatches, nameSimilarity)
+import Baerbel.Core.AddressBook (Contact(..), closeSearch, contactMatches)
 import Baerbel.Core.Contacts (Candidate(..), Search(..), SearchResult(..))
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Runtime.HTTP (Request(..), Send)
@@ -87,5 +87,4 @@ closeMatches rules = do
   fmap names (search "Jorg Weiss") `shouldBe` Just ["Jörg Weiß"]
   fmap names (search "Gertrude Fitzgerald") `shouldBe` Nothing
   fmap names (search "Sabrina") `shouldBe` Just ["Sabrina Fenwick"]
-  nameSimilarity "Marion Fenwick" "marion fenwick" `shouldBe` 1
   map (contactMatches "Marian Fennick" . contactName) book `shouldBe` replicate 4 False

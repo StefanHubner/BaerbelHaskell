@@ -2,7 +2,7 @@
 module Baerbel.Core.Protocol
   ( SessionRole(..), SessionSettings(..), sessionConfig, greetingCommand
   , allowedTools, chatOptions, applyInstructions, audioCommand, functionOutput, toolOutputCommand, decodeAudio
-  , startCommand, closeCommand, continueCommand, appendCommand, buildSession, buildSessionWithProfile, appendSessionContext
+  , startCommand, closeCommand, continueCommand, appendCommand, buildSession, buildSessionWithProfile
   , voiceIdentity, configuredInstruction, salutation, timeContext, spokenWords, announcementComplete, announcementReady
   ) where
 
@@ -231,12 +231,6 @@ isoTime stamp = date <> prefix <> ":" <> suffix
     date = T.pack (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%S" stamp)
     offset = T.pack (formatTime defaultTimeLocale "%z" stamp)
     (prefix, suffix) = T.splitAt 3 offset
-
-appendSessionContext :: Text -> SessionSettings -> SessionSettings
-appendSessionContext context settings = settings
-  { voiceInstructions = voiceInstructions settings <> context
-  , backendInstructions = backendInstructions settings <> context }
-
 
 spokenWords :: Text -> [Text]
 spokenWords = normalizeLabel . T.words . T.map punctuation . contractions . T.filter visible . normalize NFKD . T.toCaseFold

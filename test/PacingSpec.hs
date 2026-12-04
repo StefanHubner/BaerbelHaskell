@@ -1,6 +1,6 @@
 module PacingSpec (spec) where
 
-import Baerbel.Core.Concurrent (frameDelay, frameSchedule)
+import Baerbel.Core.Concurrent (frameSchedule)
 import Data.Word (Word64)
 import Test.Hspec (Spec, describe, it, shouldBe, shouldSatisfy)
 
@@ -45,3 +45,6 @@ simulate schedule wakes = (elapsed, maximumQueued)
 -- Negative control: the removed loop restarted its frame budget after each wake.
 relativeSchedule :: Word64 -> Word64 -> (Int, Word64)
 relativeSchedule _ _ = (frameDelay 20000 0 300000, 0)
+  where
+    frameDelay :: Int -> Word64 -> Word64 -> Int
+    frameDelay duration started now = max 0 (duration - fromIntegral ((now - started) `div` 1000))
