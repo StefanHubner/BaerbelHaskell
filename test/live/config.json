@@ -8,5 +8,6 @@
       "response_bytes": 8388608,
       "timeout_seconds": 45
     }
-  }
+  },
+  "voice_matrix": false
 }

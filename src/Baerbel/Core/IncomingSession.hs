@@ -2,7 +2,7 @@
 module Baerbel.Core.IncomingSession where
 
 import Baerbel.Core.Config (Settings, setting, rule, toolDefinitions)
-import Baerbel.Core.Error (Result)
+import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.Incoming (Decision(..), restrictTools, callerDisplayName)
 import Baerbel.Core.Live (LiveConfig)
 import Baerbel.Core.Protocol (SessionRole(Restricted), SessionSettings(..), voiceIdentity, applyInstructions)
@@ -11,6 +11,7 @@ import Baerbel.Core.SMS (Delivery(..))
 import Baerbel.Core.Telephony (IncomingEnd(..))
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
+import qualified Data.Map.Strict as Map
 import qualified Data.Text as T
 
 screenBudget :: Settings -> Bool -> Double -> Double -> Result Int
@@ -60,11 +61,11 @@ restrictedSettings :: Settings -> Bool -> Bool -> Result LiveConfig
 restrictedSettings settings allowMessages messageOnly = do
   identity <- voiceIdentity settings
   fields <- names settings
-  template <- rule settings "incoming" (instructionKey allowMessages messageOnly)
+  template <- screeningInstructions settings allowMessages messageOnly
   greetingTemplate <- rule settings "incoming" greetingKey
   tokens <- rule settings "incoming" tokenKey
   rate <- rule settings "runtime" "provider_rate"
-  let instructions = applyInstructions template (("{identity}", identity) : fields)
+  let instructions = identity <> "\n\n" <> applyInstructions template fields
       greeting = applyInstructions greetingTemplate fields
       schemas = toolDefinitions settings "SCREENING_TOOLS" ++ toolDefinitions settings "MESSAGE_TOOL"
       tools = restrictTools allowMessages messageOnly schemas
@@ -81,11 +82,18 @@ restrictedSettings settings allowMessages messageOnly = do
     tokenKey | allowMessages = "messageTokenLimit"
              | otherwise = "screenTokenLimit"
 
-instructionKey :: Bool -> Bool -> Text
-instructionKey False False = "screenWithoutMessages"
-instructionKey True False = "screenWithMessages"
-instructionKey False True = "messageWithoutMessages"
-instructionKey True True = "messageWithMessages"
+-- The screening prompt (rules.incoming.screening): the role, how this call may
+-- end, whether messages can be taken, then the rules every screening shares.
+screeningInstructions :: Settings -> Bool -> Bool -> Result Text
+screeningInstructions settings allowMessages messageOnly = do
+  parts <- rule settings "incoming" "screening" :: Result (Map.Map Text Text)
+  let part key = maybe (Left (failure ("missing_rule:incoming.screening." <> key))) Right (Map.lookup key parts)
+  T.unwords <$> traverse part ["role", mode, messages, "rules"]
+  where
+    mode | messageOnly = "message_only"
+         | otherwise = "forward"
+    messages | allowMessages = "take_message"
+             | otherwise = "no_messages"
 
 decisionLabels :: Decision -> (Text, Text)
 decisionLabels (Forward reason _ _) = ("forward", reason)

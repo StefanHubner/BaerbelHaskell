@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Baerbel.Runtime.AudioSocket
-  ( module Core, boundedWritePacket, readPacket, writePacket, readExact ) where
+  ( module Core, boundedWritePacket, readPacket, readPacketOrEOF, writePacket, readExact ) where
 
 import Baerbel.Core.Error ( Result, failure )
 import Baerbel.Runtime.Effects ( attempt, continue, within )
@@ -22,7 +22,7 @@ import Baerbel.Core.AudioSocket as Core
       uuidText,
       renderUuid,
       readCallId )
-import qualified Data.ByteString as B ( concat, length, uncons )
+import qualified Data.ByteString as B ( concat, length, null, uncons )
 import qualified Network.Socket.ByteString as N ( recv, sendAll )
 
 readExact :: Socket -> Int -> IO (Result ByteString)
@@ -38,12 +38,21 @@ readExact socket size = go size []
         Just _ -> go next (chunk : chunks)
 
 readPacket :: Socket -> IO (Result Packet)
-readPacket socket = attempt "audiosocket_connection_failed" operation
+readPacket socket = fmap (>>= requirePacket) (readPacketOrEOF socket)
+  where requirePacket = maybe (Left (failure "audiosocket_incomplete_read")) Right
+
+readPacketOrEOF :: Socket -> IO (Result (Maybe Packet))
+readPacketOrEOF socket = attempt "audiosocket_connection_failed" operation
   where
-    operation :: IO (Result Packet)
+    operation :: IO (Result (Maybe Packet))
     operation = do
-      header <- readExact socket 3
-      continue (\(kind, size) -> fmap (Packet kind) <$> readExact socket size) (header >>= parseHeader)
+      prefix <- N.recv socket 3
+      let remaining = 3 - B.length prefix
+      if B.null prefix then pure (Right Nothing) else do
+        suffix <- readExact socket remaining
+        let header = suffix >>= parseHeader . (prefix <>)
+        continue readPayload header
+    readPayload (kind, size) = fmap (Just . Packet kind) <$> readExact socket size
 
 writePacket :: Socket -> Packet -> IO (Result ())
 writePacket socket packet = continue send (encodePacket packet)

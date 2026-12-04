@@ -11,9 +11,13 @@ license:        NONE
 build-type:     Custom
 extra-source-files:
     config/global.yaml
-    config/instructions.yaml
+    config/instructions/de.yaml
+    config/instructions/en.yaml
+    config/instructions/es.yaml
+    config/instructions/fr.yaml
     config/tools/assistant.yaml
     config/tools/google.yaml
+    config/tools/mail.yaml
     config/tools/windguru.yaml
     config/asterisk/extensions.conf.in
     config/asterisk/forwarding-cdr-options.conf.in
@@ -48,6 +52,7 @@ extra-source-files:
     test/fixtures/maps-routes.json
     test/fixtures/note-completion.json
     test/fixtures/note-quotes.json
+    test/fixtures/offline-check.json
     test/fixtures/owner-notes-workflow.json
     test/fixtures/phone_numbers.json
     test/fixtures/route-gain-loss.json
@@ -66,6 +71,8 @@ extra-source-files:
     scripts/package-release.sh
     scripts/prepare-build.sh
     scripts/remote-deploy.sh
+    scripts/setup-logging.sh
+    scripts/setup-origin.sh
     scripts/account-incident.py
     scripts/migrate-users.py
     scripts/prepare-user-config.py
@@ -91,7 +98,9 @@ custom-setup
 
 library
   exposed-modules:
+      Baerbel.Core.AccountLog
       Baerbel.Core.Accounts
+      Baerbel.Core.AddressBook
       Baerbel.Core.AMI
       Baerbel.Core.Asterisk
       Baerbel.Core.AudioMetrics
@@ -101,6 +110,7 @@ library
       Baerbel.Core.Cache
       Baerbel.Core.Calendar
       Baerbel.Core.CallState
+      Baerbel.Core.CallTranscript
       Baerbel.Core.Concurrent
       Baerbel.Core.Config
       Baerbel.Core.ConfigPaths
@@ -112,6 +122,7 @@ library
       Baerbel.Core.Events
       Baerbel.Core.Gmail
       Baerbel.Core.GoogleValidation
+      Baerbel.Core.History
       Baerbel.Core.HTTP
       Baerbel.Core.Incoming
       Baerbel.Core.IncomingSession
@@ -119,6 +130,7 @@ library
       Baerbel.Core.Ledger
       Baerbel.Core.Live
       Baerbel.Core.Logging
+      Baerbel.Core.Mail
       Baerbel.Core.MailContent
       Baerbel.Core.ManagedMedia
       Baerbel.Core.Maps
@@ -133,14 +145,18 @@ library
       Baerbel.Core.OpeningHours
       Baerbel.Core.PhoneNumber
       Baerbel.Core.Pin
+      Baerbel.Core.Portal
       Baerbel.Core.Profile
       Baerbel.Core.Protocol
       Baerbel.Core.Provider
       Baerbel.Core.ProviderConfig
+      Baerbel.Core.PutThrough
       Baerbel.Core.Recording
+      Baerbel.Core.Revolut
       Baerbel.Core.Ringback
       Baerbel.Core.Routing
       Baerbel.Core.Services
+      Baerbel.Core.SES
       Baerbel.Core.Session
       Baerbel.Core.SMS
       Baerbel.Core.Speech
@@ -149,9 +165,11 @@ library
       Baerbel.Core.TimeFormat
       Baerbel.Core.TimeZones
       Baerbel.Core.Tools
+      Baerbel.Core.Usage
       Baerbel.Core.Validation
       Baerbel.Core.Windguru
       Baerbel.Runtime.Accounts
+      Baerbel.Runtime.AddressBook
       Baerbel.Runtime.AMI
       Baerbel.Runtime.Application
       Baerbel.Runtime.Asterisk
@@ -160,6 +178,7 @@ library
       Baerbel.Runtime.Cache
       Baerbel.Runtime.Calendar
       Baerbel.Runtime.CLI
+      Baerbel.Runtime.CodeCall
       Baerbel.Runtime.Concurrent
       Baerbel.Runtime.Config
       Baerbel.Runtime.ConfigPaths
@@ -172,11 +191,16 @@ library
       Baerbel.Runtime.Events
       Baerbel.Runtime.Gmail
       Baerbel.Runtime.HTTP
+      Baerbel.Runtime.InboundMime
       Baerbel.Runtime.IncomingSession
       Baerbel.Runtime.Ledger
       Baerbel.Runtime.Live
       Baerbel.Runtime.Logging
+      Baerbel.Runtime.Mail
+      Baerbel.Runtime.MailAWS
       Baerbel.Runtime.MailContent
+      Baerbel.Runtime.MailStore
+      Baerbel.Runtime.MailTasks
       Baerbel.Runtime.ManagedMedia
       Baerbel.Runtime.Maps
       Baerbel.Runtime.MapsRoute
@@ -186,19 +210,26 @@ library
       Baerbel.Runtime.NoteRuntime
       Baerbel.Runtime.Notes
       Baerbel.Runtime.OAuth
+      Baerbel.Runtime.OutboundCall
+      Baerbel.Runtime.Payments
       Baerbel.Runtime.Pin
+      Baerbel.Runtime.Portal
+      Baerbel.Runtime.PortalGoogle
+      Baerbel.Runtime.PortalStore
       Baerbel.Runtime.Profile
       Baerbel.Runtime.Provider
       Baerbel.Runtime.Recording
       Baerbel.Runtime.Ringback
       Baerbel.Runtime.Server
       Baerbel.Runtime.Services
+      Baerbel.Runtime.SES
       Baerbel.Runtime.Session
       Baerbel.Runtime.SMS
       Baerbel.Runtime.Speech
       Baerbel.Runtime.Storage
       Baerbel.Runtime.Store
       Baerbel.Runtime.Telephony
+      Baerbel.Runtime.Usage
       Baerbel.Runtime.UserDatabase
       Baerbel.Runtime.VAD
       Baerbel.Runtime.WebSocket
@@ -257,7 +288,7 @@ library
     , unix >=2.8
     , uuid >=1.3
     , vector >=0.12
-    , wai >=3.2
+    , wai >=3.2.4
     , warp >=3.3
     , websockets >=0.12
     , wuss >=1.1
@@ -312,7 +343,7 @@ executable asteriskconfig
     , unix >=2.8
     , uuid >=1.3
     , vector >=0.12
-    , wai >=3.2
+    , wai >=3.2.4
     , warp >=3.3
     , websockets >=0.12
     , wuss >=1.1
@@ -388,7 +419,7 @@ executable baerbel-live-check
     , unix >=2.8
     , uuid >=1.3
     , vector >=0.12
-    , wai >=3.2
+    , wai >=3.2.4
     , warp >=3.3
     , websockets >=0.12
     , wuss >=1.1
@@ -443,7 +474,7 @@ executable phone-assistant-gmail-auth
     , unix >=2.8
     , uuid >=1.3
     , vector >=0.12
-    , wai >=3.2
+    , wai >=3.2.4
     , warp >=3.3
     , websockets >=0.12
     , wuss >=1.1
@@ -498,7 +529,7 @@ executable phone-assistant-server
     , unix >=2.8
     , uuid >=1.3
     , vector >=0.12
-    , wai >=3.2
+    , wai >=3.2.4
     , warp >=3.3
     , websockets >=0.12
     , wuss >=1.1
@@ -524,6 +555,7 @@ test-suite baerbel-test
       LiveSpec
       LoggingSpec
       MailContentSpec
+      MailSpec
       MapsSpec
       MessagesSpec
       MetricsSpec
@@ -531,6 +563,8 @@ test-suite baerbel-test
       NotesSpec
       PacingSpec
       PinVerificationSpec
+      PortalSpec
+      RevolutSpec
       StoreSpec
       TelephonySpec
       TestSupport
@@ -587,7 +621,7 @@ test-suite baerbel-test
     , unix >=2.8
     , uuid >=1.3
     , vector >=0.12
-    , wai >=3.2
+    , wai >=3.2.4
     , warp >=3.3
     , websockets >=0.12
     , wuss >=1.1

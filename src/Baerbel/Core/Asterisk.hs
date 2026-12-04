@@ -1,6 +1,6 @@
 module Baerbel.Core.Asterisk
   ( Pbx(..), Site(..), Sip(..), ProLine(..), Roster(..), capture, render, renderSite
-  , managedName, includePaths, wireModules, moduleNames, templateNames, proEndpoint ) where
+  , managedName, includePaths, wireModules, moduleNames, templateNames, proEndpoint, outboundProEndpoint, accountLines ) where
 
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.JSON (camelOptions)
@@ -24,7 +24,7 @@ data Site = Site
 instance FromJSON Site where parseJSON = genericParseJSON ((camelOptions 4) {rejectUnknownFields = True})
 
 data Sip = Sip {sipNumber :: Text, sipUser :: Text, sipPassword :: Text}
-data ProLine = ProLine {proLineSip :: Sip, proLinePhone :: Text}
+data ProLine = ProLine {proLineSip :: Sip, proLinePhone :: Text, proLineOutboundPassword :: Maybe Text}
 data Roster = Roster {standardSip :: Sip, proSip :: Map Text ProLine}
 
 managedName :: FilePath -> Maybe FilePath
@@ -68,7 +68,7 @@ renderSite site roster templates = do
   carrier <- required "telematica" (siteSettings site)
   carrierDid <- required "number" carrier
   let extras = Map.keys (Map.delete account linesByUser)
-      plan = localFields local ++ proRoutes account extras ++ siteFields site
+      plan = localFields local ++ proRoutes account extras ++ siteFields site ++ [("@@ACCOUNT_LINES@@", accountLines linesByUser)]
       fields = plan ++ sipFields "SHARED" (standardSip roster) ++ [("@@TELEMATICA_DIGITS@@", Text.drop 1 carrierDid)]
       files = Map.map (replaceAll fields) templates
       pro = Map.elems (Map.mapWithKey (renderPro fields proTemplate) linesByUser)
@@ -84,11 +84,35 @@ siteFields = concatMap fields . Map.toList . siteSettings
   where fields (group, values) = [("@@" <> group <> "." <> key <> "@@", value) | (key, value) <- Map.toList values]
 
 renderPro :: [(Text, Text)] -> Text -> Text -> ProLine -> Text
-renderPro fields source ident line = replaceAll replacements source
-  where replacements = ("@@ENDPOINT@@", proEndpoint ident) : sipFields "SIP" (proLineSip line) ++ fields
+renderPro fields source ident line = inbound <> outbound
+  where
+    (incoming, outgoing) = Text.breakOn "[@@OUTBOUND_ENDPOINT@@]" source
+    assigned = proLineSip line
+    inbound = replaceAll (("@@ENDPOINT@@", proEndpoint ident) : sipFields "SIP" assigned ++ fields) incoming
+    outbound = maybe "" renderOutbound (proLineOutboundPassword line)
+    renderOutbound password = replaceAll replacements outgoing
+      where
+        number = sipNumber assigned
+        credential = Sip number number password
+        replacements = ("@@OUTBOUND_ENDPOINT@@", outboundProEndpoint ident) : sipFields "OUTBOUND" credential ++ fields
+
+-- The body of [baerbel-account-line]: every outgoing AA call takes the trunk and
+-- caller ID chosen here for PA_ACCOUNT. A Pro account presents its own number,
+-- on its dedicated trunk when outbound credentials exist; others keep the shared line.
+accountLines :: Map Text ProLine -> Text
+accountLines = Text.concat . concatMap line . Map.toList
+  where
+    line (ident, pro) = number : maybe [] (const [trunk]) (proLineOutboundPassword pro)
+      where
+        when value = " same => n,ExecIf($[\"${PA_ACCOUNT}\"=\"" <> ident <> "\"]?Set(" <> value <> "))\n"
+        number = when ("PA_LINE_CLI=" <> sipNumber (proLineSip pro))
+        trunk = when ("PA_LINE_ENDPOINT=" <> outboundProEndpoint ident)
 
 proEndpoint :: Text -> Text
 proEndpoint ident = "phone-assistant-aa-pro-" <> ident
+
+outboundProEndpoint :: Text -> Text
+outboundProEndpoint ident = "phone-assistant-aa-outbound-pro-" <> ident
 
 proRoutes :: Text -> [Text] -> [(Text, Text)]
 proRoutes local extra = [("@@PRO_ENTRIES@@", entry local "dedicated" <> entries), ("@@PRO_CONTEXTS@@", contexts)]

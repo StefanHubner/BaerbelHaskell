@@ -1,5 +1,5 @@
 PRAGMA foreign_keys = ON;
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 
 CREATE TABLE user_types (
     name TEXT PRIMARY KEY CHECK (name IN ('Standard', 'Pro'))
@@ -90,17 +90,27 @@ CREATE TABLE event_cursors (
     PRIMARY KEY (user_id, file_key)
 ) WITHOUT ROWID;
 
+-- A carrier line: its number and inbound SIP credentials. A line exists whether or not anyone uses it.
 CREATE TABLE sip_accounts (
     number TEXT PRIMARY KEY,
     username TEXT NOT NULL,
-    password TEXT NOT NULL,
-    pro_user_id TEXT UNIQUE REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE
+    password TEXT NOT NULL
 ) WITHOUT ROWID;
 
-CREATE UNIQUE INDEX one_shared_sip ON sip_accounts ((1)) WHERE pro_user_id IS NULL;
+-- The line every account of a plan shares.
+CREATE TABLE shared_sip_accounts (
+    user_type TEXT PRIMARY KEY REFERENCES user_types(name),
+    number TEXT NOT NULL UNIQUE REFERENCES sip_accounts(number) ON UPDATE CASCADE
+) WITHOUT ROWID;
+
+-- A Pro account's own line. Closing the account frees the line.
+CREATE TABLE pro_sip_accounts (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE,
+    number TEXT NOT NULL UNIQUE REFERENCES sip_accounts(number) ON UPDATE CASCADE
+) WITHOUT ROWID;
 
 CREATE VIEW user_sip_accounts AS
-SELECT users.id AS user_id, sip_accounts.number AS sip_number
-FROM users JOIN sip_accounts
-ON (users.user_type = 'Standard' AND sip_accounts.pro_user_id IS NULL)
-OR (users.user_type = 'Pro' AND sip_accounts.pro_user_id = users.id);
+SELECT users.id AS user_id, shared.number AS sip_number
+FROM users JOIN shared_sip_accounts AS shared ON shared.user_type = users.user_type
+UNION ALL
+SELECT user_id, number FROM pro_sip_accounts;

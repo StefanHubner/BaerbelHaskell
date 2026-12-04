@@ -2,7 +2,7 @@ tools:
   WINDGURU_TOOLS:
   - type: function
     name: windguru_search_spots
-    description: "Find named Windguru forecast spots. Country filtering uses all returned provider rows before limiting matches. Use the country established in conversation or saved area, otherwise null; available_countries helps resolve provider labels. This is not a proximity or suitability ranking. Do not invent spot IDs."
+    description: "Find named Windguru spots, optionally within one country (available_countries gives the provider's country labels). Results are not ranked by distance or suitability."
     strict: true
     parameters:
       type: object
@@ -29,7 +29,7 @@ tools:
       - limit
   - type: function
     name: windguru_spot
-    description: "Read a Windguru spot's coordinates, timezone, available forecast models and undated sunrise/sunset metadata. Weather and wave models are separate; choose suitable available models for the question. Tide predictions and saved account forecast sets are not available through this tool."
+    description: "A spot's coordinates, timezone, available weather and wave models, and undated sunrise and sunset. No tides and no saved forecast sets."
     strict: true
     parameters:
       type: object
@@ -44,7 +44,7 @@ tools:
       - spot_id
   - type: function
     name: windguru_forecast
-    description: "Read up to 72 forecast points within a 1–72 hour time window for an available Windguru spot/model. Wind/gusts are knots, wave heights metres and periods seconds. Wind direction is FROM; wave direction is raw provider degrees unless a verified convention is reported. This returns predictions, not live observations. Compare wind and wave models for sea/wave windsurfing; do not treat missing values as zero. Preserve local dates/timezones, model age and any missing coverage. No tide calculations or autonomous go/no-go decisions."
+    description: "Up to 72 forecast points in a 1–72 hour window for one spot and model. Wind and gusts in knots, waves in metres and seconds. Wind direction is where the wind comes from; wave direction is raw provider degrees with an unverified convention. Predictions, not observations; missing values are unknown."
     strict: true
     parameters:
       type: object
@@ -77,7 +77,7 @@ tools:
   WINDGURU_SET_TOOL:
   - type: function
     name: windguru_forecast_set
-    description: "Read the caller's saved Windguru forecast set in one comparison. Reads the numeric set ID from shared memory key windguru_forecast_set, then fetches its actual selected spot/model pairs concurrently. Prefer this for comparing the caller's usual spots; do not rediscover or substitute spots. Returns compact time series, source models, freshness and partial failures. Only publicly readable sets/forecasts are supported; no account login or PRO bypass. Missing or invalid saved ID needs clarification. Wave/tide/daylight limits are the same as the individual forecast tool."
+    description: "Read the owner's saved Windguru forecast set (its ID is the saved entry windguru_forecast_set) in one call: all its spot and model pairs, with freshness and partial failures. Public sets only, no account login."
     strict: true
     parameters:
       type: object

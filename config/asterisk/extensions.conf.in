@@ -128,11 +128,12 @@ exten => s,1,Set(PA_OWNER_AUTHORIZED=0)
  same => n,Set(DIALSTATUS=)
  same => n,HangupCauseClear()
  ; I suppresses identity updates; no t/T/g/F/G transfer or continuation flags.
- same => n,Set(TF_DIAL_TARGETS=PJSIP/${GLOBAL(PA_OWNER_MOBILE)}@phone-assistant-aa-outbound)
+ same => n,Gosub(baerbel-account-line,s,1)
+ same => n,Set(TF_DIAL_TARGETS=PJSIP/${GLOBAL(PA_OWNER_MOBILE)}@${PA_LINE_ENDPOINT})
  same => n,GotoIf($["${GLOBAL(PA_HOME_PHONE_ENABLED)}"="1"]?home:ring)
  same => n(home),Set(TF_HOME_CONTACTS=${PJSIP_DIAL_CONTACTS(phone-assistant-home)})
  same => n,ExecIf($[${LEN(${TF_HOME_CONTACTS})}>0]?Set(TF_DIAL_TARGETS=${TF_DIAL_TARGETS}&${TF_HOME_CONTACTS}))
- same => n(ring),Dial(${TF_DIAL_TARGETS},${GLOBAL(PA_FORWARD_TIMEOUT)},rIb(phone-assistant-aa-cli^s^1(${GLOBAL(PA_AA_DID)}))U(phone-assistant-public-answered))
+ same => n(ring),Dial(${TF_DIAL_TARGETS},${GLOBAL(PA_FORWARD_TIMEOUT)},rIb(phone-assistant-aa-cli^s^1(${PA_LINE_CLI}))U(phone-assistant-public-answered))
  same => n,GotoIf($["${GLOBAL(PA_INCOMING_MESSAGES_ENABLED)}"="1" & "${TF_ANSWERED}"="0"]?phone-assistant-message,s,1)
  same => n,Hangup()
  same => n(unlock_busy),Set(TF_LIMIT_UNLOCK=${UNLOCK(phone-assistant-forward-limit)})
@@ -194,7 +195,7 @@ exten => T,1,Hangup(21)
 
 ; Provider-authorized identity is applied only to the outbound channel.
 [phone-assistant-aa-cli]
-exten => s,1,GotoIf(${REGEX("^phone-assistant-aa-outbound$" ${CHANNEL(endpoint)})}?identity:home_endpoint)
+exten => s,1,GotoIf(${REGEX("^phone-assistant-aa-outbound(-pro-[a-z0-9-]+)?$" ${CHANNEL(endpoint)})}?identity:home_endpoint)
  same => n(identity),Set(CALLERID(all)=<${ARG1}>)
  same => n,Set(CALLERID(pres)=allowed_not_screened)
  same => n,Set(CALLERID(priv-all)=)
@@ -262,7 +263,9 @@ exten => _[+0-9].,1,Set(PA_OWNER_AUTHORIZED=0)
  same => n(telematica_number),GotoIf(${REGEX("^[+]43[1-9][0-9]{3,12}$" ${PA_DIRECT_NUMBER})}?telematica_prepare:rejected)
  same => n(telematica_prepare),Gosub(phone-assistant-telematica-outbound-prepare,s,1)
  same => n,GotoIf($["${PA_TELEMATICA_READY}"="1"]?telematica:rejected)
- same => n(aa),Dial(PJSIP/${PA_DIRECT_NUMBER}@phone-assistant-aa-outbound,30,rIb(phone-assistant-aa-cli^s^1(@@LOCAL_DID@@)))
+ same => n(aa),Set(PA_ACCOUNT=@@LOCAL_ACCOUNT@@)
+ same => n,Gosub(baerbel-account-line,s,1)
+ same => n,Dial(PJSIP/${PA_DIRECT_NUMBER}@${PA_LINE_ENDPOINT},30,rIb(phone-assistant-aa-cli^s^1(${PA_LINE_CLI})))
  same => n,Hangup()
  same => n(telematica),Dial(PJSIP/${PA_TELEMATICA_WIRE_NUMBER}@phone-assistant-telematica,30,rIb(phone-assistant-telematica-outbound-cli^s^1))
  same => n,Hangup()
@@ -346,7 +349,8 @@ exten => s,1,GotoIf($["${PA_OWNER_AUTHORIZED}" = "1" & "${PA_PERMISSION}" = "own
  ; Keep the existing native bridge and attempt reporting for both providers.
  same => n,GotoIf($["${PA_DIRECT_PROVIDER}"="home"]?home_dial)
  same => n,GotoIf($["${PA_DIRECT_PROVIDER}"="telematica"]?telematica_dial)
- same => n,Dial(PJSIP/${PA_DIRECT_NUMBER}@phone-assistant-aa-outbound,${PA_DIRECT_TIMEOUT},rIb(phone-assistant-aa-cli^s^1(${GLOBAL(PA_AA_DID)}))U(phone-assistant-direct-answered^${PA_CALL_ID}^${PA_DIRECT_ATTEMPT}))
+ same => n,Gosub(baerbel-account-line,s,1)
+ same => n,Gosub(phone-assistant-dial-aa,s,1(${PA_LINE_ENDPOINT},${PA_LINE_CLI}))
  same => n,Goto(dial_complete)
  same => n(telematica_dial),Dial(PJSIP/${PA_TELEMATICA_WIRE_NUMBER}@phone-assistant-telematica,${PA_DIRECT_TIMEOUT},rIb(phone-assistant-telematica-outbound-cli^s^1)U(phone-assistant-direct-answered^${PA_CALL_ID}^${PA_DIRECT_ATTEMPT}))
  same => n,Goto(dial_complete)
@@ -390,6 +394,62 @@ exten => s,1,Set(PA_DIRECT_CAUSE=${HANGUPCAUSE})
  same => n,GotoIf($["${PA_DIRECT_CAUSE_CHANNEL}" = ""]?done)
  same => n,Set(PA_DIRECT_SIP_CAUSE=${HANGUPCAUSE(${PA_DIRECT_CAUSE_CHANNEL},tech)})
  same => n(done),Return()
+
+; ARG1 is the outbound endpoint and ARG2 its provider-authorized caller ID.
+[phone-assistant-dial-aa]
+exten => s,1,Dial(PJSIP/${PA_DIRECT_NUMBER}@${ARG1},${PA_DIRECT_TIMEOUT},rIb(phone-assistant-aa-cli^s^1(${ARG2}))U(phone-assistant-direct-answered^${PA_CALL_ID}^${PA_DIRECT_ATTEMPT}))
+ same => n,Return()
+
+; Entered only by the local AMI Originate action. The originating Local leg
+; connects to AudioSocket when the carrier leg answers.
+; The one place that chooses an outgoing AA call's trunk and caller ID, for
+; PA_ACCOUNT. Rendered by asteriskconfig from the roster: a Pro account shows its
+; own number (on its dedicated trunk when configured); everyone else the shared line.
+[baerbel-account-line]
+exten => s,1,Set(PA_LINE_ENDPOINT=phone-assistant-aa-outbound)
+ same => n,Set(PA_LINE_CLI=${GLOBAL(PA_AA_DID)})
+@@ACCOUNT_LINES@@ same => n,Return()
+
+[phone-assistant-mail-dial]
+exten => s,1,GotoIf($["${CHANNEL(channeltype)}"="Local" & ${REGEX("^[+][1-9][0-9]{1,14}$" ${PA_DIRECT_NUMBER})}]?identity:denied)
+ same => n(denied),Hangup(21)
+ same => n(identity),GotoIf(${REGEX("^[a-z0-9-]{1,40}$" ${PA_ACCOUNT})}?dial:denied)
+ same => n(dial),Set(PA_CALL_ID=${PA_DIRECT_ATTEMPT})
+ same => n,Set(PA_DIRECT_TIMEOUT=25)
+ same => n,Gosub(baerbel-account-line,s,1)
+ same => n,Gosub(phone-assistant-dial-aa,s,1(${PA_LINE_ENDPOINT},${PA_LINE_CLI}))
+ same => n,Hangup()
+
+; Portal sign-up and sign-in codes read out by phone (landlines, or on request).
+; Entered only by the portal's AMI Originate on a Local channel: this side dials
+; the UK number (no account, so [baerbel-account-line] gives the shared line);
+; [baerbel-code-say] runs once it answers.
+[baerbel-code-dial]
+exten => s,1,GotoIf($["${CHANNEL(channeltype)}"="Local" & ${REGEX("^[+]44[1237][0-9]{8,9}$" ${PA_CODE_NUMBER})} & ${REGEX("^[0-9]{6}$" ${PA_CODE})}]?dial:denied)
+ same => n(denied),Hangup(21)
+ same => n(dial),Gosub(baerbel-account-line,s,1)
+ same => n,Dial(PJSIP/${PA_CODE_NUMBER}@${PA_LINE_ENDPOINT},30,b(phone-assistant-aa-cli^s^1(${PA_LINE_CLI})))
+ same => n,Hangup()
+
+; Reads the code slowly, digit by digit, three times. An intro recording
+; (custom/baerbel-code-intro, e.g. "This is Bärbel. Your code is") plays when
+; installed; otherwise a beep.
+[baerbel-code-say]
+exten => s,1,GotoIf(${REGEX("^[0-9]{6}$" ${PA_CODE})}?start:done)
+ same => n(start),Answer()
+ same => n,Wait(1)
+ same => n,Set(PA_CODE_ROUND=0)
+ same => n(round),Set(PA_CODE_DIGIT=0)
+ same => n,ExecIf($[${STAT(e,/usr/share/asterisk/sounds/custom/baerbel-code-intro.wav)}]?Playback(custom/baerbel-code-intro):Playback(beep))
+ same => n(digit),SayDigits(${PA_CODE:${PA_CODE_DIGIT}:1})
+ same => n,Wait(0.5)
+ same => n,Set(PA_CODE_DIGIT=$[${PA_CODE_DIGIT}+1])
+ same => n,GotoIf($[${PA_CODE_DIGIT}<6]?digit)
+ same => n,Wait(1.5)
+ same => n,Set(PA_CODE_ROUND=$[${PA_CODE_ROUND}+1])
+ same => n,GotoIf($[${PA_CODE_ROUND}<3]?round)
+ same => n,Playback(goodbye)
+ same => n(done),Hangup()
 
 ; Unlike h, this handler follows the inbound channel through Redirect and Dial.
 ; Native Dial tears down its destination on caller hangup; this handler only

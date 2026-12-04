@@ -11,7 +11,7 @@ through both providers have yet to be observed.
 
 ## Check and package
 
-Local checks use the private file `~/.config/baerbel/user.json`, prepared from the existing Python configuration. Shared settings live in `config/global.yaml`, with prompts in `config/instructions.yaml` and tool schemas and provider settings in `config/tools/`. `config/phone-numbers.json` supplies reference metadata. Synthetic TTS settings are separate in `test/live/config.json`, used only by the development checker.
+`make check` validates the repository configuration with placeholder keys (`test/fixtures/offline-check.json`); per-user settings live in the user database, and the server's private keys in the installed `global.yaml`. Shared settings live in `config/global.yaml`, with prompts in `config/instructions/<language>.yaml` and tool schemas and provider settings in `config/tools/`. `config/phone-numbers.json` supplies reference metadata. Synthetic TTS settings are separate in `test/live/config.json`, used only by the development checker.
 
 ```sh
 make check
@@ -23,36 +23,40 @@ make package
 
 Packaging requires committed source and writes `release/baerbel-linux-x86_64.tar.gz`. The archive contains production commands, global configuration, phone-number reference metadata, license notices and templates, with its source revision and platform recorded in `BUILD.txt`. Credentials, runtime state, the development checker and its TTS configuration stay outside the archive. Build products are kept outside Dropbox under `~/.cache/baerbel-hs/`; prerequisites are described in [the README](../README.md#development-checks) and [native/README.md](../native/README.md).
 
-## Prepare the server without sudo
+## Stage the portal release
+
+```sh
+make stage
+```
+
+This builds from the current workspace and packages the sibling `frontend/`
+directory under `.portal-release/baerbel-linux-x86_64.tar.gz`.
+
+## Install the staged release
 
 ```sh
 make install
 ```
 
-This uploads the archive and helpers over SSH and installs the checksum release under
+This uploads the prepared archive and helpers over SSH and stages the checksum release under
 `~/apps/baerbel/releases/`. It combines the release template with the private
 installation section, stages `global.yaml` with mode `0600`, and runs the
 target library and offline executable checks. On the first database
 migration it imports the prior account configuration, memory, Google
 connections, receipts and cursors into `/var/lib/phone-assistant/users.sqlite3`.
-All private data stays on the miniserver.
+All private data stays on the miniserver. Once these checks pass, the same
+`make install` command requests sudo to activate the release.
 
 Remote installation, target library/configuration/native checks and activation passed on 2026-11-25. Post-activation checks confirmed the installed Haskell executable, zero restarts, all three loopback listeners and active Asterisk. The previous Python process exited. See [migration.md](migration.md) for the artifact, timings and verification limits.
 
-## Activate with sudo
-
-```sh
-make activate
-```
-
-This uses the uploaded helper and requests sudo through the existing SSH connection. The privileged step checks Asterisk for active channels and refuses a busy cutover. The release is already installed under `/home/stefan/apps/baerbel`. This step installs the combined configuration at
-`/etc/phone-assistant/global.yaml`, installs `instructions.yaml` and the `tools/` directory alongside it, and repeats the executable's `--check` as
+The privileged part of `make install` checks Asterisk for active channels and refuses a busy cutover. The release is already staged under `/home/stefan/apps/baerbel`. This step installs the combined configuration at
+`/etc/phone-assistant/global.yaml`, installs the `instructions/` and `tools/` directories alongside it, and repeats the executable's `--check` as
 the service user. The first migration stops the assistant before refreshing
 the imported state so the database captures completed writes. The former account JSON is archived under
 `/var/backups/phone-assistant-users.*`; the source state files are retained
 for recovery. The database release reads user state from SQLite.
 
-Activation writes `/etc/systemd/system/phone-assistant.service.d/zz-baerbel-haskell.conf`, reloads systemd and restarts the existing `phone-assistant.service`. Systemd stops the previous assistant before starting the selected release; no second assistant service is installed. The helper verifies both assistant and Asterisk are active, checks `/proc/MainPID/exe` against the installed executable, waits three seconds and verifies the same PID again. It reports the executable and effective command.
+For a site with template-based Asterisk configuration, activation applies the packaged dialplan and AMI templates from the private site YAML and SQLite. It then writes `/etc/systemd/system/phone-assistant.service.d/zz-baerbel-haskell.conf`, reloads systemd and restarts the existing `phone-assistant.service`. The helper verifies both assistant and Asterisk are active, checks `/proc/MainPID/exe` against the installed executable, waits three seconds and verifies the same PID again. It also installs and starts `baerbel-portal.service` and checks the registration API over loopback.
 
 The Python application under `/home/stefan/apps/assistant`, its virtual
 environment and its original unit are available for recovery. Asterisk

@@ -6,7 +6,9 @@ import Data.Aeson (FromJSON(..), genericParseJSON)
 import Data.Text (Text)
 import GHC.Generics (Generic)
 
-newtype Development = Development {developmentSpeech :: SpeechSettings} deriving (Generic)
+-- voice_matrix enables the token-costly opening check for every portal voice
+-- in every language; keep it false except when verifying that behaviour.
+data Development = Development {developmentSpeech :: SpeechSettings, developmentVoiceMatrix :: Bool} deriving (Generic)
 instance FromJSON Development where parseJSON = genericParseJSON (jsonOptions 11)
 
 data SpeechSettings = SpeechSettings

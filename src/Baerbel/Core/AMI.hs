@@ -107,6 +107,7 @@ encodeAction rules action identifier fields
 actionResponse :: AMIRules -> Maybe Text -> [Message] -> Message -> Result (Maybe [Message])
 actionResponse rules complete previous message
   | field "Response" message == "Error" = Left (failure "ami_action_rejected")
+  | complete == Just "OriginateResponse" && field "Event" message == "OriginateResponse" = Right (Just [message])
   | Just (field "Event" message) == complete = Right (Just (reverse previous))
   | isJust complete && not (T.null (field "Event" message)) && length previous >= amiEventLimit rules = Left (failure "ami_event_limit")
   | isNothing complete && not (T.null (field "Response" message)) = Right (Just [message])

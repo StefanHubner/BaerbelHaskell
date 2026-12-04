@@ -2,15 +2,20 @@ defaults:
   OPENAI_CHAT_MODEL: gpt-6.2-sol
   OPENAI_CHAT_REASONING_EFFORT: low
   OPENAI_CHAT_SERVICE_TIER: priority  # OpenAI Fast mode
-  OPENAI_LIVE_MODEL: gpt-live-1
-  OPENAI_LIVE_VOICE: willow
+  OPENAI_LIVE_MODEL: gpt-live-1.1
+  OPENAI_LIVE_VOICE: nuri
+  PHONE_ASSISTANT_DEFAULT_LANGUAGE: en
   PHONE_ASSISTANT_WEB_SEARCH: 'true'
   PHONE_ASSISTANT_WINDGURU: 'false'
   PHONE_ASSISTANT_MAPS_ELEVATION: 'true'
   PHONE_ASSISTANT_DIRECT_CALLS: 'false'
   PHONE_ASSISTANT_AMI_USERNAME: phone-assistant
   PHONE_ASSISTANT_DIRECT_CALL_TIMEOUT: '30'
-  TELEMATICA_OUTBOUND_ENABLED: 'false'
+  PHONE_ASSISTANT_TASK_CALLS: 'false'
+  PHONE_ASSISTANT_CALLS_ABROAD: 'false'
+  PHONE_ASSISTANT_NOTE_TAKER: 'false'
+  PHONE_ASSISTANT_PUT_THROUGH: found  # found: only numbers she found in this call (Maps); any: also contacts and given numbers
+  TELEMATICA_OUTBOUND_ENABLED: 'false'  # default only; switched on per account in the database
   HOME_PHONE_ENABLED: 'false'
   INCOMING_SCREENING_ENABLED: 'false'
   INCOMING_OWNER_NAME: the owner
@@ -18,15 +23,50 @@ defaults:
   INCOMING_SMS_ENABLED: 'false'
   INCOMING_EVENTS_FILE: /var/lib/phone-assistant-incoming-events/calls.csv
   PHONE_ASSISTANT_OWNER_NOTES: 'false'
+  PHONE_ASSISTANT_PORTAL_ORIGIN: https://baerbel.io
+  PHONE_ASSISTANT_PORTAL_ADMINS: stefan  # account IDs that may open /admin.html
+  BAERBEL_MAIL_ENABLED: 'true'
+  BAERBEL_MAIL_DOMAIN: baerbel.io
+  BAERBEL_MAIL_FROM: verification@baerbel.io
+  BAERBEL_MAIL_MAX_SENDS_PER_DAY: '100'
+  AWS_REGION: eu-west-2
   OPENAI_LIVE_MAX_OUTPUT_TOKENS: '16384'
   OPENAI_CHAT_MAX_OUTPUT_TOKENS: '512'
   OPENAI_TIMEOUT_SECONDS: '45'
 rules:
+  # What each plan switches on or off. These values override the account's
+  # own settings; anything not listed keeps the account's or default value.
+  plans:
+    Standard:
+      INCOMING_SCREENING_ENABLED: 'false'
+      HOME_PHONE_ENABLED: 'false'
+      TELEMATICA_OUTBOUND_ENABLED: 'false'
+      INCOMING_MESSAGES_ENABLED: 'false'
+      INCOMING_SMS_ENABLED: 'false'
+      # Tasks still run, but Bärbel only emails: no errand or report calls.
+      PHONE_ASSISTANT_TASK_CALLS: 'false'
+      PHONE_ASSISTANT_DIRECT_CALLS: 'false'
+      PHONE_ASSISTANT_CALLS_ABROAD: 'false'
+    Pro:
+      INCOMING_SCREENING_ENABLED: 'true'
+      PHONE_ASSISTANT_DIRECT_CALLS: 'true'
+      PHONE_ASSISTANT_TASK_CALLS: 'true'
+      # Domestic only: the number's country matches the outgoing line's
+      # (UK numbers on the UK line, Austrian numbers on the Austrian line).
+      PHONE_ASSISTANT_CALLS_ABROAD: 'false'
+      # Put through only to numbers she found in this call, e.g. a restaurant from Maps.
+      PHONE_ASSISTANT_PUT_THROUGH: found
+    # Applied on top of Pro for accounts in enterprise_accounts.
+    Enterprise:
+      PHONE_ASSISTANT_CALLS_ABROAD: 'true'
+      PHONE_ASSISTANT_PUT_THROUGH: any
+      # Added to a conference call, she listens silently and emails a summary afterwards.
+      PHONE_ASSISTANT_NOTE_TAKER: 'true'
   incoming:
     ANNOUNCEMENT_TIMEOUT: 12
     CONTEXT_NAME_LIMIT: 40
     CONTEXT_SUMMARY_LIMIT: 160
-    spokenName: Berrbel
+    spokenName: "{{assistant_name}}"
     lookupMicros: 2000000
     screeningMicros: 40000000
     messageWaitMicros: 12000000
@@ -116,8 +156,59 @@ rules:
     PROGRESS_POLL_SECONDS: 1
     PROGRESS_QUIET_SECONDS: 8
     PROGRESS_INTERVAL_SECONDS: 20
+    # Voice (timbre/accent) and language are independent choices. A voice's name
+    # is the assistant's character name ({{assistant_name}} in instructions).
+    default_assistant_name: Bärbel
+    portal_voices: [nuri, halo, brise, calandria, quartz]
+    voices:
+      - {id: nuri, name: Bärbel}
+      - {id: gleam, name: Gleam}
+      - {id: ripple, name: Ripple}
+      - {id: vesper, name: Vesper}
+      - {id: willow, name: Willow}
+      - {id: stone, name: Stone}
+      - {id: meridian, name: Meridian}
+      - {id: cedar, name: Cedar}
+      - {id: marin, name: Marin}
+      - {id: halo, name: Marjorie}
+      - {id: pearl, name: Pearl}
+      - {id: juni, name: Juni}
+      - {id: flitz, name: Flitz}
+      - {id: brise, name: Margaux}
+      - {id: sillage, name: Sillage}
+      - {id: bossa, name: Bossa}
+      - {id: tempo, name: Tempo}
+      - {id: nira, name: Nira}
+      - {id: harema, name: Harema}
+      - {id: shida, name: Shida}
+      - {id: noeul, name: Noeul}
+      - {id: calandria, name: Catalina}
+      - {id: compas, name: "Compás"}
+      - {id: hornero, name: Hornero}
+      - {id: luciernaga, name: "Luciérnaga"}
+      - {id: destello, name: Destello}
+      - {id: quartz, name: Kirra}
+    # Each language id has instructions/<id>.yaml. The base language file is the
+    # complete set; the others overlay it key by key and fall back to it.
+    base_language: en
+    # Starting language for conversations with other people, by number prefix
+    # (longest wins): the caller's number for incoming calls, the destination for
+    # calls Bärbel places. Unknown or withheld numbers use the owner's default
+    # language, which also governs everything said to the owner.
+    number_languages:
+      "+43": de
+      "+49": de
+      "+33": fr
+      "+34": es
+      "+44": en
+    languages:
+      - {id: en, name: English}
+      - {id: de, name: Deutsch}
+      - {id: fr, name: Français}
+      - {id: es, name: Español}
     mutation_errors:
       gmail_send: send_outcome_unknown_do_not_retry
+      mail_send: send_outcome_unknown_do_not_retry
       gmail_reply: send_outcome_unknown_do_not_retry
       calendar_create: calendar_create_outcome_unknown_do_not_retry
       owner_note_send: note_send_outcome_unknown_do_not_retry
@@ -143,6 +234,7 @@ rules:
   pin:
     PROTECTED_PREFIXES:
     - gmail_
+    - mail_
     windowMicros: 60000000
     minimumDigits: 4
     maximumDigits: 8
@@ -274,6 +366,77 @@ rules:
         received: Authorization received. Return to the terminal to confirm setup completed.
         openURL: "Open this Google consent URL in your browser:\n{url}"
         saved: Google integration authorization saved privately to {path}
+  portal:
+    port: 8080
+    # Signup countries: the UK and the EU/EEA zone in which calls between countries are capped at 19 cents a minute.
+    # The UK pays in pounds, every other signup country in euros.
+    countries:
+      - {code: "GB", name: United Kingdom, callingCode: "+44", currency: GBP}
+      - {code: "AT", name: Austria, callingCode: "+43", currency: EUR}
+      - {code: "BE", name: Belgium, callingCode: "+32", currency: EUR}
+      - {code: "BG", name: Bulgaria, callingCode: "+359", currency: EUR}
+      - {code: "HR", name: Croatia, callingCode: "+385", currency: EUR}
+      - {code: "CY", name: Cyprus, callingCode: "+357", currency: EUR}
+      - {code: "CZ", name: Czechia, callingCode: "+420", currency: EUR}
+      - {code: "DK", name: Denmark, callingCode: "+45", currency: EUR}
+      - {code: "EE", name: Estonia, callingCode: "+372", currency: EUR}
+      - {code: "FI", name: Finland, callingCode: "+358", currency: EUR}
+      - {code: "FR", name: France, callingCode: "+33", currency: EUR}
+      - {code: "DE", name: Germany, callingCode: "+49", currency: EUR}
+      - {code: "GR", name: Greece, callingCode: "+30", currency: EUR}
+      - {code: "HU", name: Hungary, callingCode: "+36", currency: EUR}
+      - {code: "IS", name: Iceland, callingCode: "+354", currency: EUR}
+      - {code: "IE", name: Ireland, callingCode: "+353", currency: EUR}
+      - {code: "IT", name: Italy, callingCode: "+39", currency: EUR}
+      - {code: "LV", name: Latvia, callingCode: "+371", currency: EUR}
+      - {code: "LI", name: Liechtenstein, callingCode: "+423", currency: EUR}
+      - {code: "LT", name: Lithuania, callingCode: "+370", currency: EUR}
+      - {code: "LU", name: Luxembourg, callingCode: "+352", currency: EUR}
+      - {code: "MT", name: Malta, callingCode: "+356", currency: EUR}
+      - {code: "NL", name: Netherlands, callingCode: "+31", currency: EUR}
+      - {code: "NO", name: Norway, callingCode: "+47", currency: EUR}
+      - {code: "PL", name: Poland, callingCode: "+48", currency: EUR}
+      - {code: "PT", name: Portugal, callingCode: "+351", currency: EUR}
+      - {code: "RO", name: Romania, callingCode: "+40", currency: EUR}
+      - {code: "SK", name: Slovakia, callingCode: "+421", currency: EUR}
+      - {code: "SI", name: Slovenia, callingCode: "+386", currency: EUR}
+      - {code: "ES", name: Spain, callingCode: "+34", currency: EUR}
+      - {code: "SE", name: Sweden, callingCode: "+46", currency: EUR}
+    # Monthly plan prices in minor units, by currency. Visitors from outside the signup countries see pounds.
+    prices:
+      GBP: {standard: 1000, pro: 3900}
+      EUR: {standard: 1500, pro: 4900}
+    fallback_currency: GBP
+    # Countries in which Pro accounts get a dedicated number.
+    pro_number_countries: [GB, DE, AT]
+    # Bärbel email usernames nobody may claim. Matching ignores case, dots,
+    # hyphens and underscores, so no-reply also blocks noreply and no.reply.
+    reserved_email_usernames: [abuse, postmaster, hostmaster, webmaster, mailer-daemon, daemon, root, noc, security, usenet, uucp, news, ftp, www, mail, email, smtp, imap, pop, pop3, mx, dns, ns, ns1, ns2, ssladmin, admin-ssl, certs, cert, majordomo, listserv, list, lists, list-request, owner, bounce, bounces, return, returns, unsubscribe, subscribe, autoreply, autoresponder, no-reply, do-not-reply, reply, replies, mailer, postoffice, hello, hi, hey, info, information, contact, contacts, contactus, enquiries, enquiry, inquiries, inquiry, office, mailbox, inbox, general, team, staff, everyone, all, feedback, questions, ask, support, help, helpdesk, service, services, customerservice, customersupport, customers, care, customercare, assist, assistance, tickets, ticket, status, incident, incidents, alerts, alert, notifications, notification, notify, updates, announcements, admin, administrator, administrators, sysadmin, system, systems, operator, operations, ops, devops, it, tech, technical, engineering, dev, developer, developers, api, webadmin, moderator, moderators, mod, mods, management, manager, director, board, ceo, cto, cfo, coo, cmo, cio, ciso, founder, founders, cofounder, president, chairman, executive, sales, marketing, billing, accounts, accounting, finance, payments, payment, pay, invoice, invoices, receipts, orders, order, purchasing, procurement, shop, store, partners, partner, partnerships, affiliates, business, enterprise, investors, investor, ir, hr, people, jobs, careers, recruiting, recruitment, talent, hiring, press, media, pr, communications, comms, newsletter, newsletters, events, community, legal, law, privacy, gdpr, dpo, dataprotection, compliance, trust, safety, trustandsafety, phishing, spam, fraud, dmca, copyright, terms, tos, policy, policies, account, signup, register, registration, login, signin, logout, auth, oauth, sso, password, passwords, reset, recovery, verify, verification, verifications, confirm, confirmation, activate, activation, welcome, onboarding, user, users, username, member, members, guest, anonymous, nobody, "null", undefined, none, void, test, testing, tester, demo, example, sample, default, temp, tmp, baerbel, barbel, baerbelio, wechselspiel, assistant, assistants, bot, bots, robot, ai, claude, openai, official, phone, calls, call, sms, voicemail, voice, calendar, reminder, reminders, notes, tasks, task, errand, errands, report, reports, registrar, domains, domain, webmail, web, website, blog, app, apps, mobile, download, downloads, cdn, static, assets, files, hallo, servus, servas, griasdi, moin, kontakt, hilfe, verwaltung, verwalter, buchhaltung, rechnung, rechnungen, vertrieb, verkauf, presse, datenschutz, impressum, recht, rechtliches, kundenservice, kundendienst, kundensupport, sicherheit, missbrauch, postmeister, karriere, bewerbung, bewerbungen, personal, personalabteilung, geschaeftsfuehrung, geschaeftsfuehrer, vorstand, buero, zentrale, empfang, anmeldung, registrierung, passwort, konto, benutzer, gast, keineantwort, nichtantworten, noantwort, mitarbeiter, einkauf, bestellung, bestellungen, zahlung, zahlungen, finanzen, werbung, abmelden, abonnieren, beschwerde, beschwerden, anfrage, anfragen, frage, fragen, auskunft, telefon, anruf, termin, termine, kalender, notiz, notizen, aufgabe, aufgaben, erinnerung, assistent, assistentin, sekretariat, sekretaerin, sekretaer, inhaber, geschaeftsleitung, redaktion, technik, entwicklung, bonjour, salut, aide, administrateur, comptabilite, facturation, facture, factures, ventes, vente, commercial, confidentialite, juridique, mentionslegales, serviceclient, securite, abus, recrutement, carrieres, emploi, emplois, rh, direction, directeur, bureau, accueil, inscription, connexion, motdepasse, compte, utilisateur, invite, nepasrepondre, equipe, achats, commande, commandes, paiement, paiements, finances, desabonnement, desinscription, reclamation, reclamations, avis, demande, demandes, renseignements, telephone, appel, rendezvous, agenda, calendrier, tache, taches, rappel, assistante, secretariat, secretaire, proprietaire, redaction, hola, contacto, ayuda, soporte, asistencia, administrador, administracion, contabilidad, facturacion, factura, facturas, ventas, venta, prensa, privacidad, avisolegal, atencionalcliente, servicioalcliente, seguridad, abuso, empleo, empleos, trabajo, carreras, rrhh, recursoshumanos, direccion, oficina, recepcion, registro, acceso, contrasena, cuenta, usuario, invitado, noresponder, equipo, compras, pedido, pedidos, pago, pagos, finanzas, boletin, baja, suscripcion, reclamacion, reclamaciones, consulta, consultas, pregunta, preguntas, informacion, telefono, llamada, cita, citas, calendario, nota, notas, tarea, tareas, recordatorio, asistente, secretaria, secretario, propietario, redaccion]
+    limits:
+      codeSeconds: 600
+      resendSeconds: 60
+      attempts: 5
+      sendsPerWindow: 8
+      windowSeconds: 600
+      sessionSeconds: 604800
+      gmailReauthSeconds: 900
+  # Card payments through the Revolut Merchant API (sandbox until launch). The secret key
+  # and webhook signing secret are private installation settings: REVOLUT_SECRET_KEY and
+  # REVOLUT_WEBHOOK_SECRET. The webhook is https://baerbel.io/api/revolut/webhook.
+  revolut:
+    api_url: https://sandbox-merchant.revolut.com
+    api_version: '2026-10-06'
+    embed_url: https://sandbox-merchant.revolut.com/embed.js
+    # Subscription plan variation per Bärbel plan.
+    variations:
+      Standard: d0e6f6e3-4a89-43d3-8ea8-bc087e554b79
+      Pro: dd1b13d8-6f7d-45ac-99be-1de975ebfe60
+  # Mail to these Bärbel usernames is re-sent as text to `to`, with Reply-To set
+  # to the original sender. Each must also be in portal.reserved_email_usernames.
+  mail_forwarding:
+    to: baerbel@wechselspiel.org
+    usernames: [hello, hallo, servus, servas, griasdi, info, contact, support, help, abuse, postmaster, hostmaster,
+      webmaster, security, privacy, legal, press, billing]
   runtime:
     host: 127.0.0.1
     owner_port: '9092'
@@ -311,6 +474,7 @@ rules:
     - profile
     - windguru
     - gmail
+    - mail
     - owner_note
     - calendar
     - maps

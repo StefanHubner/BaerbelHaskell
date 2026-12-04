@@ -1,4 +1,4 @@
-; Generated privately; the assistant only controls its current inbound call.
+; Generated privately for the local assistant's call control.
 [general](+)
 enabled=yes
 bindaddr=127.0.0.1
@@ -11,4 +11,4 @@ secret=@@ami.password@@
 deny=0.0.0.0/0.0.0.0
 permit=127.0.0.1/255.255.255.255
 read=call,user,dtmf
-write=call
+write=call,originate

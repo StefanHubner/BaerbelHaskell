@@ -44,6 +44,10 @@ data ContactsRules = ContactsRules
   , contactsQueryChars :: Int
   , contactsSearchLimit :: Int
   , contactsWarmupSeconds :: Int
+  -- Minimum name similarity (0..1) for an address book "close_match".
+  , contactsCloseMatchScore :: Double
+  -- Minimum similarity of every spoken word in a close match.
+  , contactsCloseWordScore :: Double
   , contactsSearchScope :: Text } deriving (Generic)
 instance FromJSON ContactsRules where parseJSON = genericParseJSON (jsonOptions 8)
 

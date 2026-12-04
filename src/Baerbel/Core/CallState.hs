@@ -8,7 +8,7 @@ module Baerbel.Core.CallState
 import Baerbel.Core.AMI (Channel(..), Message, field)
 import Baerbel.Core.Error (Result, Failure(..), failure)
 import Baerbel.Core.JSON (resultValue)
-import Baerbel.Core.Routing (Permission(..), Route(..), Provider(..), routeValue)
+import Baerbel.Core.Routing (Permission(..), Route(..), Provider(..), RoutePhrases, routeValue)
 import Data.Aeson (Value, object, (.=))
 import qualified Data.Map.Strict as M
 import Data.Map.Strict (Map)
@@ -41,8 +41,8 @@ data Effect
 initialCall :: Text -> Permission -> Channel -> CallState
 initialCall identifier permission channel = CallState identifier permission channel Conversing Nothing Nothing False M.empty
 
-proposeRoute :: Double -> Text -> Route -> Maybe Text -> CallState -> (CallState, Value)
-proposeRoute now token route label state = (updated, routeValue token route label)
+proposeRoute :: RoutePhrases -> Double -> Text -> Route -> Maybe Text -> CallState -> (CallState, Value)
+proposeRoute phrases now token route label state = (updated, routeValue phrases token route label)
   where
     updated :: CallState
     updated = state { callProposal = Just (Proposal token route label now) }
@@ -66,8 +66,8 @@ requiresProposal request state = home && not matches || international && (not ma
     matches :: Bool
     matches = proposalMatches request (callProposal state)
 
-requestDial :: Bool -> DialRequest -> CallState -> Result (CallState, [Effect], Maybe Value)
-requestDial enabled request state
+requestDial :: RoutePhrases -> Bool -> DialRequest -> CallState -> Result (CallState, [Effect], Maybe Value)
+requestDial phrases enabled request state
   | callPermission state /= Owner = Left (failure "owner_call_required")
   | Just result <- M.lookup identifier (callResults state) = Right (state, [], Just result)
   | callPhase state == Ended = Right (state, [], Just (resultValue "cancelled"))
@@ -82,7 +82,7 @@ requestDial enabled request state
     identifier = dialRequestId request
     proposed :: CallState
     proposalResult :: Value
-    (proposed, proposalResult) = proposeRoute (dialTime request) (dialFreshToken request) (dialRoute request) (dialLabel request) state
+    (proposed, proposalResult) = proposeRoute phrases (dialTime request) (dialFreshToken request) (dialRoute request) (dialLabel request) state
     updated :: CallState
     updated = state { callProposal = Nothing, callRequest = Just request, callPhase = Announcing }
 

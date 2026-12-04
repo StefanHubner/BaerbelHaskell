@@ -3,6 +3,9 @@ module Main (main) where
 import qualified ArchitectureSpec
 import qualified EffectsSpec
 import qualified NotesSpec
+import qualified PortalSpec
+import qualified RevolutSpec
+import qualified MailSpec
 import qualified MailContentSpec
 import qualified MetricsSpec
 import qualified MessagesSpec
@@ -26,9 +29,12 @@ main = hspec $ do
   ArchitectureSpec.spec
   EffectsSpec.spec
   NotesSpec.spec
+  PortalSpec.spec
+  RevolutSpec.spec
   MetricsSpec.spec
   MessagesSpec.spec
   MailContentSpec.spec
+  MailSpec.spec
   NoteMailSpec.spec
   EventsSpec.spec
   HTTPSpec.spec

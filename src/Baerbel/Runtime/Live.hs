@@ -146,7 +146,7 @@ finalizeProvider :: Runtime -> IO ()
 finalizeProvider runtime = do
   started <- readTVarIO (ready runtime)
   (closed, _) <- readTVarIO (finalStatus runtime)
-  result <- closeSession (config runtime) started closed (connection runtime)
+  result <- closeSession (config runtime) started closed (connection runtime) (publishEvent runtime)
   let remember event = atomically (writeTVar (finalStatus runtime) (closedStatus event))
   either (const (pure ())) (mapM_ remember) result
 
@@ -158,24 +158,26 @@ reportClosed runtime = do
   observeEvent (media runtime) event
 
 -- Bridge readers and writers have stopped before this bounded close exchange.
-closeSession :: LiveConfig -> Bool -> Bool -> WS.Connection -> IO (Result (Maybe Value))
-closeSession _ _ True _ = pure (Right Nothing)
-closeSession cfg started False conn = socketResult limited
+closeSession :: LiveConfig -> Bool -> Bool -> WS.Connection -> (Value -> IO ()) -> IO (Result (Maybe Value))
+closeSession _ _ True _ _ = pure (Right Nothing)
+closeSession cfg started False conn publish = socketResult limited
   where
     duration | started = liveCloseMicros cfg
              | otherwise = liveStartupCloseMicros cfg
     limited = Effects.within (failure "live_close_timeout") duration exchange
     command = encode closeCommand
     exchange = WS.sendTextData conn command >> finish
-    finish | started = awaitFinal cfg conn
+    finish | started = awaitFinal cfg conn publish
            | otherwise = pure (Right Nothing)
 
-awaitFinal :: LiveConfig -> WS.Connection -> IO (Result (Maybe Value))
-awaitFinal cfg conn = receiveMessage cfg conn >>= Effects.continue observe
+awaitFinal :: LiveConfig -> WS.Connection -> (Value -> IO ()) -> IO (Result (Maybe Value))
+awaitFinal cfg conn publish = receiveMessage cfg conn >>= Effects.continue observe
   where
     observe event
       | textField "type" event == Just "session.closed" = pure (Right (Just event))
-      | otherwise = awaitFinal cfg conn
+      | otherwise = do
+          when (isJust (eventDelta "session.input_transcript.delta" event)) (publish event)
+          awaitFinal cfg conn publish
 
 newRuntime :: LiveConfig -> Media -> Word64 -> TBQueue InputFrame -> TVar Bool -> WS.Connection -> IO Runtime
 newRuntime cfg transport startedAt input started conn = do
@@ -322,14 +324,18 @@ receiveMessage cfg conn = do
   bytes <- WS.receiveData conn :: IO BS.ByteString
   pure (decodeEvent (liveMessageBytes cfg) bytes)
 
+publishEvent :: Runtime -> Value -> IO ()
+publishEvent runtime event = do
+  clock <- readTVarIO (timeline runtime)
+  observeEvent (media runtime) (annotateTranscript clock event)
+
 receiveOutput :: Runtime -> Resampler -> BS.ByteString -> Int -> IO (Result ())
 receiveOutput runtime converter pending epoch = do
   received <- receiveEvent runtime
   case received of
     Left err -> pure (Left err)
     Right event -> do
-      clock <- readTVarIO (timeline runtime)
-      observeEvent (media runtime) (annotateTranscript clock event)
+      publishEvent runtime event
       current <- currentGeneration runtime
       let resetOutput | current /= epoch = resetResampler converter
                       | otherwise = pure (Right ())

@@ -7,9 +7,10 @@ import Baerbel.Core.CallState
 import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Core.Incoming
 import Baerbel.Core.IncomingSession (restrictedSettings)
-import Baerbel.Core.Config (Global, User(..), Settings(..), resolveSettings)
+import Baerbel.Core.Config (Global, User(..), Settings(..), resolveSettings, rule, languageIds)
 import Baerbel.Runtime.Live (LiveConfig(..), Media(receiveAudio))
 import Baerbel.Runtime.ManagedMedia (ManagedCall(..), newRegistry, withManaged)
+import Baerbel.Runtime.Server (socketMedia)
 import Baerbel.Core.PhoneNumber (PhoneMetadata, validateNumber)
 import TestSupport (withRule)
 import Baerbel.Runtime.Recording
@@ -18,7 +19,7 @@ import Baerbel.Core.Routing
 import Baerbel.Runtime.Config (readGlobal)
 import Control.Concurrent (MVar, newMVar, readMVar, modifyMVar_, newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.Async (withAsync)
-import Control.Monad (forever, unless, void)
+import Control.Monad (forM_, forever, unless, void)
 import System.Timeout (timeout)
 import Control.Exception (bracket)
 import Data.Aeson (Value(..), encode, FromJSON(..), eitherDecodeStrict', withObject, (.:), object, (.=))
@@ -28,6 +29,10 @@ import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
+import qualified Data.Text.IO as TextIO
+import qualified Data.Yaml as Yaml
+import Baerbel.Core.Asterisk (ProLine(..), Roster(..), Sip(..), Site(..), outboundProEndpoint, renderSite, templateNames)
+import System.FilePath ((</>))
 import qualified Data.Sequence as S
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
@@ -73,6 +78,20 @@ audioSpec = do
     let fragments = map B.singleton [16, 0, 4, 1, 2, 3, 4]
     withAsync (mapM_ (N.sendAll writer) fragments) $ \_ ->
       readPacket reader `shouldReturn` Right (Packet Audio (B.pack [1,2,3,4]))
+  it "ends established AudioSocket media cleanly after a complete frame" $ bracket sockets closeSockets $ \(reader, writer) -> do
+    let rules = SocketRules 1000000 1000000
+        media = socketMedia rules reader (const (pure ())) (const (pure ()))
+        pcmBytes = B.pack [1,2,3,4]
+    N.sendAll writer (B.pack [16,0,4] <> pcmBytes)
+    shutdown writer ShutdownBoth
+    receiveAudio media `shouldReturn` Right (Just pcmBytes)
+    receiveAudio media `shouldReturn` Right Nothing
+  it "reports truncated AudioSocket frames as incomplete" $ do
+    let incomplete frames = bracket sockets closeSockets $ \(reader, writer) -> do
+          N.sendAll writer (B.pack frames)
+          shutdown writer ShutdownBoth
+          readPacketOrEOF reader `shouldReturn` Left (failure "audiosocket_incomplete_read")
+    mapM_ incomplete [[16,0], [16,0,4,1,2]]
   where
     pcm :: Gen B.ByteString
     pcm = do
@@ -138,11 +157,51 @@ routingSpec = do
   it "requires owner permission and extra confirmation outside UK/Austria" $ do
     selectRoute Right settings Screening "+442079460018" `shouldBe` Left (failure "owner_required")
     selectRoute Right settings Owner "+33123456789" `shouldBe` Right (Route "+33123456789" AA True)
-  it "speaks only the destination suffix in the ordinary announcement" $ do
-    announcement (Route "+442079460018" AA False) (Just "Alice") `shouldBe` "Calling Alice, ending in 0 1 8 via A and A. I'll connect you now."
+  -- The site file is configured pre-production data (config/asterisk.yaml); the
+  -- roster's SIP numbers and credentials are fictional.
+  it "chooses every outgoing AA line in the rendered [baerbel-account-line] only" $ do
+    loaded <- Yaml.decodeFileEither "config/asterisk.yaml"
+    templates <- traverse TextIO.readFile (M.fromList [(name, "config/asterisk" </> (name <> ".in")) | name <- templateNames])
+    case loaded of
+      Left err -> expectationFailure (show err)
+      Right site -> do
+        let local = siteLocalAccount site
+            shared = Sip "+441170000100" "shared" "secret"
+            ownLine = Sip "+441170000200" "own" "secret"
+            otherLine = Sip "+441170000300" "other" "secret"
+            roster = Roster shared (M.fromList [(local, ProLine ownLine "+447700900101" (Just "outbound")),
+              ("second", ProLine otherLine "+447700900102" Nothing)])
+            select account value = " same => n,ExecIf($[\"${PA_ACCOUNT}\"=\"" <> account <> "\"]?Set(" <> value <> "))"
+        case renderSite site roster templates >>= maybe (Left (failure "no_dialplan")) Right . M.lookup "extensions.conf" of
+          Left err -> expectationFailure (show err)
+          Right dialplan -> do
+            dialplan `shouldSatisfy` T.isInfixOf (select local ("PA_LINE_CLI=" <> sipNumber ownLine))
+            dialplan `shouldSatisfy` T.isInfixOf (select local ("PA_LINE_ENDPOINT=" <> outboundProEndpoint local))
+            dialplan `shouldSatisfy` T.isInfixOf (select "second" ("PA_LINE_CLI=" <> sipNumber otherLine))
+            dialplan `shouldNotSatisfy` T.isInfixOf (select "second" ("PA_LINE_ENDPOINT=" <> outboundProEndpoint "second"))
+            T.count "Gosub(baerbel-account-line,s,1)" dialplan `shouldBe` 5
+            -- Portal code calls: UK numbers and a six-digit code only, read out on answer.
+            dialplan `shouldSatisfy` T.isInfixOf "[baerbel-code-dial]"
+            dialplan `shouldSatisfy` T.isInfixOf "${REGEX(\"^[+]44[1237][0-9]{8,9}$\" ${PA_CODE_NUMBER})}"
+            dialplan `shouldSatisfy` T.isInfixOf "[baerbel-code-say]"
+            dialplan `shouldNotSatisfy` T.isInfixOf "@phone-assistant-aa-outbound,"
+            dialplan `shouldNotSatisfy` T.isInfixOf "aa-cli^s^1(${GLOBAL(PA_AA_DID)})"
+  it "speaks only the destination suffix in every configured language" $ do
+    loaded <- readGlobal "config/global.yaml"
+    case loaded of
+      Left err -> expectationFailure (show err)
+      Right global -> forM_ (languageIds global) $ \language -> do
+        let configured = resolveSettings global (User (M.singleton "PHONE_ASSISTANT_DEFAULT_LANGUAGE" language))
+        case rule configured "telephony" "speech" of
+          Left err -> expectationFailure (T.unpack language <> ": " <> show err)
+          Right phrases -> do
+            let spoken = announcement phrases (Route "+442079460018" AA False) (Just "Alice")
+            spoken `shouldSatisfy` T.isInfixOf "0 1 8"
+            spoken `shouldSatisfy` T.isInfixOf "Alice"
+            spoken `shouldSatisfy` (not . T.isInfixOf "2079460018")
   where
     settings :: RouteSettings
-    settings = RouteSettings True True True
+    settings = RouteSettings True True True True
 
 incomingSpec :: Spec
 incomingSpec = do
@@ -374,7 +433,8 @@ revokedFake connection variables message
   | otherwise = respondFake connection variables message
 
 nativeConfig :: Native.TelephonyConfig
-nativeConfig = Native.TelephonyConfig "test" "test" True (RouteSettings True True True) 2 "/tmp" nativeRules amiTestRules
+nativeConfig = Native.TelephonyConfig "test" "test" True (RouteSettings True True True True) 2 "/tmp" nativeRules amiTestRules
+  (RoutePhrases "" "" "" "" "" "" "" "")
 
 nativeMedia :: Native.TelephonyMedia
 nativeMedia = Native.TelephonyMedia (\_ _ -> pure (Right True)) (pure ()) (pure ()) (\_ -> pure (Right ())) (const (pure ()))

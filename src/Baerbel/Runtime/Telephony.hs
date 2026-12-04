@@ -2,7 +2,7 @@
 {-# LANGUAGE TupleSections #-}
 module Baerbel.Runtime.Telephony
   ( TelephonyConfig(..), TelephonyRules(..), TelephonyMedia(..), OwnerControl(..), IncomingControl(..), IncomingEnd(..)
-  , Handoffs, newHandoffs, claimHandoff, openOwner, openIncoming, homeRouteHandler, agiSession, routeHome, agiCommand
+  , Handoffs, newHandoffs, claimHandoff, openOwner, openIncoming, homeRouteHandler, agiSession, routeHome, agiCommand, freshUUID
   ) where
 
 import Baerbel.Core.CallState
@@ -75,7 +75,9 @@ data TelephonyMedia = TelephonyMedia
 
 data OwnerControl = OwnerControl
   { executeDirect :: Text -> Value -> Text -> IO (Result Value), closeOwner :: IO (), ownerRecording :: IO (Result Archive)
-  , waitOwnerFinished :: IO (Result ()), ownerIsEnded :: IO Bool, ownerAnswered :: IO Bool }
+  , waitOwnerFinished :: IO (Result ()), ownerIsEnded :: IO Bool, ownerAnswered :: IO Bool
+  -- The route of the call Bärbel last dialled for the owner, once there is one.
+  , ownerDestination :: IO (Maybe Route) }
 
 data IncomingControl = IncomingControl
   { incomingNativeChannel :: Channel, incomingMessagesEnabled :: Bool
@@ -124,7 +126,8 @@ createOwner cfg validate media identifier pending events ami channel = do
   let proxy = proxyAMI active
   let reconnect = reconnectOwner cfg pending events media active
   let runtime = OwnerRuntime proxy state events lock cfg media reconnect
-  pure (Right (OwnerControl (executeOwner runtime pending validate) (shutdownOwner runtime pending) (recordOwner runtime) (waitFinished runtime pending) (ended pending) (maybe False ((== Connected) . callPhase) <$> readMVar pending)))
+  pure (Right (OwnerControl (executeOwner runtime pending validate) (shutdownOwner runtime pending) (recordOwner runtime) (waitFinished runtime pending) (ended pending) (maybe False ((== Connected) . callPhase) <$> readMVar pending) (destination <$> readMVar pending)))
+  where destination current = dialRoute <$> (current >>= callRequest)
 
 -- Callback state is independent of the command lock, so Hangup and DTMF can
 -- arrive while an announcement or native dial is awaiting completion.
@@ -170,22 +173,23 @@ executeOwner runtime pending validate name args requestId = withMVar (ownerLock 
 runDirect :: OwnerRuntime -> MVar (Maybe CallState) -> DirectMode -> Text -> DirectArgs -> Route -> IO (Result Value)
 runDirect runtime pending mode requestId args route = do
   token <- freshToken
-  attempt <- freshToken
+  attempt <- freshUUID
   now <- Effects.monotonicSeconds
   state <- currentState runtime pending
   let request = DialRequest requestId attempt (argumentToken args) route (argumentLabel args) (argumentConfirmed args) token now
   case mode of
     InspectRoute -> do
-      let (updated, result) = proposeRoute now token route (argumentLabel args) state
+      let (updated, result) = proposeRoute (routePhrases (ownerConfig runtime)) now token route (argumentLabel args) state
       saveState runtime pending updated
       pure (Right result)
     DialNumber -> executeDial runtime pending request state
 
 executeDial :: OwnerRuntime -> MVar (Maybe CallState) -> DialRequest -> CallState -> IO (Result Value)
-executeDial runtime pending request state = case requestDial (directEnabled (ownerConfig runtime)) request state of
+executeDial runtime pending request state = case requestDial (routePhrases config) (directEnabled config) request state of
   Left problem -> pure (Left problem)
   Right (updated, _, Just result) -> saveState runtime pending updated >> pure (Right result)
   Right (updated, _, Nothing) -> saveState runtime pending updated >> announceDial runtime pending request
+  where config = ownerConfig runtime
 
 announceDial :: OwnerRuntime -> MVar (Maybe CallState) -> DialRequest -> IO (Result Value)
 announceDial runtime pending request = do

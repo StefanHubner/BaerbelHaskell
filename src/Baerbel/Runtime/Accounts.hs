@@ -1,4 +1,4 @@
-module Baerbel.Runtime.Accounts (loadInstallation, AccountIngress(..), accountIngress, issuePin, connectGoogle) where
+module Baerbel.Runtime.Accounts (loadInstallation, AccountIngress(..), accountIngress, issuePin, issueAccountPin, randomDigits, connectGoogle) where
 
 import Baerbel.Core.Accounts
 import Baerbel.Core.Config (Global(..), Installation(..), Settings, User(..), resolveSettings, rule, setting)
@@ -13,7 +13,7 @@ import Baerbel.Runtime.HTTP (newRawSender)
 import Baerbel.Core.SMS (SMSCredentials(..), Delivery(Sent, Uncertain), classify, smsRequest)
 import Baerbel.Runtime.OAuth (loadCredentials)
 import Baerbel.Runtime.Storage (AccountStore(..))
-import Baerbel.Runtime.UserDatabase (readAccounts, saveGoogleCredentials, updatePin)
+import Baerbel.Runtime.UserDatabase (initializeAccounts, readAccounts, saveGoogleCredentials, updatePin)
 import Baerbel.Core.Services (googleAccount, googleRequirements)
 
 import Baerbel.Runtime.Telephony (agiCommand, agiSession, routeHome)
@@ -44,6 +44,7 @@ loadInstallation path local = do
     configureAccounts global installation = runExceptT $ do
       let database = installationDatabase installation
           values = installationEnvironment installation
+      ExceptT (initializeAccounts database)
       accounts <- ExceptT (readAccounts database)
       subscribers <- except (accountSettings global values accounts)
       ready <- ExceptT (fmap sequenceA (traverse prepare subscribers))
@@ -56,8 +57,8 @@ data AccountIngress = AccountIngress
   , accountAGI :: Socket -> IO (Result ())
   }
 
-accountIngress :: Settings -> Map Text Subscriber -> NumberValidator -> Result AccountIngress
-accountIngress shared accounts validate = prepare <$> config
+accountIngress :: Settings -> Map Text Subscriber -> IO (Result (Map Text Subscriber)) -> NumberValidator -> Result AccountIngress
+accountIngress shared accounts current validate = prepare <$> config
   where
     config = (,) <$> telephonyConfiguration shared <*> traverse (telephonyConfiguration . subscriberSettings) accounts
     prepare (native, natives) = AccountIngress (findAccount native) route
@@ -65,7 +66,9 @@ accountIngress shared accounts validate = prepare <$> config
       rules = telephonyRules native
       route socket = agiSession rules (nativeAGIMicros rules) socket (dispatch natives rules socket)
     dispatch natives rules socket headers = case Map.lookup "agi_network_script" headers of
-      Just "account" -> identifyCaller accounts rules socket headers
+      Just "account" -> do
+        latest <- ExceptT current
+        identifyCaller latest rules socket headers
       Just "home-dial" | [cfg] <- filter (homeEnabled . routeSettings) (Map.elems natives) ->
         routeHome cfg validate socket headers
       Just "home-dial" -> except (Left (failure "home_channel_required"))
@@ -122,13 +125,15 @@ withAccount globalPath ident action = do
 issuePin :: FilePath -> Text -> IO (Result ())
 issuePin globalPath ident = withAccount globalPath ident issue
   where
-    issue store sub = do
-      digits <- randomDigits 4
-      salt <- getRandomBytes 16
-      let encoded = encodePinHash salt digits
-          phone = accountPhone (subscriberAccount sub)
-          save = updatePin store encoded
-      sendPin save (subscriberSettings sub) phone digits
+    issue store sub = issueAccountPin store (subscriberSettings sub) (accountPhone (subscriberAccount sub))
+
+issueAccountPin :: AccountStore -> Settings -> Text -> IO (Result ())
+issueAccountPin store settings phone = do
+  digits <- randomDigits 4
+  salt <- getRandomBytes 16
+  let encoded = encodePinHash salt digits
+      save = updatePin store encoded
+  sendPin save settings phone digits
 
 connectGoogle :: FilePath -> Text -> Text -> FilePath -> IO (Result ())
 connectGoogle globalPath ident service token = withAccount globalPath ident connect
@@ -162,10 +167,9 @@ sendPin save settings phone digits = continue deliver request
     deliver rules = runExceptT $ do
       let message = smsRequest rules credentials body
       sender <- lift newRawSender
-      ExceptT save
       result <- lift (sender message)
-      except (delivery (either (const Uncertain) (classify rules) result))
+      ExceptT (delivery (either (const Uncertain) (classify rules) result))
     delivery result = case result of
-      Sent -> Right ()
-      Uncertain -> Left (Failure "pin_saved_sms_uncertain" True)
-      _ -> Left (failure "pin_saved_sms_failed")
+      Sent -> save
+      Uncertain -> pure (Left (Failure "pin_sms_uncertain" True))
+      _ -> pure (Left (failure "pin_sms_failed"))

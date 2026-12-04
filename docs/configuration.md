@@ -3,7 +3,7 @@
 | Source in the checkout | Installed location | Contents |
 |---|---|---|
 | `config/global.yaml` | `/etc/phone-assistant/global.yaml` | Shared application settings. The installed file includes private service credentials. Chat uses `gpt-6.2-sol`, low reasoning and Fast mode (API tier `priority`). |
-| `config/instructions.yaml` | `/etc/phone-assistant/instructions.yaml` | Prompts, spoken copy and shared outcome messages. |
+| `config/instructions/<language>.yaml` | `/etc/phone-assistant/instructions/<language>.yaml` | Prompts, spoken copy and outcome messages per language. `rules.live.base_language` names the complete file; the others overlay it key by key. The per-user `PHONE_ASSISTANT_DEFAULT_LANGUAGE` picks the overlay; voice (`OPENAI_LIVE_VOICE`) is independent. |
 | `config/tools/` | `/etc/phone-assistant/tools/` | Tool schemas and provider settings grouped in `google.yaml`, `windguru.yaml` and `assistant.yaml`. |
 | `config/asterisk.yaml` | `/etc/phone-assistant/asterisk.yaml` | Private site settings for the network, AMI, handset, Telematica and routing. The checkout copy is Git-ignored. |
 | `config/asterisk/*.conf.in` | Release `config/asterisk/` | Reusable Asterisk templates. The installer writes the rendered modules under `/etc/asterisk/phone-assistant/`. |
@@ -38,7 +38,9 @@ phone-assistant-server --connect-google /etc/phone-assistant/global.yaml ACCOUNT
 ```
 
 Use `gmail`, `calendar` or `contacts` for `SERVICE`. Restart Bärbel after
-import and remove the temporary export. Each user gets the Google tools
-they have connected. Protected Gmail tools use the existing four-digit PIN.
+import and remove the temporary export. Enterprise accounts get the Google
+tools they have connected. The operator can enable Enterprise with
+`phone-assistant-server --enable-enterprise CONFIG ACCOUNT`. Protected Gmail
+tools use the existing four-digit PIN.
 
 See [deployment](deployment.md) for installation, recovery and call tracing.

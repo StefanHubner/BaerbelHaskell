@@ -4,6 +4,8 @@ action=$1
 work=$(cd "$(dirname "$0")" && pwd)
 prefix=/home/stefan/apps/baerbel
 service=phone-assistant.service
+portal_service=baerbel-portal.service
+portal_unit="/etc/systemd/system/$portal_service"
 override=/etc/systemd/system/phone-assistant.service.d/zz-baerbel-haskell.conf
 user_config=/etc/phone-assistant/user.json
 global_config=/etc/phone-assistant/global.yaml
@@ -44,8 +46,9 @@ prepare_release() {
 
 install_config_assets() {
   local release=$1 target=$2
-  install -d -m 0755 "$target/tools" || return
-  install -m 0644 "$release/config/instructions.yaml" "$release/config/phone-numbers.json" "$target/" || return
+  install -d -m 0755 "$target/tools" "$target/instructions" || return
+  install -m 0644 "$release/config/phone-numbers.json" "$target/" || return
+  install -m 0644 "$release/config/instructions/"*.yaml "$target/instructions/" || return
   install -m 0644 "$release/config/tools/"*.yaml "$target/tools/"
 }
 
@@ -73,8 +76,16 @@ require_idle() {
   [[ -z "$channels" ]] || { printf 'Asterisk has active calls; the service was not restarted.\n' >&2; return 1; }
 }
 
+install_unit() {
+  local destination=$1 unit status=0
+  unit=$(mktemp) || return
+  cat > "$unit" && install -D -m 0644 "$unit" "$destination" || status=$?
+  rm -- "$unit"
+  return "$status"
+}
+
 activate_release() {
-  local release service_user unit
+  local release service_user
   local -a config active_config
   local prepared_user=${1:-"$work/user.json"} target_config=${2:-"$user_config"}
   require_idle || return
@@ -90,16 +101,13 @@ activate_release() {
   fi
   runuser -u "$service_user" -- "$release/bin/phone-assistant-server" --check "${config[@]}" || return
   install -m 0600 -o "$service_user" -g "$service_user" "$prepared_user" "$target_config" || return
-  unit=$(mktemp) || return
-  cat > "$unit" <<UNIT
+  install_unit "$override" <<UNIT || return
 # Managed by Bärbel Haskell deployment; remove this file to restore Python.
 [Service]
 WorkingDirectory=$release
 ExecStart=
 ExecStart=$release/bin/phone-assistant-server ${active_config[*]}
 UNIT
-  install -D -m 0644 "$unit" "$override" || return
-  rm "$unit"
   systemctl daemon-reload || return
   systemctl restart "$service" || return
   verify_service "$release/bin/phone-assistant-server"
@@ -109,7 +117,11 @@ activate_prepared() {
   local release
   release=$(readlink -e "$prefix/staged") || return
   if [[ -f "$global_config" && -f "$pbx_config" ]]; then
-    activate_release "$work/global.yaml" "$global_config"
+    if has_template_site; then
+      activate_configured_pbx "$release"
+    else
+      activate_release "$work/global.yaml" "$global_config"
+    fi
   elif [[ -f "$legacy_global_config" && -f "$legacy_routes" ]]; then
     activate_pbx_database "$release"
   elif [[ -f "$global_config" || -f "$legacy_global_config" ]]; then
@@ -119,6 +131,105 @@ activate_prepared() {
     activate_user_database "$release"
   else
     activate_release
+  fi
+}
+
+has_template_site() {
+  python3 - "$pbx_config" <<'PY'
+import sys
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    site = yaml.safe_load(source)
+sys.exit("settings" not in site)
+PY
+}
+
+activate_configured_pbx() {
+  local release=$1 backup status
+  local installer="$release/bin/asteriskconfig"
+  require_idle || return
+  backup=$(mktemp -d /var/backups/baerbel-asterisk.XXXXXXXX) || return
+  cp -a "$global_config" "$override" "$backup/" || return
+  systemctl stop "$service" || return
+  if ! status=$("$installer" install "$pbx_config" "$user_database" "$release/config/asterisk" "$backup/asterisk"); then
+    systemctl start "$service"
+    return 1
+  fi
+  printf '%s\n' "$status"
+  if activate_release "$work/global.yaml" "$global_config"; then
+    if [[ "$status" == "Asterisk configuration already current." ]]; then
+      rm -f -- "$backup/global.yaml" "$backup/zz-baerbel-haskell.conf"
+      rmdir -- "$backup"
+    fi
+    return 0
+  fi
+  systemctl stop "$service"
+  if [[ "$status" == "Asterisk configuration updated." ]]; then
+    "$installer" restore "$pbx_directory" "$backup/asterisk"
+  fi
+  cp -a "$backup/global.yaml" "$global_config"
+  cp -a "$backup/zz-baerbel-haskell.conf" "$override"
+  systemctl daemon-reload
+  systemctl start "$service"
+  return 1
+}
+
+activate_portal() {
+  local account=$1 release service_user port
+  release=$(readlink -e "$prefix/staged") || return
+  [[ -f "$release/frontend/index.html" && -f "$release/frontend/application/portal.js" ]] || {
+    printf 'The staged release needs the portal frontend from make stage.\n' >&2
+    return 1
+  }
+  [[ -f "$global_config" && -f "$user_database" ]] || {
+    printf 'The Bärbel SQLite installation is required for the portal.\n' >&2
+    return 1
+  }
+  port=$(python3 - "$work/global.yaml" <<'PY'
+import sys
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    config = yaml.safe_load(source)
+print(config["rules"]["portal"]["port"])
+PY
+  ) || return
+  service_user=$(systemctl show "$service" --property=User --value) || return
+  if [[ -n "$account" ]]; then
+    runuser -u "$service_user" -- "$release/bin/phone-assistant-server" --set-outbound-sip "$work/global.yaml" "$account" || return
+  fi
+  activate_prepared || return
+  runuser -u "$service_user" -- "$release/bin/phone-assistant-server" --enable-enterprise "$global_config" stefan || return
+  install_unit "$portal_unit" <<UNIT || return
+[Unit]
+Description=Bärbel registration portal
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=$service_user
+WorkingDirectory=$release
+ExecStart=$release/bin/phone-assistant-server --portal $global_config $release/frontend
+Restart=on-failure
+RestartSec=3s
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload || return
+  systemctl enable "$portal_service" || return
+  systemctl restart "$portal_service" || return
+  curl --fail --silent --show-error --output /dev/null --max-time 5 \
+    --retry 5 --retry-connrefused --retry-delay 1 "http://127.0.0.1:$port/api/registration-options" || return
+  systemctl is-active --quiet "$portal_service" || return
+  printf 'Portal is ready at http://127.0.0.1:%s on the miniserver.\n' "$port"
+}
+
+stop_portal() {
+  if [[ -f "$portal_unit" ]]; then
+    systemctl disable --now "$portal_service"
   fi
 }
 
@@ -356,6 +467,7 @@ rollback_accounts() {
   }
   previous=$(sed -n 's|^ExecStart=\(/home/stefan/apps/baerbel/releases/[^ ]*/bin/phone-assistant-server\) .*|\1|p' "$backup/zz-baerbel-haskell.conf")
   [[ -x "$previous" ]] || { printf 'The previous Haskell executable is missing.\n' >&2; return 1; }
+  stop_portal
   restore_legacy
   route=/etc/asterisk/phone-assistant-extensions.conf
   python3 "$work/account-incident.py" || printf 'Optional routing trace was unavailable.\n' >&2
@@ -373,6 +485,7 @@ rollback_release() {
   local python
   python=$(readlink -e /home/stefan/.venvs/assistant/bin/python)
   require_idle
+  stop_portal
   restore_legacy
   rm -f "$override"
   systemctl daemon-reload
@@ -405,6 +518,7 @@ verify_running() {
 case "$action" in
   prepare) prepare_release ;;
   activate) activate_prepared ;;
+  activate-portal) activate_portal "${2:-}" ;;
   activate-accounts) activate_accounts ;;
   install-account-routing) install_account_routing "$2" ;;
   rollback-accounts) rollback_accounts ;;

@@ -1,30 +1,30 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Baerbel.Core.Protocol
   ( SessionRole(..), SessionSettings(..), sessionConfig, greetingCommand
-  , allowedTools, applyInstructions, audioCommand, toolOutputCommand, decodeAudio
+  , allowedTools, chatOptions, applyInstructions, audioCommand, functionOutput, toolOutputCommand, decodeAudio
   , startCommand, closeCommand, continueCommand, appendCommand, buildSession, buildSessionWithProfile, appendSessionContext
-  , voiceIdentity, timeContext, gmailTimeContext, spokenWords, announcementComplete, announcementReady
+  , voiceIdentity, configuredInstruction, salutation, timeContext, spokenWords, announcementComplete, announcementReady
   ) where
 
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.Concurrent (hasElapsed)
 import Baerbel.Core.Config (Settings, renderOwnerName, rule, setting, integerSetting, booleanSetting)
 import Baerbel.Core.JSON (textField)
-import Control.Monad (foldM)
 import Data.Char (isAlphaNum, generalCategory, GeneralCategory(..))
 import Data.List (isInfixOf, isSuffixOf)
 import Data.Maybe (mapMaybe)
 import Data.Text.Normalize (NormalizationMode(NFKD), normalize)
 import Data.Aeson (Value(..), object, (.=), encode)
-import Data.Time (UTCTime, ZonedTime, LocalTime(..), TimeOfDay(..), utctDay, localDay, addDays, utcToZonedTime, timeZoneName, formatTime, defaultTimeLocale)
-import Data.Time.Clock.POSIX (utcTimeToPOSIXSeconds)
-import Data.Time.Zones (TZ, utcToLocalTimeTZ, localTimeToUTCTZ, timeZoneForUTCTime)
+import Data.Aeson.Types (Pair)
+import Data.Time (UTCTime, ZonedTime, LocalTime(..), TimeOfDay(..), utcToZonedTime, timeZoneName, formatTime, defaultTimeLocale)
+import Data.Time.Zones (TZ, utcToLocalTimeTZ, timeZoneForUTCTime)
 import Data.Time.Zones.All (tzByName)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Base64 as Base64
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.Text.Encoding as TE
 import qualified Data.Aeson.KeyMap as KM
+import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import Data.Word (Word64)
 import qualified Data.Text as T
@@ -51,19 +51,24 @@ sessionConfig settings = object
       _ -> object ["type" .= ("responses" :: Text), "responses" .= backendConfig settings]
 
 backendConfig :: SessionSettings -> Value
-backendConfig settings = object (base ++ reasoning ++ tier)
+backendConfig settings = object (base ++ chatOptions model effort serviceTier)
   where
     tools = allowedTools (sessionRole settings) (sessionTools settings)
     choice = case tools of
       [] -> "none" :: Text
       _ -> "auto"
-    base = ["model" .= backendModel settings, "instructions" .= backendInstructions settings,
-            "tools" .= tools, "tool_choice" .= choice, "max_output_tokens" .= backendTokenLimit settings,
-            "parallel_tool_calls" .= False]
-    supportsReasoning = any (`T.isPrefixOf` backendModel settings) ["gpt-5", "gpt-6"]
-    reasoning = ["reasoning" .= object ["effort" .= backendReasoning settings] |
-                 supportsReasoning && not (T.null (backendReasoning settings))]
-    tier = ["service_tier" .= backendServiceTier settings | not (T.null (backendServiceTier settings))]
+    model = backendModel settings
+    effort = backendReasoning settings
+    serviceTier = backendServiceTier settings
+    base = ["instructions" .= backendInstructions settings, "tools" .= tools,
+            "tool_choice" .= choice, "max_output_tokens" .= backendTokenLimit settings, "parallel_tool_calls" .= False]
+
+chatOptions :: Text -> Text -> Text -> [Pair]
+chatOptions model effort serviceTier = ("model" .= model) : reasoning ++ tier
+  where
+    supportsReasoning = any (`T.isPrefixOf` model) ["gpt-5", "gpt-6"]
+    reasoning = ["reasoning" .= object ["effort" .= effort] | supportsReasoning && not (T.null effort)]
+    tier = ["service_tier" .= serviceTier | not (T.null serviceTier)]
 
 allowedTools :: SessionRole -> [Value] -> [Value]
 allowedTools Owner tools = tools
@@ -104,10 +109,12 @@ audioCommand pcm = object ["type" .= ("session.input_audio.append" :: Text), "au
     encoded = TE.decodeUtf8 (Base64.encode pcm)
 
 toolOutputCommand :: Text -> Value -> Value
-toolOutputCommand ident result = object ["type" .= ("response.item.create" :: Text), "item" .= item]
+toolOutputCommand ident result = object ["type" .= ("response.item.create" :: Text), "item" .= functionOutput ident result]
+
+functionOutput :: Text -> Value -> Value
+functionOutput ident result = object ["type" .= ("function_call_output" :: Text), "call_id" .= ident, "output" .= output]
   where
     output = TE.decodeUtf8 (BL.toStrict (encode result))
-    item = object ["type" .= ("function_call_output" :: Text), "call_id" .= ident, "output" .= output]
 
 decodeAudio :: Value -> Result BS.ByteString
 decodeAudio (Object fields) = case KM.lookup "delta" fields of
@@ -124,14 +131,25 @@ type Instructions = (Text, Text)
 buildSession :: Settings -> UTCTime -> [Value] -> Result SessionSettings
 buildSession settings now = buildSessionWithProfile settings now ""
 
+-- The voice model reads the identity, the conversation policy and the voice part
+-- of each prompt block that applies; the backend reads the backend parts. Facts
+-- about this call (saved profile, time) come last.
 buildSessionWithProfile :: Settings -> UTCTime -> Text -> [Value] -> Result SessionSettings
 buildSessionWithProfile settings now profile tools = do
-  base <- initialInstructions settings
-  integrated <- foldM (integrate settings now profile names) base integrationSpecs
-  final <- finishInstructions settings now names integrated
-  makeOwnerSession settings tools final
+  identity <- voiceIdentity settings
+  conversation <- configuredInstruction settings "PHONE_ASSISTANT_LIVE_INSTRUCTIONS" "live_instructions"
+  web <- booleanSetting settings "PHONE_ASSISTANT_WEB_SEARCH"
+  protected <- rule settings "pin" "PROTECTED_PREFIXES" :: Result [Text]
+  blocks <- traverse (promptBlock settings) [key | (True, key) <- promptKeys (pin && offers protected) web offers]
+  time <- timeContext settings now
+  let saved = [profile | offers ["profile_"]]
+      voice = identity : conversation : map fst blocks ++ saved ++ [time]
+      backend = map snd blocks ++ saved ++ [time]
+  makeOwnerSession settings tools (paragraphs voice, paragraphs backend)
   where
     names = toolNames tools
+    offers prefixes = any (\name -> any (`T.isPrefixOf` name) prefixes) names
+    pin = not (T.null (setting settings "PHONE_ASSISTANT_PRIVATE_PIN_HASH"))
 
 makeOwnerSession :: Settings -> [Value] -> Instructions -> Result SessionSettings
 makeOwnerSession settings tools (voice, backend) = do
@@ -145,16 +163,30 @@ makeOwnerSession settings tools (voice, backend) = do
     , backendTokenLimit = tokens, sessionTools = tools, providerSampleRate = 24000
     }
 
-initialInstructions :: Settings -> Result Instructions
-initialInstructions settings = do
-  identity <- voiceIdentity settings
-  instructions <- configuredInstruction settings "PHONE_ASSISTANT_LIVE_INSTRUCTIONS" "live_instructions"
-  help <- rule settings "live" "HELP_INSTRUCTIONS"
-  background <- rule settings "live" "BACKGROUND_INSTRUCTIONS"
-  backend <- rule settings "live" "LIVE_BACKEND_INSTRUCTIONS"
-  let initial = (identity <> "\n\n" <> instructions <> help <> background, backend <> help)
-      pin = not (T.null (setting settings "PHONE_ASSISTANT_PRIVATE_PIN_HASH"))
-  applyRule settings pin appendBoth "PIN_INSTRUCTIONS" initial
+-- The prompt blocks (rules.prompts) of an owner call in order, each with whether
+-- it applies: most apply when the call offers their tools.
+promptKeys :: Bool -> Bool -> ([Text] -> Bool) -> [(Bool, Text)]
+promptKeys pin web offers =
+  [ (True, "delegation"), (offers ["assistant_help"], "help"), (pin, "pin")
+  , (offers ["gmail_send", "gmail_reply", "calendar_create"], "approval")
+  , (offers ["profile_"], "profile"), (offers ["windguru_"], "windguru"), (offers ["gmail_"], "gmail")
+  , (offers ["mail_"], "mail"), (offers ["owner_note_"], "owner_notes"), (offers ["calendar_"], "calendar")
+  , (offers ["maps_"], "maps"), (offers ["contacts_"], "contacts"), (offers ["direct_call"], "direct_call")
+  , (offers ["end_call"], "end_call"), (not (offers mutations), "read_only"), (not web, "web_disabled")
+  ]
+  where
+    mutations = ["mail_send", "gmail_send", "gmail_reply", "calendar_create", "profile_set", "profile_forget",
+                 "owner_note_send", "direct_call", "end_call"]
+
+-- A block's voice and backend parts; either may be absent.
+promptBlock :: Settings -> Text -> Result Instructions
+promptBlock settings key = do
+  parts <- rule settings "prompts" key :: Result (Map.Map Text Text)
+  let part name = renderOwnerName settings (Map.findWithDefault "" name parts)
+  pure (part "voice", part "backend")
+
+paragraphs :: [Text] -> Text
+paragraphs = T.intercalate "\n\n" . filter (not . T.null) . map T.strip
 
 voiceIdentity :: Settings -> Result Text
 voiceIdentity settings = rule settings "config" "ASSISTANT_IDENTITY_INSTRUCTIONS"
@@ -166,84 +198,6 @@ configuredInstruction settings key fallback
   where
     custom = setting settings key
 
-appendBoth :: Text -> Instructions -> Instructions
-appendBoth text (voice, backend) = (voice <> text, backend <> text)
-
-appendBackend :: Text -> Instructions -> Instructions
-appendBackend text (voice, backend) = (voice, backend <> text)
-
-prependBoth :: Text -> Instructions -> Instructions
-prependBoth text (voice, backend) = (text <> "\n\n" <> voice, text <> "\n\n" <> backend)
-
-applyRule :: Settings -> Bool -> (Text -> Instructions -> Instructions) -> Text -> Instructions -> Result Instructions
-applyRule _ False _ _ current = Right current
-applyRule settings True transform key current = (\text -> transform (renderOwnerName settings text) current) <$> rule settings "live" key
-
-data IntegrationSpec = IntegrationSpec Text Text Text Text Text Text Text
-
-integrationSpecs :: [IntegrationSpec]
-integrationSpecs =
-  [ IntegrationSpec "profile_" "local_profile" "PROFILE_INSTRUCTIONS" "PROFILE_RULE" "" "" ""
-  , IntegrationSpec "windguru_" "windguru" "WINDGURU_INSTRUCTIONS" "" "windguruHeader" "windguru_instructions" "WINDGURU"
-  , IntegrationSpec "gmail_" "google_gmail" "GMAIL_INSTRUCTIONS" "GMAIL_SEND_RULE" "gmailHeader" "gmail_instructions" "GMAIL"
-  , IntegrationSpec "owner_note_" "owner_notes" "" "OWNER_NOTE_INSTRUCTIONS" "" "" ""
-  , IntegrationSpec "calendar_" "google_calendar" "CALENDAR_INSTRUCTIONS" "CALENDAR_CREATION_RULE" "calendarHeader" "calendar_instructions" "CALENDAR"
-  , IntegrationSpec "maps_" "google_maps" "MAPS_INSTRUCTIONS" "" "mapsHeader" "maps_instructions" "MAPS"
-  , IntegrationSpec "contacts_" "google_contacts" "CONTACTS_INSTRUCTIONS" "" "contactsHeader" "contacts_instructions" "CONTACTS"
-  ]
-
-integrate :: Settings -> UTCTime -> Text -> [Text] -> Instructions -> IntegrationSpec -> Result Instructions
-integrate settings now profile names current spec@(IntegrationSpec prefix section _ priority _ _ _)
-  | not (any (prefix `T.isPrefixOf`) names) = Right current
-  | otherwise = do
-      instructions <- integrationInstructions settings spec
-      context <- integrationContext settings now profile section
-      let appended = appendBoth (instructions <> context) current
-          result | T.null priority = Right appended
-                 | otherwise = (`prependBoth` appended) <$> rule settings ("integrations." <> section) priority
-      result
-
-integrationInstructions :: Settings -> IntegrationSpec -> Result Text
-integrationInstructions settings (IntegrationSpec _ section key _ header fallback service)
-  | T.null key = Right ""
-  | T.null header = rule settings ("integrations." <> section) key
-  | otherwise = do
-      base <- rule settings ("integrations." <> section) key
-      separator <- rule settings "protocol" header
-      let settingKey = "PHONE_ASSISTANT_" <> service <> "_INSTRUCTIONS"
-      custom <- configuredInstruction settings settingKey fallback
-      pure (base <> separator <> custom)
-
-integrationContext :: Settings -> UTCTime -> Text -> Text -> Result Text
-integrationContext settings now _ "google_gmail" = gmailTimeContext settings now
-integrationContext _ _ profile "local_profile" = Right profile
-integrationContext _ _ _ _ = Right ""
-
-finishInstructions :: Settings -> UTCTime -> [Text] -> Instructions -> Result Instructions
-finishInstructions settings now names current = do
-  direct <- directInstructions settings ("direct_call" `elem` names) current
-  readOnly <- applyRule settings (not mutations) appendBackend "READ_ONLY_INSTRUCTIONS" direct
-  web <- booleanSetting settings "PHONE_ASSISTANT_WEB_SEARCH"
-  let availableRule | web = Right readOnly
-                    | otherwise = appendConfigured settings "webDisabled" readOnly
-  available <- availableRule
-  timed <- (`appendBoth` available) <$> timeContext settings now
-  applyRule settings ("end_call" `elem` names) prependBoth "END_CALL_INSTRUCTIONS" timed
-  where
-    mutations = any (`elem` names) ["gmail_send", "gmail_reply", "calendar_create", "profile_set", "profile_forget",
-                                   "owner_note_send", "direct_call", "end_call"]
-
-directInstructions :: Settings -> Bool -> Instructions -> Result Instructions
-directInstructions _ False current = Right current
-directInstructions settings True (voice, backend) = do
-  voiceRules <- rule settings "live" "DIRECT_CALL_VOICE_INSTRUCTIONS"
-  backendRules <- rule settings "live" "DIRECT_CALL_INSTRUCTIONS"
-  confirmation <- rule settings "live" "DIRECT_CALL_CONFIRMATION_RULE"
-  pure (prependBoth confirmation (voice <> voiceRules, backend <> backendRules))
-
-appendConfigured :: Settings -> Text -> Instructions -> Result Instructions
-appendConfigured settings key current = (`appendBoth` current) <$> rule settings "protocol" key
-
 toolNames :: [Value] -> [Text]
 toolNames = mapMaybe (textField "name")
 
@@ -253,32 +207,23 @@ configuredZone settings = do
   let encoded = TE.encodeUtf8 name
   maybe (Left (failure "invalid_time_zone")) Right (tzByName encoded)
 
+-- The time-of-day salutation for {{salutation}} in the greeting, in the configured zone.
+salutation :: Settings -> UTCTime -> Result Text
+salutation settings now = do
+  zone <- configuredZone settings
+  phrases <- rule settings "settings" "salutations"
+  let hour = todHour (localTimeOfDay (utcToLocalTimeTZ zone now))
+      started = Map.lookupLE hour (phrases :: Map.Map Int Text)
+  maybe (Left (failure "missing_salutation")) (Right . snd) started
+
 timeContext :: Settings -> UTCTime -> Result Text
 timeContext settings now = do
   zone <- configuredZone settings
   template <- rule settings "protocol" "timeContext"
   let offset = timeZoneForUTCTime zone now
       local = utcToZonedTime offset now
-      values = [("{utc_date}", T.pack (show (utctDay now))), ("{local_time}", isoTime local),
-                ("{zone}", T.pack (timeZoneName offset))]
+      values = [("{local_time}", isoTime local), ("{zone}", T.pack (timeZoneName offset))]
   pure (applyInstructions template values)
-
-gmailTimeContext :: Settings -> UTCTime -> Result Text
-gmailTimeContext settings now = do
-  zone <- configuredZone settings
-  template <- rule settings "protocol" "gmailTimeContext"
-  let day = localDay (utcToLocalTimeTZ zone now)
-      midnight = LocalTime day midnightTime
-      tomorrow = LocalTime (addDays 1 day) midnightTime
-      start = localTimeToUTCTZ zone midnight
-      end = localTimeToUTCTZ zone tomorrow
-      values = [("{midnight}", isoTime (zoned zone start)), ("{tomorrow}", isoTime (zoned zone end)),
-                ("{after}", epochSeconds start), ("{before}", epochSeconds end)]
-  pure (applyInstructions template values)
-  where
-    midnightTime = TimeOfDay 0 0 0
-    zoned zone stamp = utcToZonedTime (timeZoneForUTCTime zone stamp) stamp
-    epochSeconds stamp = T.pack (show (floor (utcTimeToPOSIXSeconds stamp) :: Integer))
 
 isoTime :: ZonedTime -> Text
 isoTime stamp = date <> prefix <> ":" <> suffix

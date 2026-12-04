@@ -119,8 +119,12 @@ withBody EmptyBody request = request
 withBody (FormBody fields) request = HTTP.urlEncodedBody fields request
 withBody (JsonBody value) request = request
   { HTTP.requestBody = HTTP.RequestBodyLBS (encode value)
-  , HTTP.requestHeaders = ("Content-Type", "application/json") : HTTP.requestHeaders request
+  , HTTP.requestHeaders = headers
   }
+  where
+    existing = HTTP.requestHeaders request
+    headers | any ((== "Content-Type") . fst) existing = existing
+            | otherwise = ("Content-Type", "application/json") : existing
 
 readResponse :: HTTP.Response a -> Result ByteString -> Result Response
 readResponse response body = Response status headers <$> body

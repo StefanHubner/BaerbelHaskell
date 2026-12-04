@@ -7,7 +7,7 @@ license: NONE
 synopsis: Functional telephone assistant
 extra-source-files:
 - config/global.yaml
-- config/instructions.yaml
+- config/instructions/*.yaml
 - config/tools/*.yaml
 - config/asterisk/*.conf.in
 - config/users.sql
@@ -58,7 +58,7 @@ dependencies:
 - vector >= 0.12
 - websockets >= 0.12
 - wuss >= 1.1
-- wai >= 3.2
+- wai >= 3.2.4
 - warp >= 3.3
 - case-insensitive >= 1.2
 - cassava >= 0.5

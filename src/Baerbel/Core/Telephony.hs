@@ -6,7 +6,7 @@ import Baerbel.Core.CallState
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.JSON (jsonOptions, resultValue, textField)
 import Baerbel.Core.Routing
-import Data.Aeson (Value(..), FromJSON(..), genericParseJSON)
+import Data.Aeson (Value(..), FromJSON(..), ToJSON(..), genericParseJSON, genericToJSON)
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import Data.ByteString (ByteString)
@@ -20,7 +20,11 @@ import GHC.Generics (Generic)
 
 data TelephonyConfig = TelephonyConfig
   { amiUsername :: Text, amiPassword :: Text, directEnabled :: Bool
-  , routeSettings :: RouteSettings, dialTimeoutSeconds :: Int, recordingDirectory :: FilePath, telephonyRules :: TelephonyRules, amiRules :: AMIRules }
+  , routeSettings :: RouteSettings, dialTimeoutSeconds :: Int, recordingDirectory :: FilePath, telephonyRules :: TelephonyRules, amiRules :: AMIRules
+  , routePhrases :: RoutePhrases }
+
+data CallReport = CallReport {callStatus :: Text, callTranscript :: Text} deriving (Generic, Eq, Show)
+instance ToJSON CallReport where toJSON = genericToJSON (jsonOptions 4)
 
 data TelephonyRules = TelephonyRules
   { nativeDialGraceSeconds :: Int, nativeRecoveryMicros :: Int

@@ -6,10 +6,10 @@ checks and a focused actual-provider tool check described below. Earlier
 real-call and longer synthetic-session results retain their stated release scope;
 no real Asterisk call or latency benchmark has been performed for this release.
 
-Run the local checks using the private user file at `~/.config/baerbel/user.json`:
+The live checks call the real providers, so they need the API keys. Pass a private settings file (`{"environment": {...}}`, kept outside the repository):
 
 ```sh
-make live-check
+make live-check LIVE_CONFIG=/path/to/private-settings.json
 ```
 
 The executable uses the production Haskell HTTP, OAuth, WebSocket, speech, tool,

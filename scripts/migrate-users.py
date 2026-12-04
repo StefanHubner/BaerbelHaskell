@@ -141,6 +141,13 @@ def migrate(global_path: Path, legacy_path: Path, config_path: Path, database: P
                        for user, account in legacy["accounts"].items()))
 
 
+def repository_first(installation: dict[str, object], shared: dict[str, str]) -> dict[str, object]:
+    """Drop private values for keys the repository's defaults now set, so a deploy applies them."""
+    environment = cast(dict[str, str], installation["environment"])
+    kept = {name: value for name, value in environment.items() if name not in shared}
+    return installation | {"environment": kept}
+
+
 def write_global_config(template: Path, target: Path, installation: dict[str, object]) -> None:
     config = template.read_text().rstrip()
     block = yaml.safe_dump({"installation": installation}, allow_unicode=True, sort_keys=False)
@@ -156,7 +163,8 @@ def main(args: list[str]) -> int:
                 return migrate(Path(global_file), Path(source), Path(config), Path(database), True)
             case ["merge", global_file, installed, config]:
                 current = yaml.safe_load(Path(installed).read_text())
-                write_global_config(Path(global_file), Path(config), current["installation"])
+                shared = yaml.safe_load(Path(global_file).read_text())["defaults"]
+                write_global_config(Path(global_file), Path(config), repository_first(current["installation"], shared))
                 return 0
             case ["refresh", global_file, source, config]:
                 target = yaml.safe_load(Path(config).read_text())["installation"]

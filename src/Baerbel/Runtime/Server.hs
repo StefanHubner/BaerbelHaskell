@@ -10,7 +10,8 @@ import Baerbel.Runtime.AudioSocket
       Packet(..),
       PacketKind(..),
       readCallId,
-      readPacket )
+      readPacket,
+      readPacketOrEOF )
 import Baerbel.Runtime.Concurrent ( raceWorkers )
 import Baerbel.Runtime.Error ( Failure, Result, failure )
 import Baerbel.Runtime.Live ( Media(..) )
@@ -146,10 +147,11 @@ socketMedia rules client keypad observer = Media
 
 readAudio :: Socket -> (ByteString -> IO ()) -> IO (Result (Maybe ByteString))
 readAudio client keypad = do
-  packet <- readPacket client
+  packet <- readPacketOrEOF client
   case packet of
     Left err -> pure (Left err)
-    Right (Packet Hangup _) -> pure (Right Nothing)
-    Right (Packet Audio bytes) -> pure (Right (Just bytes))
-    Right (Packet Dtmf digit) -> keypad digit >> readAudio client keypad
+    Right Nothing -> pure (Right Nothing)
+    Right (Just (Packet Hangup _)) -> pure (Right Nothing)
+    Right (Just (Packet Audio bytes)) -> pure (Right (Just bytes))
+    Right (Just (Packet Dtmf digit)) -> keypad digit >> readAudio client keypad
     Right _ -> pure (Left (failure "unexpected_audiosocket_packet"))

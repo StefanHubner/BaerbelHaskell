@@ -1,6 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Baerbel.Runtime.Session
   ( ownerSession, playHandoff, telephonyConfiguration, liveConfiguration, announcementConfig, runAnnouncement
+  , CallExtras(..), summariseMeeting
   ) where
 
 import Baerbel.Core.AudioMetrics ( AudioDelivery(..) )
@@ -8,8 +9,8 @@ import Baerbel.Core.Config
     ( Settings, setting, booleanSetting, toolDefinitions, rule )
 import Baerbel.Core.Error ( Result, failure )
 import Baerbel.Core.Protocol
-    ( buildSessionWithProfile, announcementReady )
-import Baerbel.Core.Routing ( announcement, NumberValidator )
+    ( buildSessionWithProfile, announcementReady, configuredInstruction, salutation )
+import Baerbel.Core.Routing ( RoutePhrases(..), announcement, NumberValidator )
 import Baerbel.Core.Session
 import Baerbel.Runtime.EndCall
     ( EndConfig(..),
@@ -22,7 +23,7 @@ import Baerbel.Runtime.Live
       appendTranscript,
       LiveControls(playAnnouncement, hasPendingTools, stopSession),
       Media(observeEvent, finishCall, beforeTool, observeInputAudio,
-            afterTool, progressSuppressed, sendAudio, muteInput),
+            afterTool, progressSuppressed, sendAudio, muteInput, mediaPaused),
       runLiveSession )
 import Baerbel.Runtime.Logging ( Report, reportOwnerEvent )
 import Baerbel.Runtime.ManagedMedia
@@ -39,6 +40,7 @@ import Baerbel.Runtime.Services
       withCallServices,
       deliverOwnerNote,
       ownerProfileContext,
+      ownerMail,
       dispatch )
 import Baerbel.Runtime.Speech ( audiblePCM )
 import Baerbel.Runtime.Telephony
@@ -47,17 +49,22 @@ import Baerbel.Runtime.Telephony
       OwnerControl(..),
       Handoffs,
       claimHandoff,
+      freshUUID,
       openOwner )
 import Control.Concurrent ( threadDelay )
 import Control.Concurrent.Async ( race )
 import Control.Concurrent.STM
-    ( atomically, TVar, newTVarIO, readTVarIO, writeTVar, modifyTVar' )
+    ( atomically, TVar, newTVarIO, readTVar, readTVarIO, writeTVar, modifyTVar' )
 import Control.Exception ( finally )
 import Control.Monad ( when, void )
-import Data.Aeson ( Value )
+import Data.Aeson ( Value, object, (.=) )
+import Baerbel.Core.Usage ( destinationClass )
+import Baerbel.Core.PutThrough ( foundNumbers, putThroughAllowed )
+import Baerbel.Core.CallTranscript ( Turns, addHeard, hasTurns, noTurns, renderTurns )
+import qualified Data.Set as Set
 import Data.List ( sortOn, elemIndex )
 import Data.Map.Strict ( Map )
-import Data.Maybe ( fromMaybe )
+import Data.Maybe ( fromMaybe, isJust, listToMaybe )
 import Data.Text ( Text )
 import Data.Time ( UTCTime, getCurrentTime )
 import Data.Word ( Word64 )
@@ -172,7 +179,9 @@ ownerCanResume owner = do
 
 nativeMedia :: Settings -> ManagedCall -> Pin.PinGate -> TelephonyMedia
 nativeMedia settings managed pin = TelephonyMedia
-  { announceRoute = \route label -> announceManaged settings managed (announcement route label) "I will connect you now" True
+  { announceRoute = \route label -> case rule settings "telephony" "speech" of
+      Left err -> pure (Left err)
+      Right phrases -> announceManaged settings managed (announcement phrases route label) (phraseCompletion phrases) True
   , pauseMedia = pauseManaged managed, resumeExisting = resumeManaged managed
   , waitResumed = waitManaged managed, keypadDigit = Pin.feedDigit pin
   }
@@ -195,9 +204,15 @@ announceManaged settings managed line completion interruptible = case configurat
 
 runOwner :: Settings -> Services -> ManagedCall -> Pin.PinGate -> Maybe OwnerControl -> IO (Result ())
 runOwner settings factories managed pin owner = withCallServices factories $ \services -> do
+  mail <- sequenceA (ownerMail factories)
+  let mailServices = [Service "mail" (toolDefinitions settings "MAIL_TOOLS") execute | Just (execute, _, _) <- [mail]]
+      queued = [queue | Just (_, _, queue) <- [mail]]
+      current = managedMedia managed
+      observe event = observeEvent current event >> mapM_ (\(_, record, _) -> record event) mail
+      monitored = managed {managedMedia = current {observeEvent = observe}}
   context <- fromMaybe (pure (Right "")) (ownerProfileContext factories)
   archive <- openArchive settings owner
-  let run text = withNotes settings factories archive (observeEvent (managedMedia managed)) (continueOwner settings services managed pin owner text)
+  let run text = withNotes settings factories archive (observeEvent (managedMedia managed)) (continueOwner settings (services ++ mailServices) monitored pin owner (listToMaybe queued) text)
   finally (Effects.continue run context) (maybe (pure ()) closeRecording archive)
 
 openArchive :: Settings -> Maybe OwnerControl -> IO (Maybe Archive)
@@ -219,36 +234,69 @@ withNotes settings factories archive report action
       deliver <- prepare
       withNoteRuntime cfg rules archive deliver report (action . Just)
 
-continueOwner :: Settings -> [Service] -> ManagedCall -> Pin.PinGate -> Maybe OwnerControl -> Text -> Maybe NoteRuntime -> IO (Result ())
-continueOwner settings services managed pin owner profile notesRuntime = do
+-- State of one owner call beyond the live session.
+data CallExtras = CallExtras
+  { foundSet :: TVar (Set.Set Text)  -- numbers Maps returned, for put-through rules
+  , noting :: TVar Bool  -- note-taker mode: silent, listening, no tools
+  , meeting :: TVar Turns  -- what she heard while taking notes
+  , emailTask :: Maybe (Text -> Text -> IO ())  -- queue a task whose result is emailed
+  }
+
+continueOwner :: Settings -> [Service] -> ManagedCall -> Pin.PinGate -> Maybe OwnerControl -> Maybe (Text -> Text -> IO ()) -> Text -> Maybe NoteRuntime -> IO (Result ())
+continueOwner settings services managed pin owner queue profile notesRuntime = do
   now <- getCurrentTime
-  let configured = ownerConfiguration settings services managed pin owner profile notesRuntime now
-      run (cfg, handlers) = runOwnerMedia cfg handlers managed pin owner notesRuntime
+  extras <- CallExtras <$> newTVarIO Set.empty <*> newTVarIO False <*> newTVarIO noTurns <*> pure queue
+  let configured = ownerConfiguration settings services managed pin owner profile notesRuntime now extras
+      run (cfg, handlers) = runOwnerMedia settings cfg handlers managed pin owner notesRuntime extras
   Effects.continue run configured
 
-ownerConfiguration :: Settings -> [Service] -> ManagedCall -> Pin.PinGate -> Maybe OwnerControl -> Text -> Maybe NoteRuntime -> UTCTime -> Result (LiveConfig, [Service])
-ownerConfiguration settings services managed pin owner profile notesRuntime now = do
+ownerConfiguration :: Settings -> [Service] -> ManagedCall -> Pin.PinGate -> Maybe OwnerControl -> Text -> Maybe NoteRuntime -> UTCTime -> CallExtras -> Result (LiveConfig, [Service])
+ownerConfiguration settings services managed pin owner profile notesRuntime now extras = do
   ending <- endConfiguration settings
   descriptions <- rule settings "providers" "help"
   order <- rule settings "protocol" "integrationOrder"
-  handlers <- ownerServices settings services managed pin owner notesRuntime ending descriptions order
+  handlers <- ownerServices settings services managed pin owner notesRuntime ending descriptions order extras
   let schemas = hostedTools settings ++ concatMap serviceTools handlers
   session <- buildSessionWithProfile settings now profile schemas
-  cfg <- liveConfiguration settings session (setting settings "PHONE_ASSISTANT_GREETING")
+  greeting <- configuredInstruction settings "PHONE_ASSISTANT_GREETING" "greeting"
+  hello <- salutation settings now
+  let opening = T.replace "{{salutation}}" hello greeting
+  cfg <- liveConfiguration settings session opening
   pure (cfg, handlers)
 
-ownerServices :: Settings -> [Service] -> ManagedCall -> Pin.PinGate -> Maybe OwnerControl -> Maybe NoteRuntime -> EndConfig -> Map Text Text -> [Text] -> Result [Service]
-ownerServices settings services managed pin owner notesRuntime ending descriptions order = do
+ownerServices :: Settings -> [Service] -> ManagedCall -> Pin.PinGate -> Maybe OwnerControl -> Maybe NoteRuntime -> EndConfig -> Map Text Text -> [Text] -> CallExtras -> Result [Service]
+ownerServices settings services managed pin owner notesRuntime ending descriptions order extras = do
   value <- Tools.help descriptions schemas
   let helpService = Service "assistant" helpSchemas (\_ _ _ -> pure (Right value))
-  Right (available ++ [helpService])
+  Right (map silenced (available ++ [helpService]))
   where
-    calling = maybe [] (\control -> [Service "direct" (toolDefinitions settings "DIRECT_CALL_TOOLS") (executeDirect control)]) owner
+    found = foundSet extras
+    -- While taking notes she uses no tools at all, whatever she hears.
+    silenced service = service {serviceExecute = \name args request -> do
+      quiet <- readTVarIO (noting extras)
+      if quiet then pure (Left (failure "note_taking_active")) else serviceExecute service name args request}
+    noteTaker = [Service "note_taker" (toolDefinitions settings "NOTE_TAKER_TOOLS") startNotes
+      | booleanSetting settings "PHONE_ASSISTANT_NOTE_TAKER" == Right True, isJust (emailTask extras)]
+    startNotes _ _ _ = case (,) <$> rule settings "note_taker" "announcement" <*> rule settings "note_taker" "completion" of
+      Left err -> pure (Left err)
+      Right (line, completion) -> do
+        -- Everyone hears that notes are being taken; then she goes silent.
+        _ <- announceManaged settings managed line completion False
+        atomically (writeTVar (noting extras) True)
+        pure (Right (object ["status" .= ("ok" :: Text), "result" .= ("taking_notes" :: Text)
+          , "instruction" .= ("Stay silent until the call ends. Do not answer anyone." :: Text)]))
+    calling = maybe [] (\control -> [Service "direct" (toolDefinitions settings "DIRECT_CALL_TOOLS") (guarded (executeDirect control))]) owner
+    -- On plans with PHONE_ASSISTANT_PUT_THROUGH=found, only numbers Maps returned in this call.
+    guarded execute name args request = do
+      known <- readTVarIO found
+      if putThroughAllowed (setting settings "PHONE_ASSISTANT_PUT_THROUGH") known args
+        then execute name args request
+        else pure (Left (failure "put_through_needs_found_number"))
     notesService = maybe [] (\notes -> [Service "owner_note" (toolDefinitions settings "OWNER_NOTE_TOOLS") (noteExecute notes)]) notesRuntime
     end = Service "end" (toolDefinitions settings "END_CALL_TOOLS") (executeOwnerEnd managed pin notesRuntime ending settings)
     rank service = fromMaybe (length order) (elemIndex (servicePrefix service) order)
     integrated = sortOn rank (services ++ notesService)
-    available = integrated ++ calling ++ [end]
+    available = integrated ++ calling ++ noteTaker ++ [end]
     helpSchemas = toolDefinitions settings "HELP_TOOLS"
     schemas = hostedTools settings ++ concatMap serviceTools available ++ helpSchemas
 
@@ -273,21 +321,50 @@ endEffects managed controls settings = EndEffects
   , markEnded = stopSession controls
   }
 
-runOwnerMedia :: LiveConfig -> [Service] -> ManagedCall -> Pin.PinGate -> Maybe OwnerControl -> Maybe NoteRuntime -> IO (Result ())
-runOwnerMedia cfg services managed pin owner notesRuntime = do
+runOwnerMedia :: Settings -> LiveConfig -> [Service] -> ManagedCall -> Pin.PinGate -> Maybe OwnerControl -> Maybe NoteRuntime -> CallExtras -> IO (Result ())
+runOwnerMedia settings cfg services managed pin owner notesRuntime extras = do
   let transport = (managedMedia managed)
         { muteInput = Pin.collecting pin, beforeTool = Pin.prepareTool pin
-        , observeEvent = \event -> observeEvent (managedMedia managed) event >> maybe (pure ()) (`noteEvent` event) notesRuntime
+        , observeEvent = \event -> do
+            observeEvent (managedMedia managed) event
+            maybe (pure ()) (`noteEvent` event) notesRuntime
+            atomically (readTVar (noting extras) >>= \quiet -> when quiet (modifyTVar' (meeting extras) (addHeard event)))
+        -- Silent while taking notes: her voice is not played.
+        , mediaPaused = (||) <$> readTVarIO (noting extras) <*> mediaPaused (managedMedia managed)
         , observeInputAudio = maybe (const (pure ())) noteAudio notesRuntime
-        , afterTool = afterOwnerTool managed owner
+        , afterTool = \name output -> do
+            atomically (modifyTVar' (foundSet extras) (Set.union (Set.fromList (foundNumbers name output))))
+            afterOwnerTool managed owner name output
         , progressSuppressed = (||) <$> Pin.collecting pin <*> maybe (pure False) notePending notesRuntime
         }
   result <- runLiveSession cfg (dispatch services) transport
+  summariseMeeting settings extras
   answered <- maybe (pure False) ownerAnswered owner
   finish answered result
   where
-    finish True result = maybe (pure result) waitOwnerFinished owner
+    finish True result = maybe (pure result) connected owner
     finish False result = pure result
+    -- Bärbel has put the owner through; the call is metered until it ends.
+    connected control = do
+      started <- Effects.monotonicSeconds
+      finished <- waitOwnerFinished control
+      ended <- Effects.monotonicSeconds
+      destination <- ownerDestination control
+      observeEvent (managedMedia managed) (object ["type" .= ("phone.connected_finished" :: Text)
+        , "destination" .= maybe "abroad" destinationClass destination, "seconds" .= (round (ended - started) :: Int)])
+      pure finished
+
+-- After a call she took notes in, the transcript becomes a task for the task
+-- worker: summarise, and email the result in the owner's language.
+summariseMeeting :: Settings -> CallExtras -> IO ()
+summariseMeeting settings extras = do
+  quiet <- readTVarIO (noting extras)
+  heard <- readTVarIO (meeting extras)
+  case (quiet && hasTurns heard, emailTask extras, rule settings "note_taker" "summary_request") of
+    (True, Just queue, Right request) -> do
+      ident <- freshUUID
+      queue ("meeting-" <> ident) (request <> renderTurns 60000 heard)
+    _ -> pure ()
 
 afterOwnerTool :: ManagedCall -> Maybe OwnerControl -> Text -> Value -> IO ()
 afterOwnerTool managed owner name _

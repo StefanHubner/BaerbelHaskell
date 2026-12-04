@@ -1,7 +1,7 @@
 module Baerbel.Runtime.Application (checkConfiguration, runApplication, checkAccounts, runAccounts) where
 
-import Baerbel.Core.Accounts (Subscriber(..))
-import Baerbel.Core.Config (Settings)
+import Baerbel.Core.Accounts (Subscriber(..), accountSettings, infrastructure)
+import Baerbel.Core.Config (Settings(..))
 import Baerbel.Runtime.Accounts (AccountIngress(..), accountIngress)
 import Baerbel.Runtime.Config
     ( setting, rule, booleanSetting )
@@ -11,8 +11,10 @@ import Baerbel.Runtime.HTTP ( newRawSender )
 import Baerbel.Runtime.IncomingSession
     ( IncomingServices(..), incomingSession )
 import Baerbel.Runtime.Logging ( Report, withLogging )
+import Baerbel.Runtime.Mail (Mail, withMail, ownerMailTools)
 import Baerbel.Runtime.ManagedMedia ( newRegistry )
 import Baerbel.Runtime.Messages ( Messages, withMessages )
+import Baerbel.Runtime.OutboundCall (OutboundCalls, newOutboundCalls, claimOutbound, placeOutboundCall)
 import Baerbel.Core.PhoneNumber ( numberValidator )
 import Baerbel.Core.Routing ( NumberValidator )
 import Baerbel.Runtime.Pin ( parsePinHash )
@@ -24,6 +26,8 @@ import Baerbel.Runtime.Services
 import Baerbel.Runtime.Session
     ( ownerSession, telephonyConfiguration )
 import Baerbel.Runtime.Storage (AccountStore(..))
+import Baerbel.Runtime.UserDatabase (readAccounts)
+import Baerbel.Runtime.Usage (meterReport, meteredCall)
 import Baerbel.Runtime.Speech ( withResampler, resample )
 import Baerbel.Runtime.Telephony
     ( newHandoffs,
@@ -38,14 +42,15 @@ import Control.Exception ( bracket, finally )
 import Control.Monad ( void )
 import Data.Aeson ( (.=) )
 import Data.Map.Strict (Map)
-import Data.Maybe (isJust)
+import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import Data.Text (Text)
 import System.Directory ( findExecutable )
 import System.Posix.Signals
     ( Handler(..), installHandler, sigINT, sigTERM )
 import qualified Data.ByteString as Bytes ( replicate )
-import qualified Baerbel.Runtime.Effects as Effects ( continue, runAll )
+import qualified Baerbel.Runtime.Effects as Effects ( continue, mapResult, runAll )
 import qualified Data.Text as Text ( null, unpack )
 
 checkConfiguration :: Settings -> IO (Result ())
@@ -114,10 +119,15 @@ withNotifications store settings output action
 
 runConfigured :: Settings -> NumberValidator -> Services -> Report -> Maybe Messages -> IO (Result ())
 runConfigured settings validate services output messages =
-  withHandlers settings validate services output messages (startServer settings validate output)
+  withHandlers settings validate (const output) bind
+  where bind incoming owner = startServer settings validate output (incoming settings services messages) (owner settings services)
 
-withHandlers :: Settings -> NumberValidator -> Services -> Report -> Maybe Messages -> (CallHandler -> CallHandler -> IO (Result ())) -> IO (Result ())
-withHandlers settings validate services output messages action = Effects.continue start configured
+type IncomingHandler = Settings -> Services -> Maybe Messages -> CallHandler
+type OwnerHandler = Settings -> Services -> CallHandler
+
+-- The report for each kind of call ("owner", "public"): per account it also meters usage.
+withHandlers :: Settings -> NumberValidator -> (Text -> Report) -> (IncomingHandler -> OwnerHandler -> IO (Result ())) -> IO (Result ())
+withHandlers settings validate output action = Effects.continue start configured
   where
   configured = (,,) <$> telephonyConfiguration settings <*> rule settings "runtime" "native_pause_extra_seconds" <*> rule settings "runtime" "socket"
   start (native, extra, sockets) = do
@@ -127,9 +137,9 @@ withHandlers settings validate services output messages action = Effects.continu
     handoffs <- newHandoffs (telephonyRules native)
     bind ownerRegistry publicRegistry handoffs
   bind ownerRegistry publicRegistry handoffs = do
-    let public = IncomingServices (lookupPublicCaller services) messages
-        incoming = incomingSession settings public output publicRegistry handoffs
-        owner = ownerSession settings validate services output ownerRegistry handoffs
+    let incoming latest services messages = incomingSession latest public (output "public") publicRegistry handoffs
+          where public = IncomingServices (lookupPublicCaller services) messages
+        owner latest services = ownerSession latest validate services (output "owner") ownerRegistry handoffs
     action incoming owner
 
 checkAccounts :: FilePath -> Map Text Subscriber -> IO (Result ())
@@ -145,32 +155,63 @@ runAccounts shared database accounts = withLogging logPath (withShutdown . start
     logPath | Text.null path = Nothing
             | otherwise = Just (Text.unpack path)
     start output = Effects.continue (open output) (numberValidator shared)
-    open output validate = Effects.continue run (accountIngress shared accounts validate)
+    open output validate = Effects.continue run (accountIngress shared accounts current validate)
       where
-      run entry = withAccounts database validate output (Map.toList accounts) Map.empty (startAccounts shared validate output entry)
+      run entry = do
+        calls <- newOutboundCalls
+        let place = placeOutboundCall output calls
+            serveAccounts = startAccounts shared database current validate output entry calls
+        withMail shared database output place (\ident -> (>>= findSubscriber ident) <$> current) $ \mail ->
+          withAccounts mail database current validate output (Map.toList accounts) Map.empty serveAccounts
+    values = Map.restrictKeys (settingsValues shared) (Set.fromList infrastructure)
+    current = Effects.mapResult (accountSettings (settingsGlobal shared) values) (readAccounts database)
 
-withAccounts :: FilePath -> NumberValidator -> Report -> [(Text, Subscriber)] -> Map Text AccountCalls -> (Map Text AccountCalls -> IO (Result ())) -> IO (Result ())
-withAccounts _ _ _ [] prepared action = action prepared
-withAccounts database validate output ((ident, sub) : rest) prepared action =
-  withServices store settings withNotificationsFor
+type Subscribers = IO (Result (Map Text Subscriber))
+
+withAccounts :: Maybe Mail -> FilePath -> Subscribers -> NumberValidator -> Report -> [(Text, Subscriber)] -> Map Text AccountCalls -> (Map Text AccountCalls -> IO (Result ())) -> IO (Result ())
+withAccounts _ _ _ _ _ [] prepared action = action prepared
+withAccounts mail database current validate output ((ident, sub) : rest) prepared action =
+  withNotifications store settings output handlers
   where
     settings = subscriberSettings sub
-    store = Just (AccountStore database ident)
-    withNotificationsFor services = withNotifications store settings output (handlers services)
-    handlers services messages = withHandlers settings validate services output messages register
-    register incoming owner = withAccounts database validate output rest updated action
+    scoped = AccountStore database ident
+    store = Just scoped
+    handlers messages = withHandlers settings validate (\kind -> meterReport scoped kind output) (register messages)
+    timed kind = meteredCall scoped kind output
+    register messages incoming owner = withAccounts mail database current validate output rest updated action
       where
-      calls = AccountCalls owner (publicHandler incoming)
+      ownerWithMail latest services = owner latest services {ownerMail = fmap (`ownerMailTools` scoped) mail}
+      calls = AccountCalls (timed "owner" (fresh ownerWithMail)) (timed "public" <$> publicHandler (fresh (\latest services -> incoming latest services messages)))
       updated = Map.insert ident calls prepared
+    fresh use callId socket = do
+      loaded <- current
+      Effects.continue run (loaded >>= findSubscriber ident)
+      where
+        run latest = withServices store latest (\services -> use latest services callId socket)
     publicHandler incoming
       | booleanSetting settings "INCOMING_SCREENING_ENABLED" == Right True = Just incoming
       | otherwise = Nothing
 
-startAccounts :: Settings -> NumberValidator -> Report -> AccountIngress -> Map Text AccountCalls -> IO (Result ())
-startAccounts shared validate output ingress accounts = Effects.continue (serveReported output) configured
+findSubscriber :: Text -> Map Text Subscriber -> Result Settings
+findSubscriber ident accounts = maybe rejected (Right . subscriberSettings) (Map.lookup ident accounts)
+  where rejected = Left (failure "account_call_not_permitted")
+
+startAccounts :: Settings -> FilePath -> Subscribers -> NumberValidator -> Report -> AccountIngress -> OutboundCalls -> Map Text AccountCalls -> IO (Result ())
+startAccounts shared database current validate output ingress calls accounts = Effects.continue (serveReported output) configured
   where
-    owner = dispatchAccount ingress True (Just . ownerCall) accounts
-    incoming = dispatchAccount ingress False publicCall accounts
+    owner ident socket = do
+      outbound <- claimOutbound calls ident
+      let handler = fromMaybe inboundOwner outbound
+      handler ident socket
+    inboundOwner = dispatchAccount ingress True (\ident -> maybe (Just (newCaller ident)) (Just . ownerCall) (Map.lookup ident accounts))
+    incoming = dispatchAccount ingress False (\ident -> Map.lookup ident accounts >>= publicCall)
+    newCaller ident = meteredCall store "owner" output $ \callId socket -> do
+      loaded <- current
+      let run settings = withServices (Just store) settings open
+            where
+              open services = withHandlers settings validate (\kind -> meterReport store kind output) (\_ call -> call settings services callId socket)
+      Effects.continue run (loaded >>= findSubscriber ident)
+      where store = AccountStore database ident
     configured = do
       cfg <- serverConfiguration shared validate output incoming owner
       screening <- rule shared "runtime" "incoming_port"
@@ -181,12 +222,12 @@ startAccounts shared validate output ingress accounts = Effects.continue (serveR
       pure cfg {incomingPort = port, homePort = Just agi, homeHandler = accountAGI ingress}
     hasPublic = isJust . publicCall
 
-dispatchAccount :: AccountIngress -> Bool -> (AccountCalls -> Maybe CallHandler) -> Map Text AccountCalls -> CallHandler
-dispatchAccount ingress owner select accounts ident socket = do
+dispatchAccount :: AccountIngress -> Bool -> (Text -> Maybe CallHandler) -> CallHandler
+dispatchAccount ingress owner select ident socket = do
   account <- identifyAccount ingress owner ident
   Effects.continue run (account >>= handler)
   where
-    handler key = maybe rejected Right (Map.lookup key accounts >>= select)
+    handler key = maybe rejected Right (select key)
     rejected = Left (failure "account_call_not_permitted")
     run call = call ident socket
 

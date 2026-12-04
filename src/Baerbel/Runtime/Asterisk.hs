@@ -15,13 +15,14 @@ import Data.Char (isDigit)
 import Data.List (isSuffixOf, sort)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
-import Data.Maybe (mapMaybe)
+import Data.Maybe (isJust, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import qualified Data.Text.IO as Text
 import qualified Data.Yaml as Yaml
-import Database.SQLite.Simple (Connection, Only(..), Query, execute, execute_, query_, withConnection, withImmediateTransaction)
+import Baerbel.Runtime.UserDatabase (sipSchema)
+import Database.SQLite.Simple (Connection, Only(..), Query, execute, execute_, query_, withConnection, withImmediateTransaction, withTransaction)
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory, removeFile, removeDirectoryRecursive)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>))
@@ -62,11 +63,9 @@ writeSip database previous standard pro = databaseResult "sip_database_unavailab
       execute_ connection "PRAGMA defer_foreign_keys=ON"
       execute connection "UPDATE users SET id='stefan' WHERE id=? AND user_type='Pro'" (Only previous)
       mapM_ (\sql -> execute connection sql (Only previous)) renameStatements
-      execute_ connection "CREATE TABLE IF NOT EXISTS sip_accounts (number TEXT PRIMARY KEY, username TEXT NOT NULL, password TEXT NOT NULL, pro_user_id TEXT UNIQUE REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE) WITHOUT ROWID"
-      execute_ connection "CREATE UNIQUE INDEX IF NOT EXISTS one_shared_sip ON sip_accounts ((1)) WHERE pro_user_id IS NULL"
-      execute_ connection "CREATE VIEW IF NOT EXISTS user_sip_accounts AS SELECT users.id AS user_id, sip_accounts.number AS sip_number FROM users JOIN sip_accounts ON (users.user_type='Standard' AND sip_accounts.pro_user_id IS NULL) OR (users.user_type='Pro' AND sip_accounts.pro_user_id=users.id)"
-      insertSip connection standard Nothing
-      insertSip connection pro (Just "stefan")
+      mapM_ (execute_ connection) sipSchema
+      insertSip connection standard "INSERT INTO shared_sip_accounts VALUES ('Standard',?)"
+      insertSip connection pro "INSERT INTO pro_sip_accounts VALUES ('stefan',?)"
 
 renameStatements :: [Query]
 renameStatements =
@@ -79,21 +78,31 @@ renameStatements =
   , "UPDATE sms_receipts SET user_id='stefan' WHERE user_id=?"
   , "UPDATE event_cursors SET user_id='stefan' WHERE user_id=?" ]
 
-insertSip :: Connection -> Sip -> Maybe Text -> IO ()
-insertSip connection line owner = execute connection "INSERT INTO sip_accounts VALUES (?,?,?,?)" values
-  where values = (sipNumber line, sipUser line, sipPassword line, owner)
+insertSip :: Connection -> Sip -> Query -> IO ()
+insertSip connection line use = do
+  execute connection "INSERT INTO sip_accounts VALUES (?,?,?)" (sipNumber line, sipUser line, sipPassword line)
+  execute connection use (Only (sipNumber line))
 
 readRoster :: FilePath -> IO (Result Roster)
 readRoster path = mapResult buildRoster (databaseResult "sip_database_unavailable" (withConnection path fetch))
   where
-    fetch connection = (,) <$> query_ connection "SELECT number, username, password FROM sip_accounts WHERE pro_user_id IS NULL"
-      <*> query_ connection "SELECT users.id, users.phone, number, username, password FROM users LEFT JOIN sip_accounts ON users.id=pro_user_id WHERE user_type='Pro'"
+    fetch connection = withTransaction connection $ do
+      tables <- query_ connection "SELECT 1 FROM sqlite_master WHERE name='sip_outbound_credentials' AND type='table'"
+      portal <- query_ connection "SELECT 1 FROM sqlite_master WHERE name='web_registrations' AND type='table'"
+      let password = if null (tables :: [Only Int]) then "NULL"
+            else "(SELECT password FROM sip_outbound_credentials AS o WHERE o.number=s.number)"
+          dedicated = "SELECT users.id, users.phone, s.number, s.username, s.password," <> password
+            <> " FROM users LEFT JOIN pro_sip_accounts AS p ON p.user_id=users.id LEFT JOIN sip_accounts AS s ON s.number=p.number WHERE user_type='Pro'" <> unstaged
+          -- A paid Pro account waits for its number; once staged, its line is rendered for checking before activation.
+          unstaged = if null (portal :: [Only Int]) then "" else " AND NOT (p.number IS NULL AND EXISTS (SELECT 1 FROM web_registrations r WHERE r.phone=users.phone AND r.verified_at IS NOT NULL AND r.status='pending_provisioning'))"
+      (,) <$> query_ connection "SELECT s.number, s.username, s.password FROM shared_sip_accounts AS shared JOIN sip_accounts AS s ON s.number=shared.number WHERE shared.user_type='Standard'"
+          <*> query_ connection dedicated
 
-buildRoster :: ([(Text, Text, Text)], [(Text, Text, Maybe Text, Maybe Text, Maybe Text)]) -> Result Roster
+buildRoster :: ([(Text, Text, Text)], [(Text, Text, Maybe Text, Maybe Text, Maybe Text, Maybe Text)]) -> Result Roster
 buildRoster ([(number, user, secret)], dedicated) = Roster <$> sip number user secret <*> (Map.fromList <$> traverse row dedicated)
   where
-    row (ident, phone, Just did, Just name, Just password) | validId ident && validPhone phone = siteLine <$> sip did name password
-      where siteLine line = (ident, ProLine line phone)
+    row (ident, phone, Just did, Just name, Just password, outbound) | validId ident && validPhone phone = siteLine <$> sip did name password
+      where siteLine line = (ident, ProLine line phone outbound)
     row _ = Left (failure "pro_sip_account_required")
 buildRoster _ = Left (failure "shared_sip_account_required")
 
@@ -128,7 +137,10 @@ readSitePlan config database templates = runExceptT $ do
   roster <- ExceptT (readRoster database)
   sources <- ExceptT (ioResult "asterisk_templates_unavailable" (readTemplates templates))
   files <- except (renderSite site roster sources)
-  let endpoints = map (Text.unpack . proEndpoint) (Map.keys (proSip roster))
+  let accounts = proSip roster
+      outgoing = Map.keys (Map.filter configured accounts)
+      configured = isJust . proLineOutboundPassword
+      endpoints = map Text.unpack (map proEndpoint (Map.keys accounts) ++ map outboundProEndpoint outgoing)
   ExceptT (completePlan (siteDirectory site) files (wireModules (Map.keys files)) endpoints)
 
 readTemplates :: FilePath -> IO (Map FilePath Text)

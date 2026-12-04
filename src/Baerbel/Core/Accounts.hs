@@ -1,10 +1,12 @@
 module Baerbel.Core.Accounts where
 
-import Baerbel.Core.Config (Global, Settings, User(..), booleanSetting, resolveSettings, setting)
+import Baerbel.Core.Config (Global(..), Settings, User(..), booleanSetting, resolveSettings, setting)
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.Pin (parsePinHash)
 import Baerbel.Core.Routing (normalizeDestination)
 import Control.Monad (unless, void)
+import Data.Aeson (Value(..))
+import qualified Data.Aeson.KeyMap as KeyMap
 import Data.List (nub)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -14,7 +16,9 @@ import qualified Data.Text as T
 data Plan = Standard | Pro deriving (Eq)
 
 data Account = Account
-  { accountPlan :: Plan, accountName :: Text, accountPhone :: Text, accountEnvironment :: Map Text Text }
+  { accountPlan :: Plan, accountName :: Text, accountPhone :: Text, accountEnvironment :: Map Text Text
+  -- Enterprise is a Pro account with rules.plans.Enterprise applied on top.
+  , accountEnterprise :: Bool }
 
 data Subscriber = Subscriber { subscriberAccount :: Account, subscriberSettings :: Settings }
 
@@ -35,11 +39,15 @@ accountSettings global shared accounts = do
       let plan = accountPlan account
           private = accountEnvironment account
       checkKeys name (personalKeys plan) private
+      base <- planFeatures global plan
+      extra <- if accountEnterprise account then namedFeatures global "Enterprise" else Right Map.empty
+      let features = Map.union extra base
       let values = Map.union shared private
           identity = Map.fromList [("OWNER_MOBILE_E164", accountPhone account), ("INCOMING_OWNER_NAME", accountName account)]
           scoped = Map.union identity values
-          settings = resolveSettings global (User (planSettings plan scoped))
-      void (parsePinHash (setting settings "PHONE_ASSISTANT_PRIVATE_PIN_HASH"))
+          settings = resolveSettings global (User (Map.union features scoped))
+      let pin = setting settings "PHONE_ASSISTANT_PRIVATE_PIN_HASH"
+      unless (T.null pin) (void (parsePinHash pin))
       Right (Subscriber account settings)
     enabled key sub = booleanSetting (subscriberSettings sub) key == Right True
     overlap = Left (failure "account_resources_overlap")
@@ -53,11 +61,15 @@ checkKeys scope allowed values = case filter (`notElem` allowed) (Map.keys value
 infrastructure :: [Text]
 infrastructure = ["OPENAI_API_KEY", "GOOGLE_MAPS_API_KEY", "PHONE_ASSISTANT_AMI_USERNAME"
   , "PHONE_ASSISTANT_AMI_PASSWORD", "PHONE_ASSISTANT_SMS_USERNAME", "PHONE_ASSISTANT_SMS_PASSWORD"
-  , "PHONE_ASSISTANT_LOG_FILE"]
+  , "PHONE_ASSISTANT_LOG_FILE", "PHONE_ASSISTANT_PORTAL_ORIGIN"
+  , "PHONE_ASSISTANT_PORTAL_ADMINS", "PHONE_ASSISTANT_PORTAL_GOOGLE_CLIENT_ID", "PHONE_ASSISTANT_PORTAL_GOOGLE_CLIENT_SECRET"
+  , "BAERBEL_MAIL_ENABLED", "BAERBEL_MAIL_DOMAIN", "BAERBEL_MAIL_FROM", "AWS_REGION"
+  , "BAERBEL_MAIL_BUCKET", "BAERBEL_MAIL_QUEUE_URL", "BAERBEL_MAIL_MAX_SENDS_PER_DAY"
+  , "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "REVOLUT_SECRET_KEY", "REVOLUT_WEBHOOK_SECRET"]
 
 personalKeys :: Plan -> [Text]
 personalKeys plan = planKeys plan ++
-  ["PHONE_ASSISTANT_WINDGURU", "PHONE_ASSISTANT_PRIVATE_PIN_HASH", "PHONE_ASSISTANT_GREETING", "PHONE_ASSISTANT_OWNER_NOTES"]
+  ["PHONE_ASSISTANT_WINDGURU", "PHONE_ASSISTANT_PRIVATE_PIN_HASH", "PHONE_ASSISTANT_GREETING", "PHONE_ASSISTANT_OWNER_NOTES", "OPENAI_LIVE_VOICE", "PHONE_ASSISTANT_DEFAULT_LANGUAGE"]
   where
     planKeys :: Plan -> [Text]
     planKeys Standard = ["PHONE_ASSISTANT_DIRECT_CALLS"]
@@ -66,11 +78,25 @@ personalKeys plan = planKeys plan ++
 proSwitches :: [Text]
 proSwitches = ["HOME_PHONE_ENABLED", "TELEMATICA_OUTBOUND_ENABLED", "INCOMING_MESSAGES_ENABLED", "INCOMING_SMS_ENABLED"]
 
-planSettings :: Plan -> Map Text Text -> Map Text Text
-planSettings Pro = Map.insert "INCOMING_SCREENING_ENABLED" "true" . Map.insert "PHONE_ASSISTANT_DIRECT_CALLS" "true"
-planSettings Standard = Map.union disabled
+-- What each plan switches on or off, from rules.plans in global.yaml. These
+-- values override the account's own settings.
+planFeatures :: Global -> Plan -> Result (Map Text Text)
+planFeatures global = namedFeatures global . planName
+
+namedFeatures :: Global -> Text -> Result (Map Text Text)
+namedFeatures global name = case Map.lookup "plans" (globalRules global) >>= Map.lookup name of
+  Just (Object fields) -> traverse switch (KeyMap.toMapText fields)
+  _ -> missing
   where
-    disabled = Map.fromList [(key, "false") | key <- "INCOMING_SCREENING_ENABLED" : proSwitches]
+    switch (Bool True) = Right "true"
+    switch (Bool False) = Right "false"
+    switch (String text) = Right text
+    switch _ = missing
+    missing = Left (failure "plan_features_unavailable")
+
+planName :: Plan -> Text
+planName Standard = "Standard"
+planName Pro = "Pro"
 
 validId :: Text -> Bool
 validId name = name /= "shared" && not (T.null name) && T.length name <= 40 && T.all allowed name

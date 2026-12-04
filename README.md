@@ -15,10 +15,10 @@ The build uses the tested LTS package set. Package requirements specify minimum 
 
 ## Configuration and execution
 
-Shared defaults and runtime policy live in `config/global.yaml`. Prompts live in `config/instructions.yaml`, and provider settings live in `config/tools/`. Local checks use the private `~/.config/baerbel/user.json`. See [configuration](docs/configuration.md) for the production layout.
+Shared defaults and runtime policy live in `config/global.yaml`. Prompts live in `config/instructions/<language>.yaml`, and provider settings live in `config/tools/`. Per-user settings live in the user database, and the server's private keys in the `installation` block of the installed `/etc/phone-assistant/global.yaml`. Local checks validate the repository configuration with placeholder keys. See [configuration](docs/configuration.md) for the production layout.
 
 ```sh
-stack exec phone-assistant-server -- --check config/global.yaml ~/.config/baerbel/user.json
+make check
 ```
 
 `--check` validates local configuration and native dependencies without making provider requests. Production uses Live speech; the unused alternate STT/chat/TTS pipeline has been removed from the current source. The deployed backend settings are `gpt-6.2-sol`, `low` reasoning and `priority` service tier (reported as `fast` by the provider); the Live speech model is unchanged.
@@ -53,14 +53,19 @@ After committing the validated source, `make package` creates `release/baerbel-l
 
 The server command uses the global and private user files shown above. The preserved authorization command is `phone-assistant-gmail-auth GLOBAL_CONFIG --client-secrets FILE`; its existing integration selection, browser, port and timeout options remain available. Authorization performs a real consent flow and is separate from offline validation.
 
-Deployment is fixed to the existing SSH account `stefan@192.168.50.83`; no Make variables are required:
+Deployment uses the existing SSH account `stefan@192.168.50.83`. Prepare the
+archive first, then run the install target when the release is ready.
 
 ```sh
+make stage
 make install
-make activate
 ```
 
-`make install` installs the existing release under `/home/stefan/apps/baerbel`, prepares the private configuration from the server's current settings and runs target library/configuration checks, without sudo or restarting anything. Its upload and configuration workspace is `/home/stefan/.cache/baerbel-hs/deploy`. `make activate` is the privileged step: it rejects active calls, installs the private configuration in `/etc/phone-assistant` and switches the existing `phone-assistant.service` through one override. It verifies the running executable and service stability.
+`make stage` builds the release with the sibling `frontend/` directory and writes
+the archive to `.portal-release/`. `make install` uploads and checks the ready
+archive under `/home/stefan/apps/baerbel`, then requests sudo for activation.
+Activation requires idle Asterisk, switches `phone-assistant.service` to the
+selected release and starts `baerbel-portal.service`.
 
 `make rollback` removes that override and restores the same Python service. The Python application in `/home/stefan/apps/assistant`, its virtual environment and shared state are preserved; no second service is installed. The server supplies Asterisk, libsoxr and ffmpeg. See [deployment.md](docs/deployment.md) for the workflow and [migration.md](docs/migration.md) for what has actually been exercised. Installation, target checks and activation passed on 2026-11-25. The Haskell process is active with zero restarts, its three loopback listeners are bound, Asterisk is active and the old Python process has exited. Real owner Gmail and known-caller forwarding/ringing checks passed; the forwarded caller ended before answer. Answered bridging and other call paths still need verification.
 

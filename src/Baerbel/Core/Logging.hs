@@ -39,7 +39,8 @@ syntheticEvents =
    ("phone.call_summary", ("live_call_summary", ["input_audio_ms", "output_audio_ms", "max_output_queue_ms", "first_audio_ms", "first_non_silent_audio_ms"])),
    ("phone.provider_error", ("live_provider_error", ["code", "error_type", "param", "response_id", "delegation_id"])),
    ("phone.background_progress", ("live_background_progress", ["pending_requests"])),
-   ("phone.greeting_accepted", ("live_greeting_accepted", ["elapsed_ms"]))]
+   ("phone.greeting_accepted", ("live_greeting_accepted", ["elapsed_ms"])),
+   ("phone.connected_finished", ("connected_call_finished", ["destination", "seconds"]))]
 
 selected :: [Text] -> Value -> [Pair]
 selected keys value = [(Key.fromText key, valueAt key value) | key <- keys]
@@ -73,7 +74,12 @@ backendEvents owner envelope = lifecycle ++ search ++ sources
     identifier :: Pair
     identifier = "delegation_id" .= valueAt "delegation_id" envelope
     lifecycle :: [(Text, [Pair])]
-    lifecycle = [("live_backend", [identifier, "backend_event_type" .= kind]) | kind `elem` map String ["response.created", "response.completed", "response.failed", "response.incomplete"]]
+    lifecycle = [("live_backend", [identifier, "backend_event_type" .= kind] ++ tokens) | kind `elem` map String ["response.created", "response.completed", "response.failed", "response.incomplete"]]
+    -- Token counts of a finished backend response, for per-account API usage.
+    usage :: Value
+    usage = valueAt "usage" (valueAt "response" event)
+    tokens :: [Pair]
+    tokens = [(Key.fromText key, valueAt key usage) | usage /= Null, key <- ["input_tokens", "output_tokens"]]
     item :: Value
     item = valueAt "item" event
     search :: [(Text, [Pair])]

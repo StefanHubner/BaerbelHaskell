@@ -10,6 +10,9 @@ import Baerbel.Core.Config
       resolveSettings,
       withPhoneNumbers,
       withInstructions,
+      withLanguageInstructions,
+      languageIds,
+      baseLanguage,
       withToolSettings,
       withFileStorage,
       setting,
@@ -24,8 +27,10 @@ import Baerbel.Core.JSON ( decodeBytes )
 import Baerbel.Runtime.Error ( Result, ioResult )
 import Baerbel.Runtime.Effects (continue)
 import Data.Aeson (FromJSON)
-import Data.Text (Text)
+import Data.Maybe (catMaybes)
+import Data.Text (Text, unpack)
 import qualified Data.Yaml as Yaml (decodeEither')
+import System.Directory (doesFileExist)
 import System.FilePath (replaceFileName, takeDirectory, (</>))
 import qualified Data.ByteString as BS ( ByteString, readFile )
 
@@ -51,16 +56,28 @@ loadGlobal path = do
 readGlobal :: FilePath -> IO (Result Global)
 readGlobal path = do
   global <- readYaml "global_config" path
-  instructions <- readYaml "instructions" instructionPath
-  tools <- traverse readProvider providers
-  let configured = withInstructions <$> global <*> instructions
-      catalogue = sequenceA tools
-  pure (withToolSettings <$> configured <*> catalogue)
+  case global >>= baseLanguage of
+    Left err -> pure (Left err)
+    Right base -> do
+      instructions <- readYaml "instructions" (instructionPath base)
+      tools <- traverse readProvider providers
+      case withToolSettings <$> (withInstructions <$> global <*> instructions) <*> sequenceA tools of
+        Left err -> pure (Left err)
+        Right assembled -> fmap (applyLanguages assembled) . sequenceA
+          <$> traverse loadLanguage (filter (/= base) (languageIds assembled))
   where
-    instructionPath = replaceFileName path "instructions.yaml"
-    providers = ["assistant", "google", "windguru"]
+    instructionPath code = takeDirectory path </> "instructions" </> (unpack code <> ".yaml")
+    providers = ["assistant", "google", "windguru", "mail"]
     readProvider name = readYaml "tool_config" (toolDirectory </> (name <> ".yaml"))
     toolDirectory = takeDirectory path </> "tools"
+    loadLanguage code = do
+      let languagePath = instructionPath code
+      present <- doesFileExist languagePath
+      if present
+        then fmap (fmap (Just . (,) code)) (readYaml "language_instructions" languagePath)
+        else pure (Right Nothing)
+    applyLanguages base present = foldr apply base (catMaybes present)
+    apply (code, content) acc = withLanguageInstructions code acc content
 
 readYaml :: FromJSON a => Text -> FilePath -> IO (Result a)
 readYaml name = readWith name decode

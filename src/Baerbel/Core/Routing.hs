@@ -2,14 +2,17 @@
 module Baerbel.Core.Routing
   ( Permission(..), Provider(..), Route(..), RouteSettings(..)
   , NumberValidator, normalizeDestination, selectRoute, providerLabel, providerName
-  , announcement, internationalWarning, routeValue
+  , RoutePhrases(..), announcement, routeValue
   ) where
 
 import Baerbel.Core.Error (Result, failure)
-import Data.Aeson (Value, object, (.=))
+import Baerbel.Core.JSON (jsonOptions)
+import Data.Aeson (FromJSON(..), Value, genericParseJSON, object, (.=))
 import Data.Char (isAscii, isDigit)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
+import GHC.Generics (Generic)
 
 data Permission = Owner | Screening deriving (Eq, Show)
 data Provider = AA | Telematica | Home deriving (Eq, Show)
@@ -22,6 +25,8 @@ data RouteSettings = RouteSettings
   { telematicaEnabled :: Bool
   , telematicaAvailable :: Bool
   , homeEnabled :: Bool
+  -- Calls to a country other than the outgoing line's (PHONE_ASSISTANT_CALLS_ABROAD).
+  , abroadAllowed :: Bool
   } deriving (Eq, Show)
 
 -- The capability must enforce libphonenumber validity, canonical equality and
@@ -67,6 +72,7 @@ chooseProvider :: RouteSettings -> Text -> Result Route
 chooseProvider settings number
   | austrian && not available = Left (failure "telematica_unavailable_no_automatic_fallback")
   | austrian = Right (Route number Telematica False)
+  | international && not (abroadAllowed settings) = Left (failure "calls_abroad_not_in_plan")
   | otherwise = Right (Route number AA international)
   where
     austrian :: Bool
@@ -86,28 +92,36 @@ providerName AA = "aa"
 providerName Telematica = "telematica"
 providerName Home = "home"
 
-internationalWarning :: Text
-internationalWarning = "That is an international call via AAISP and may cost more. Shall I continue?"
+-- Spoken route phrases come from configuration (telephony.speech), so they
+-- follow the configured language. Templates use {name}, {digits} and
+-- {provider}; `completion` is the spoken ending that marks playback done.
+data RoutePhrases = RoutePhrases
+  { phraseInternationalWarning :: Text, phraseHome :: Text, phraseNamed :: Text, phraseNumber :: Text
+  , phraseConfirmation :: Text, phraseHomeLabel :: Text, phraseAaSpoken :: Text, phraseCompletion :: Text
+  } deriving (Generic)
+instance FromJSON RoutePhrases where parseJSON = genericParseJSON (jsonOptions 6)
 
-announcement :: Route -> Maybe Text -> Text
-announcement Route {routeProvider = Home} _ = "Calling Home. I'll connect you now."
-announcement route label = "Calling " <> destination <> " via " <> provider <> ". I'll connect you now."
+announcement :: RoutePhrases -> Route -> Maybe Text -> Text
+announcement phrases Route {routeProvider = Home} _ = phraseHome phrases
+announcement phrases route label = fillPhrase phrases route label template
+  where template = maybe (phraseNumber phrases) (const (phraseNamed phrases)) label
+
+-- The caller-supplied name is substituted last so its text is never re-expanded.
+fillPhrase :: RoutePhrases -> Route -> Maybe Text -> Text -> Text
+fillPhrase phrases route label =
+  T.replace "{name}" (fromMaybe "" label) . T.replace "{digits}" (spokenSuffix (routeNumber route))
+    . T.replace "{provider}" provider
   where
-    digits :: Text
-    digits = spokenSuffix (routeNumber route)
-    destination :: Text
-    destination = maybe ("the number ending in " <> digits) (\name -> name <> ", ending in " <> digits) label
-    provider :: Text
     provider = case routeProvider route of
-      AA -> "A and A"
+      AA -> phraseAaSpoken phrases
       selected -> providerLabel selected
 
-routeValue :: Text -> Route -> Maybe Text -> Value
-routeValue token route label = object
+routeValue :: RoutePhrases -> Text -> Route -> Maybe Text -> Value
+routeValue phrases token route label = object
   [ "status" .= ("ok" :: Text), "result" .= result, "number" .= routeNumber route
   , "display_name" .= label, "provider" .= provider, "route_token" .= token
   , "provider_label" .= providerLabel (routeProvider route)
-  , "announcement" .= announcement route label, "confirmation_label" .= confirmation
+  , "announcement" .= announcement phrases route label, "confirmation_label" .= confirmation
   , "requires_international_confirmation" .= routeConfirmation route
   , "international_warning" .= warning
   ]
@@ -115,16 +129,14 @@ routeValue token route label = object
     result :: Text
     warning :: Text
     (result, warning)
-      | routeConfirmation route = ("confirmation_required", internationalWarning)
+      | routeConfirmation route = ("confirmation_required", phraseInternationalWarning phrases)
       | otherwise = ("route_ready", "")
     provider :: Text
     provider = providerName (routeProvider route)
     confirmation :: Text
     confirmation = case routeProvider route of
-      Home -> "Home"
-      _ -> "ending in " <> digits
-    digits :: Text
-    digits = spokenSuffix (routeNumber route)
+      Home -> phraseHomeLabel phrases
+      _ -> fillPhrase phrases route label (phraseConfirmation phrases)
 
 spokenSuffix :: Text -> Text
 spokenSuffix = T.intercalate " " . map T.singleton . T.unpack . T.takeEnd 3

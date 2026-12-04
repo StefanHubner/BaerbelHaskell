@@ -1,9 +1,10 @@
 module Baerbel.Runtime.Services
-  ( Service (..), Services (..), withServices, checkServices, withCallServices, dispatch ) where
+  ( Service (..), Services (..), withServices, checkServices, withCallServices, dispatch, emailContactSearch ) where
 
 import Baerbel.Core.Services
     ( AccountSpec(..),
       accounts,
+      googleAccount,
       googleRequirements,
       mutationPolicy,
       prefixErrors,
@@ -14,8 +15,10 @@ import Baerbel.Core.TimeZones ( timeZones )
 import Baerbel.Runtime.Calendar ( calendar, TimeZones(..) )
 import Baerbel.Runtime.Config
     ( Settings, setting, rule, toolDefinitions, booleanSetting )
-import Baerbel.Runtime.Contacts ( contacts )
-import Baerbel.Runtime.Directory ( LookupCaller, withDirectory )
+import Baerbel.Runtime.AddressBook (namesForNumber)
+import Baerbel.Runtime.Contacts (ContactSearch, Query(..), SearchResult(..), contactTool, googleContactSearch, preferLocal, prepareSearch)
+import Baerbel.Core.ProviderConfig (ContactsRules(..))
+import Baerbel.Runtime.Directory (DirectoryRules, LookupCaller, greetingName, withDirectory)
 import Baerbel.Runtime.Error ( Result, failure )
 import Baerbel.Runtime.Gmail ( gmailSession )
 import Baerbel.Runtime.HTTP
@@ -37,14 +40,14 @@ import Baerbel.Runtime.Worker ( withWorker )
 import Control.Monad ( void )
 import Data.Aeson ( Value )
 import Data.Map.Strict ( Map )
-import Data.Maybe ( catMaybes )
+import Data.Maybe ( catMaybes, fromMaybe, isNothing, listToMaybe )
 import Data.Text ( Text )
 import Data.Time ( getCurrentTime )
 import qualified Baerbel.Runtime.Effects as Effects ( continue, mapResult )
 import qualified Data.Map.Strict as Map
     ( lookup, member, fromList )
 import qualified Data.Text as Text
-    ( isPrefixOf, null, replace, unpack )
+    ( isPrefixOf, null, replace, unpack, words )
 
 -- Immutable descriptions and explicit effect capabilities, scoped by the caller.
 data Service = Service
@@ -55,6 +58,9 @@ data Services = Services
   , ownerProfileContext :: Maybe (IO (Result Text))
   , lookupPublicCaller :: LookupCaller
   , deliverOwnerNote :: Maybe (IO NoteDelivery)
+  -- The owner's mail tools, their speech observer, and a way to queue a task
+  -- (identifier, text) whose result is emailed to the owner.
+  , ownerMail :: Maybe (IO (Execute, Value -> IO (), Text -> Text -> IO ()))
   }
 data Factory = Shared Service | Scoped (IO Service)
 type Factories = [Factory]
@@ -81,13 +87,16 @@ prepareAccounts store settings sender = do
   pure (sequence results >>= requireNoteConnection . Map.fromList . catMaybes)
   where
     requireNoteConnection prepared
-      | booleanSetting settings "PHONE_ASSISTANT_OWNER_NOTES" == Right True && not (Map.member "gmail" prepared) =
+      | isNothing store && booleanSetting settings "PHONE_ASSISTANT_OWNER_NOTES" == Right True && not (Map.member "gmail" prepared) =
           Left (failure "owner_notes_require_gmail")
       | otherwise = Right prepared
 
 prepareAccount :: Maybe AccountStore -> Settings -> Send -> AccountSpec -> IO (Result (Maybe (Text, Send)))
-prepareAccount store settings sender spec@(AccountSpec name key _) = Effects.continue prepare requirements
+prepareAccount store settings sender spec@(AccountSpec name key _)
+  | Just _ <- store, name == "gmail", Text.null pin = pure (Right Nothing)
+  | otherwise = Effects.continue prepare requirements
   where
+    pin = setting settings "PHONE_ASSISTANT_PRIVATE_PIN_HASH"
     requirements = googleRequirements settings spec
     prepare (endpoint, required, allowed) = do
       loaded <- readCredentials endpoint required allowed
@@ -113,22 +122,31 @@ bindGoogle store settings sender action prepared = openLedger "gmail" "PHONE_ASS
     withMail mailLedger = openLedger "calendar" "PHONE_ASSISTANT_CALENDAR_STATE_FILE" (withCalendar mailLedger)
     withCalendar mailLedger calendarLedger = do
       stored <- optionalProfileStore store settings
-      let assembled = stored >>= assembleServices settings sender prepared mailLedger calendarLedger
+      let assembled = stored >>= assembleServices store settings sender prepared mailLedger calendarLedger
       Effects.continue bindDirectory assembled
     bindDirectory services = Effects.continue withLookup directoryRules
-      where withLookup rules = withDirectory rules directorySender (action . services)
+      where withLookup rules = withDirectory rules directorySender (action . services . screeningLookup rules store)
     directoryRules = rule settings "incoming_contacts" "directory"
     directorySender
       | booleanSetting settings "INCOMING_SCREENING_ENABLED" == Right True = Map.lookup "contacts" prepared
       | otherwise = Nothing
 
-assembleServices :: Settings -> Send -> Accounts -> Maybe Ledger -> Maybe Ledger -> Maybe ProfileStore -> Result (LookupCaller -> Services)
-assembleServices settings sender prepared mailLedger calendarLedger store = do
+screeningLookup :: DirectoryRules -> Maybe AccountStore -> LookupCaller -> LookupCaller
+screeningLookup _ Nothing cloud = cloud
+screeningLookup rules (Just store) cloud = \number -> do
+  local <- namesForNumber store number
+  case local of
+    Right [] -> cloud number
+    Right [name] -> pure (listToMaybe (Text.words name) >>= greetingName rules)
+    _ -> pure Nothing
+
+assembleServices :: Maybe AccountStore -> Settings -> Send -> Accounts -> Maybe Ledger -> Maybe Ledger -> Maybe ProfileStore -> Result (LookupCaller -> Services)
+assembleServices book settings sender prepared mailLedger calendarLedger store = do
   primary <- googleServices settings prepared mailLedger calendarLedger
-  extras <- otherServices settings sender prepared store
+  extras <- otherServices book settings sender prepared store
   context <- profileContext settings store
   note <- noteDelivery settings prepared mailLedger
-  Right (\lookupCaller -> Services (primary ++ extras) context lookupCaller note)
+  Right (\lookupCaller -> Services (primary ++ extras) context lookupCaller note Nothing)
 
 noteDelivery :: Settings -> Accounts -> Maybe Ledger -> Result (Maybe (IO NoteDelivery))
 noteDelivery settings prepared mailLedger = case (Map.lookup "gmail" prepared, mailLedger) of
@@ -152,10 +170,10 @@ googleServices settings prepared mailLedger calendarLedger = do
     (Just sender, Just state) -> [build (toolDefinitions settings group) sender state]
     _ -> []
 
-otherServices :: Settings -> Send -> Accounts -> Maybe ProfileStore -> Result Factories
-otherServices settings sender prepared store = concat <$> sequence
+otherServices :: Maybe AccountStore -> Settings -> Send -> Accounts -> Maybe ProfileStore -> Result Factories
+otherServices book settings sender prepared store = concat <$> sequence
   [ storedProfile settings store
-  , contactServices settings prepared
+  , contactServices settings book (Map.lookup "contacts" prepared)
   , mapServices settings sender
   , windServices settings sender store
   ]
@@ -167,13 +185,36 @@ storedProfile settings (Just store) = do
   let schemas = toolDefinitions settings "PROFILE_TOOLS"
   Right [sharedService "profile" schemas (profile rules store getCurrentTime)]
 
-contactServices :: Settings -> Accounts -> Result Factories
-contactServices settings prepared = do
+contactServices :: Settings -> Maybe AccountStore -> Maybe Send -> Result Factories
+contactServices _ Nothing Nothing = Right []
+contactServices settings store sender = do
   rules <- rule settings "providers" "contacts"
-  pure (maybe [] (build rules) (Map.lookup "contacts" prepared))
+  pure [scopedService "contacts" schemas (open rules)]
   where
-  build rules sender = [scopedService "contacts" schemas (contacts rules sender)]
-  schemas = toolDefinitions settings "CONTACTS_TOOLS"
+    schemas = toolDefinitions settings "CONTACTS_TOOLS"
+    open rules = do
+      cloud <- traverse (googleContactSearch rules) sender
+      let fallback = fromMaybe noContacts cloud
+          search = maybe fallback (\book -> preferLocal rules book fallback) store
+      pure (contactTool rules search)
+
+noContacts :: ContactSearch
+noContacts _ = pure (Right (SearchResult "ok" "address_book" [] 0 False False "account" True))
+
+emailContactSearch :: Settings -> AccountStore -> Text -> IO (Result SearchResult)
+emailContactSearch settings store name = Effects.continue search (rule settings "providers" "contacts")
+  where
+    search rules = do
+      let query = Query name (contactsSearchLimit rules)
+      Effects.continue (preferLocal rules store (fallback rules)) (prepareSearch rules query)
+    fallback rules query = do
+      sender <- newSender
+      account <- Effects.continue (prepareAccount (Just store) settings sender) (googleAccount "contacts")
+      Effects.continue (cloud rules query) account
+    cloud _ query Nothing = noContacts query
+    cloud rules query (Just (_, sender)) = do
+      lookupContact <- googleContactSearch rules sender
+      lookupContact query
 
 mapServices :: Settings -> Send -> Result Factories
 mapServices settings sender

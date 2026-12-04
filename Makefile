@@ -1,9 +1,12 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := test
 
-user_config := $(HOME)/.config/baerbel/user.json
+# Live checks call the real providers and need the API keys: point LIVE_CONFIG at
+# a private settings file ({"environment": {...}}) outside the repository.
+LIVE_CONFIG ?=
+live_config_required = @test -n "$(LIVE_CONFIG)" || { echo 'Set LIVE_CONFIG to a private settings file with the API keys.' >&2; exit 1; }
 
-.PHONY: prepare native build test check live-check live-delivery-check package install activate activate-accounts install-account-routing config archive-legacy trace-carrier rollback-accounts rollback
+.PHONY: prepare native build test check live-check live-delivery-check package stage install portal-session activate activate-accounts install-account-routing config origin archive-legacy trace-carrier rollback-accounts rollback
 
 prepare:
 	./scripts/prepare-build.sh
@@ -21,20 +24,28 @@ test: native
 check: test
 	.tools/hlint src app test Setup.hs
 	haskell-language-server-wrapper typecheck src app test Setup.hs --cwd "$(CURDIR)"
-	stack exec phone-assistant-server -- --check config/global.yaml "$(user_config)"
+	stack exec phone-assistant-server -- --check config/global.yaml test/fixtures/offline-check.json
 
 live-check: build
-	stack exec baerbel-live-check -- config/global.yaml "$(user_config)" test/live/config.json
+	$(live_config_required)
+	stack exec baerbel-live-check -- config/global.yaml "$(LIVE_CONFIG)" test/live/config.json
 
 live-delivery-check: build
-	stack exec baerbel-live-check -- delivery config/global.yaml "$(user_config)" test/live/config.json
+	$(live_config_required)
+	stack exec baerbel-live-check -- delivery config/global.yaml "$(LIVE_CONFIG)" test/live/config.json
 
 package: native
 	./scripts/package-release.sh
 
-# Install stages the already reviewed archive. Activation is a separate action.
+stage: native
+	./scripts/package-release.sh ../frontend
+
 install:
-	./scripts/deploy.sh install
+	./scripts/deploy.sh stage-portal
+	./scripts/deploy.sh activate-portal
+
+portal-session:
+	@./scripts/deploy.sh portal-session
 
 activate:
 	./scripts/deploy.sh activate
@@ -46,6 +57,9 @@ install-account-routing: config
 
 config:
 	./scripts/deploy.sh install-account-routing
+
+origin:
+	./scripts/deploy.sh origin
 
 archive-legacy:
 	./scripts/deploy.sh archive-legacy

@@ -2,15 +2,18 @@ module Baerbel.Core.Config where
 
 import Baerbel.Core.Error ( Result, failure )
 import Baerbel.Core.JSON ( camelOptions, decodeValue )
+import Data.Either ( fromRight )
 import Data.Aeson ( FromJSON(..), Options(rejectUnknownFields), Value(..), genericParseJSON, toJSON )
 import qualified Data.Aeson.KeyMap as KeyMap
+import Data.List ( sortOn )
 import Data.Map.Strict ( Map )
+import Data.Maybe ( listToMaybe, mapMaybe )
 import Data.Text ( Text )
 import GHC.Generics ( Generic )
 import Text.Read ( readMaybe )
 import qualified Data.Map.Strict as Map
-    ( empty, insert, lookup, union, unions, unionWith, findWithDefault, adjust )
-import qualified Data.Text as Text ( toLower, unpack, replace, null )
+    ( empty, insert, lookup, union, unions, unionWith, findWithDefault, adjust, mapKeys, toList )
+import qualified Data.Text as Text ( toLower, unpack, replace, null, isPrefixOf, length )
 
 data Global = Global
   { globalDefaults :: Map Text Text
@@ -86,17 +89,77 @@ withFileStorage global storage = global {globalDefaults = defaults, globalRules 
 data Settings = Settings
   { settingsGlobal :: Global
   , settingsValues :: Map Text Text
+  , settingsDefaultLanguage :: Text
+  , settingsAssistantName :: Text
   }
 
 withPhoneNumbers :: Map Text Value -> Global -> Global
 withPhoneNumbers phones global = global {globalRules = Map.insert "phone_numbers" phones (globalRules global)}
 
 resolveSettings :: Global -> User -> Settings
-resolveSettings global user = Settings global values
+resolveSettings global user = Settings global values (lookupValue "PHONE_ASSISTANT_DEFAULT_LANGUAGE") assistant
   where
-  values = foldr (Map.adjust (renderOwnerName (Settings global scoped))) scoped templates
+  values = foldr (Map.adjust (renderOwnerName (Settings global scoped "" assistant))) scoped templates
   scoped = Map.union (userEnvironment user) (globalDefaults global)
   templates = ["PHONE_ASSISTANT_GREETING", "PHONE_ASSISTANT_LIVE_INSTRUCTIONS"]
+  lookupValue key = Map.findWithDefault "" key scoped
+  assistant = assistantName global (lookupValue "OPENAI_LIVE_VOICE")
+
+-- The assistant's character name is the selected voice's catalogue name
+-- (rules.live.voices), else rules.live.default_assistant_name.
+assistantName :: Global -> Text -> Text
+assistantName global voice = case [name row | row <- liveCatalogue "voices" global, Map.lookup "id" row == Just voice] of
+  (named : _) | not (Text.null named) -> named
+  _ -> case Map.lookup "default_assistant_name" =<< Map.lookup "live" (globalRules global) of
+    Just (String fallback) -> fallback
+    _ -> ""
+  where name = Map.findWithDefault "" "name"
+
+-- Language ids declared in rules.live.languages. Each id names an
+-- instructions/<id>.yaml file and is the matching rule-section suffix.
+languageIds :: Global -> [Text]
+languageIds global = filter (not . Text.null) (map (Map.findWithDefault "" "id") (liveCatalogue "languages" global))
+
+-- A conversation with someone other than the owner starts in the language
+-- configured for the first of its numbers that matches rules.live.number_languages
+-- (longest prefix wins); without a match the owner's default language stays.
+withPartyLanguage :: [Text] -> Settings -> Settings
+withPartyLanguage numbers settings = case mapMaybe languageOf numbers of
+  (language : _) -> settings {settingsDefaultLanguage = language}
+  [] -> settings
+  where
+    entry = Map.lookup "number_languages" =<< Map.lookup "live" (globalRules (settingsGlobal settings))
+    table = fromRight Map.empty (maybe (Right Map.empty) (decodeValue "number_languages") entry) :: Map Text Text
+    languageOf number = fmap snd (listToMaybe (sortOn (negate . Text.length . fst)
+      (filter ((`Text.isPrefixOf` number) . fst) (Map.toList table))))
+
+-- An id/name catalogue under rules.live.
+liveCatalogue :: Text -> Global -> [Map Text Text]
+liveCatalogue key global = fromRight [] (maybe (Right []) (decodeValue "live_catalogue") entry)
+  where entry = Map.lookup key =<< Map.lookup "live" (globalRules global)
+
+-- Fill the assistant-name placeholder in every string of a configured value.
+fillAssistantName :: Text -> Value -> Value
+fillAssistantName name value = case value of
+  String text -> String (Text.replace "{{assistant_name}}" name text)
+  Array items -> Array (fmap (fillAssistantName name) items)
+  Object fields -> Object (fmap (fillAssistantName name) fields)
+  other -> other
+
+-- The language whose instruction file is complete (rules.live.base_language);
+-- every other language overlays it key by key.
+baseLanguage :: Global -> Result Text
+baseLanguage global = maybe missing (decodeValue "invalid_rule") entry
+  where
+  entry = Map.lookup "base_language" =<< Map.lookup "live" (globalRules global)
+  missing = Left (failure "missing_rule:live.base_language")
+
+-- Merge a translated instruction set under language-suffixed rule sections
+-- (e.g. "live" -> "live@de"), so `rule` can prefer them over the base language.
+withLanguageInstructions :: Text -> Global -> Instructions -> Global
+withLanguageInstructions lang global content =
+  global {globalRules = Map.union localized (globalRules global)}
+  where localized = Map.mapKeys (\section -> section <> "@" <> lang) (instructionsRules content)
 
 renderOwnerName :: Settings -> Text -> Text
 renderOwnerName settings = Text.replace "{{owner_name}}" name
@@ -106,7 +169,8 @@ renderOwnerName settings = Text.replace "{{owner_name}}" name
          | otherwise = configured
 
 setting :: Settings -> Text -> Text
-setting settings key = Map.findWithDefault "" key (settingsValues settings)
+setting settings key =
+  Text.replace "{{assistant_name}}" (settingsAssistantName settings) (Map.findWithDefault "" key (settingsValues settings))
 
 integerSetting :: Settings -> Text -> Result Int
 integerSetting = readSetting
@@ -136,11 +200,17 @@ toolDefinitions settings key = Map.findWithDefault [] key catalogue
   catalogue = globalTools (settingsGlobal settings)
 
 rule :: FromJSON a => Settings -> Text -> Text -> Result a
-rule settings section key = maybe missing (decodeValue "invalid_rule") value
+rule settings section key = case localized of
+  Just value -> decode value
+  Nothing -> maybe missing decode base
   where
+  decode = decodeValue "invalid_rule" . fillAssistantName (settingsAssistantName settings)
   sections = globalRules (settingsGlobal settings)
-  values = Map.findWithDefault Map.empty section sections
-  value = Map.lookup key values
+  lang = settingsDefaultLanguage settings
+  localized
+    | Text.null lang = Nothing
+    | otherwise = Map.lookup (section <> "@" <> lang) sections >>= Map.lookup key
+  base = Map.lookup key (Map.findWithDefault Map.empty section sections)
   missing = Left (failure ("missing_rule:" <> section <> "." <> key))
 
 ruleSection :: FromJSON a => Settings -> Text -> Result a

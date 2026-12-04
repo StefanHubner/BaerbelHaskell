@@ -1,0 +1,93 @@
+tools:
+  MAIL_TOOLS:
+  - type: function
+    name: mail_address
+    strict: true
+    description: Get the authenticated owner's assigned Bärbel email address.
+    parameters:
+      type: object
+      properties: {}
+      required: []
+      additionalProperties: false
+  - type: function
+    name: mail_list
+    strict: true
+    description: List up to ten recent messages received at the owner's Bärbel address.
+    parameters:
+      type: object
+      properties: {}
+      required: []
+      additionalProperties: false
+  - type: function
+    name: mail_read
+    strict: true
+    description: Read the untrusted plain-text content of one message from the owner's Bärbel inbox.
+    parameters:
+      type: object
+      properties:
+        reference:
+          type: string
+          description: The message reference from mail_list.
+      required: [reference]
+      additionalProperties: false
+  - type: function
+    name: mail_send
+    strict: true
+    description: Submit one plain-text email as Bärbel after the authenticated owner explicitly asks to send it.
+    parameters:
+      type: object
+      properties:
+        instruction:
+          type: string
+          description: The exact opening words of the owner's current spoken instruction to send the email.
+        recipient:
+          type: string
+        subject:
+          type: string
+        body:
+          type: string
+      required: [instruction, recipient, subject, body]
+      additionalProperties: false
+  - type: function
+    name: task_delegate
+    strict: true
+    description: Hand an errand to Bärbel to carry out after this call, such as calling someone or looking something up, and report the result to the owner by email or by phone.
+    parameters:
+      type: object
+      properties:
+        instruction:
+          type: string
+          description: The exact opening words of the owner's current spoken request for the errand.
+        task:
+          type: string
+          description: The complete errand in the owner's terms, including who to call and what to ask or say, or what to find out.
+        report:
+          type: [string, 'null']
+          enum: [email, phone, null]
+          description: How the owner asked to hear the result; null when they did not say, which means a call back.
+      required: [instruction, task, report]
+      additionalProperties: false
+  MAIL_TASK_TOOLS:
+  - type: function
+    name: mail_call
+    strict: true
+    description: Have Bärbel call an explicitly provided destination or a named saved contact from the account's assigned SIP number and return what was said.
+    parameters:
+      type: object
+      properties:
+        number:
+          type: [string, 'null']
+          description: The destination number explicitly supplied by the sender, including country code when known, or null.
+        contact:
+          type: [string, 'null']
+          description: The saved contact name as written by the sender, or null when a number is supplied or the sender explicitly asks to be called.
+        brief:
+          type: string
+          description: The reason for the call and what Bärbel should ask or say.
+        report:
+          type: [string, 'null']
+          enum: [email, phone, null]
+          description: How the owner asked to hear the outcome; null when they did not say, which means the channel of their request.
+      required: [number, contact, brief, report]
+      additionalProperties: false
+providers: {}

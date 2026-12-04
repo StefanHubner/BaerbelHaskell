@@ -3,7 +3,7 @@ module Baerbel.Runtime.IncomingSession
   ( IncomingServices(..), incomingSession, restrictedSettings, spokenName
   ) where
 
-import Baerbel.Core.Config ( Settings, booleanSetting, rule )
+import Baerbel.Core.Config ( Settings, booleanSetting, rule, withPartyLanguage )
 import Baerbel.Core.Error ( Result, failure )
 import Baerbel.Core.Incoming
     ( Decision(LeaveMessage, Forward, Decline),
@@ -42,7 +42,7 @@ import Control.Concurrent.STM
 import Control.Exception ( finally )
 import Control.Monad ( void )
 import Data.Aeson ( Value, (.=) )
-import Data.Maybe ( fromMaybe, isJust )
+import Data.Maybe ( fromMaybe, isJust, maybeToList )
 import Data.Text ( Text )
 import Data.Word ( Word64 )
 import GHC.Clock ( getMonotonicTimeNSec )
@@ -57,7 +57,9 @@ data IncomingServices = IncomingServices
 data IncomingScope = IncomingScope
   { scopeSettings :: Settings, scopeServices :: IncomingServices
   , scopeIdentifier :: Text, scopeNative :: IncomingControl
-  , scopeMedia :: Media, scopeContext :: Maybe Context, scopeAllowsMessages :: Bool, scopeReport :: Report }
+  , scopeMedia :: Media, scopeContext :: Maybe Context, scopeAllowsMessages :: Bool, scopeReport :: Report
+  -- The owner's own settings: the handoff summary is spoken to the owner.
+  , scopeOwnerSettings :: Settings }
 
 data Selected = Selected Decision (Maybe (Async Receipt))
 
@@ -84,7 +86,8 @@ boundSession settings services output identifier native transport = do
   context <- maybe (pure Nothing) (\service -> beginContext service (eventIdentifier native)) (incomingMessages services)
   let allows = isJust (incomingMessages services) && incomingMessagesEnabled native
         && booleanSetting settings "INCOMING_MESSAGES_ENABLED" == Right True
-      scope = IncomingScope settings services identifier native transport context allows output
+      caller = withPartyLanguage (maybeToList (incomingCallback native)) settings
+      scope = IncomingScope caller services identifier native transport context allows output settings
   boundedWorkflow scope `finally` finishScope scope
 
 finishScope :: IncomingScope -> IO ()
@@ -246,7 +249,7 @@ awaitMessage settings (Just task) = case rule settings "incoming" "messageWaitMi
   Right micros -> timeout micros (wait task)
 
 forwardWithFacts :: IncomingScope -> Text -> Text -> Bool -> IO (Result ())
-forwardWithFacts scope name summary known = case rule (scopeSettings scope) "incoming" "handoff" of
+forwardWithFacts scope name summary known = case rule (scopeOwnerSettings scope) "incoming" "handoff" of
   Left problem -> pure (Left problem)
   Right rules -> forwardIncoming (scopeNative scope) (handoffLine rules name summary known)
 

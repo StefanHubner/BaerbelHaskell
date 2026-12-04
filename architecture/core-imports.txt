@@ -2,6 +2,7 @@ Control.Applicative
 Control.Monad
 Crypto.Hash
 Crypto.KDF.PBKDF2
+Crypto.MAC.HMAC
 Data.Aeson
 Data.Aeson.Decoding.ByteString
 Data.Aeson.Decoding.Tokens

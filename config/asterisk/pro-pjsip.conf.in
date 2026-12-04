@@ -34,3 +34,17 @@ password=@@SIP_PASSWORD@@
 type=identify
 endpoint=@@ENDPOINT@@
 match_header=To: /sips?:(0|0044|[+]?44)@@SIP_LOCAL@@@/
+
+[@@OUTBOUND_ENDPOINT@@](phone-assistant-aa-outbound-base)
+outbound_auth=@@OUTBOUND_ENDPOINT@@-auth
+from_user=@@OUTBOUND_DIGITS@@
+callerid=Phone assistant <@@OUTBOUND_DIGITS@@>
+send_diversion=no
+send_history_info=no
+send_connected_line=no
+
+[@@OUTBOUND_ENDPOINT@@-auth]
+type=auth
+auth_type=userpass
+username=@@OUTBOUND_USER@@
+password=@@OUTBOUND_PASSWORD@@

@@ -1,12 +1,13 @@
 module LiveCheck.Conversation (conversationChecks) where
 
-import Baerbel.Core.Config (Settings(..), booleanSetting, rule, setting, toolDefinitions)
+import Baerbel.Core.Config (Settings(..), User(..), booleanSetting, languageIds, resolveSettings, rule, toolDefinitions)
+import Data.Either (fromRight)
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.Incoming (Decision(..), evaluateDecision)
 import Baerbel.Core.IncomingSession (restrictedSettings)
 import Baerbel.Core.JSON (resultValue, textField)
 import Baerbel.Core.Live (LiveConfig(..), advertisedNames)
-import Baerbel.Core.Protocol (announcementComplete, buildSession)
+import Baerbel.Core.Protocol (announcementComplete, buildSession, configuredInstruction)
 import Baerbel.Core.Profile (ProfileState(..))
 import Baerbel.Core.Session (announcementConfig, endConfiguration, liveConfiguration, takeLast)
 import Baerbel.Runtime.EndCall (EndConfig, EndContext(..), EndEffects(..), executeEndCall, parseEndReason)
@@ -46,6 +47,7 @@ conversationChecks development settings _ = do
   let speech = synthesise (developmentSpeech development) settings sender
   sequence
     [ greetingResult settings
+    , voiceMatrixResult development settings
     , check "live_owner_schema_acceptance" (schemaCheck settings)
     , check "live_general_and_followup" (generalCheck settings speech)
     , check "live_sustained_audio_pacing" (soakCheck settings speech)
@@ -334,18 +336,46 @@ cancellationCheck settings = withConversation settings [] (const unavailable) ca
       continue (const (cancelConversation running)) active
 
 
-greetingResult :: Settings -> IO CheckResult
-greetingResult settings
-  | Text.null (setting settings "PHONE_ASSISTANT_GREETING") = skip "live_configured_greeting" "greeting_disabled"
-  | otherwise = check "live_configured_greeting" (greetingCheck settings)
+-- The greeting is chosen exactly as in production: the user's own, else the
+-- configured one for the default language.
+openingGreeting :: Settings -> Result Text
+openingGreeting settings = configuredInstruction settings "PHONE_ASSISTANT_GREETING" "greeting"
 
-greetingCheck :: Settings -> IO (Result Value)
-greetingCheck settings = do
+greetingResult :: Settings -> IO CheckResult
+greetingResult settings = case openingGreeting settings of
+  Right greeting | not (Text.null greeting) -> check "live_configured_greeting" (greetingCheck settings greeting)
+  Right _ -> skip "live_configured_greeting" "greeting_disabled"
+  Left issue -> check "live_configured_greeting" (pure (Left issue))
+
+voiceMatrixResult :: Development -> Settings -> IO CheckResult
+voiceMatrixResult development settings
+  | developmentVoiceMatrix development = check "live_voice_language_openings" (voiceMatrixCheck settings)
+  | otherwise = skip "live_voice_language_openings" "voice_matrix_disabled"
+
+-- One real session per portal voice and language, without the user's own
+-- greeting: each must speak its localized greeting naming that voice.
+voiceMatrixCheck :: Settings -> IO (Result Value)
+voiceMatrixCheck settings = do
+  results <- traverse opening combinations
+  pure (object ["openings_spoken" .= length combinations] <$ sequenceA results)
+  where
+    global = settingsGlobal settings
+    voices = fromRight [] (rule settings "live" "portal_voices") :: [Text]
+    combinations = [(voice, language) | language <- languageIds global, voice <- voices]
+    opening (voice, language) = continue (named chosen) (openingGreeting chosen)
+      where
+        chosen = resolveSettings global (User (Map.insert "OPENAI_LIVE_VOICE" voice
+          (Map.insert "PHONE_ASSISTANT_DEFAULT_LANGUAGE" language (Map.delete "PHONE_ASSISTANT_GREETING" (settingsValues settings)))))
+    named chosen greeting
+      | settingsAssistantName chosen `Text.isInfixOf` greeting = greetingCheck chosen greeting
+      | otherwise = pure (Left (failure "live_check_greeting_missing_assistant_name"))
+
+greetingCheck :: Settings -> Text -> IO (Result Value)
+greetingCheck settings greeting = do
   now <- getCurrentTime
   let configured = buildSession settings now [] >>= (\session -> liveConfiguration settings session greeting)
   continue (\cfg -> withConfigured cfg (const unavailable) inspect) configured
   where
-    greeting = setting settings "PHONE_ASSISTANT_GREETING"
     inspect running = do
       let since = harnessStarted (runningHarness running)
       result <- await running "live_check_greeting_timeout" 35000000 (greetingHeard greeting since)

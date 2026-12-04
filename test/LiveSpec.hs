@@ -23,7 +23,9 @@ import Baerbel.Core.Protocol
 import Baerbel.Runtime.Speech
 import Data.Aeson (Value(..), object, (.=), toJSON, eitherDecodeFileStrict')
 import qualified Data.ByteString as BS
-import Data.Either (isLeft)
+import Data.Either (fromRight, isLeft)
+import Control.Monad (forM_, when)
+import Baerbel.Core.Config (languageIds, baseLanguage, withPartyLanguage)
 import Data.Text (Text)
 import Data.Time (UTCTime(..), fromGregorian, secondsToDiffTime)
 import Test.Hspec
@@ -253,6 +255,25 @@ spec = do
       let (_, messages) = progressStep rules 10000000000 0 True True (Progress True 0)
       messages `shouldBe` []
 
+  describe "configured voices and default languages" $
+    it "names every portal voice in its opening and opens each language in that language" $ do
+      loaded <- readGlobal "config/global.yaml"
+      either (expectationFailure . show) checkVoiceLanguages loaded
+
+  describe "configured salutations" $
+    it "greets by the hour in the configured time zone" $ do
+      loaded <- readGlobal "config/global.yaml"
+      let owner global = Config.resolveSettings global (Config.User Map.empty)
+          at hour = UTCTime (fromGregorian 2026 11 29) (secondsToDiffTime (hour * 3600))
+          greet global hour = salutation (owner global) (at hour)
+      either (expectationFailure . show)
+        (\global -> map (greet global) [3, 13, 19] `shouldBe` map Right ["Good morning", "Good afternoon", "Good evening"]) loaded
+
+  describe "configured number languages" $
+    it "starts calls with others in their number's language and keeps the owner's default otherwise" $ do
+      loaded <- readGlobal "config/global.yaml"
+      either (expectationFailure . show) checkNumberLanguages loaded
+
   describe "configured session payloads" $ do
     it "matches the complete default session at a fixed clock" $ do
       global <- readGlobal "config/global.yaml"
@@ -273,6 +294,43 @@ spec = do
       case (global, original) of
         (Right values, Right expected) -> integratedSession values `shouldBe` Right expected
         _ -> expectationFailure "Could not load integrated session fixture or global configuration"
+
+-- Everything is read from configuration: the portal shortlist, each voice's
+-- catalogue name, the language ids and the base language.
+checkVoiceLanguages :: Config.Global -> Expectation
+checkVoiceLanguages global = do
+  length named `shouldBe` length shortlist
+  forM_ named $ \(voice, name) -> forM_ (languageIds global) $ \language ->
+    case (opening voice language, opening voice base) of
+      (Right (identity, greeting), Right baseline) -> do
+        identity `shouldSatisfy` T.isInfixOf name
+        greeting `shouldSatisfy` T.isInfixOf name
+        when (language /= base) $ do
+          identity `shouldNotBe` fst baseline
+          greeting `shouldNotBe` snd baseline
+      failed -> expectationFailure (T.unpack (voice <> "/" <> language) <> ": " <> show failed)
+  where
+    defaults = Config.resolveSettings global (Config.User Map.empty)
+    shortlist = fromRight [] (Config.rule defaults "live" "portal_voices") :: [Text]
+    catalogue = fromRight [] (Config.rule defaults "live" "voices") :: [Map.Map Text Text]
+    named = [(voice, name) | row <- catalogue, Just voice <- [Map.lookup "id" row], voice `elem` shortlist, Just name <- [Map.lookup "name" row]]
+    base = fromRight "" (baseLanguage global)
+    opening voice language = (,) <$> voiceIdentity chosen <*> configuredInstruction chosen "PHONE_ASSISTANT_GREETING" "greeting"
+      where chosen = Config.resolveSettings global (Config.User (Map.fromList [("OPENAI_LIVE_VOICE", voice), ("PHONE_ASSISTANT_DEFAULT_LANGUAGE", language)]))
+
+-- The prefixes and languages come from configuration; the digits appended to a
+-- prefix are fictional and nothing is dialled.
+checkNumberLanguages :: Config.Global -> Expectation
+checkNumberLanguages global = do
+  table `shouldNotBe` Map.empty
+  forM_ (Map.toList table) $ \(prefix, language) ->
+    Config.settingsDefaultLanguage (withPartyLanguage [prefix <> "0000000"] owner) `shouldBe` language
+  map (\numbers -> Config.settingsDefaultLanguage (withPartyLanguage numbers owner)) [[], ["+0000000000"]]
+    `shouldBe` [ownerDefault, ownerDefault]
+  where
+    ownerDefault = Config.settingsDefaultLanguage owner
+    owner = Config.resolveSettings global (Config.User Map.empty)
+    table = fromRight Map.empty (Config.rule owner "live" "number_languages") :: Map.Map Text Text
 
 integratedSession :: Config.Global -> Either Failure Value
 integratedSession global = sessionConfig <$> buildSessionWithProfile settings now "PROFILE CONTEXT" tools

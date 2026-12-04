@@ -1,6 +1,8 @@
 module ContactsSpec (spec) where
 
 import Baerbel.Runtime.Contacts (contacts)
+import Baerbel.Core.AddressBook (Contact(..), closeSearch, contactMatches, nameSimilarity)
+import Baerbel.Core.Contacts (Candidate(..), Search(..), SearchResult(..))
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Runtime.HTTP (Request(..), Send)
 import Baerbel.Core.ProviderConfig (ContactsRules(..))
@@ -69,3 +71,21 @@ spec = describe "Contacts request boundary" $ do
   it "rejects invalid queries before warming or searching" (withRules "contacts" invalidQueries)
   it "normalizes queries and reuses only a successful warmup" (withRules "contacts" successfulWarmup)
   it "preserves a warmup failure and allows the next explicit request" (withRules "contacts" failedWarmup)
+  it "offers similar address book names as close matches to confirm" (withRules "contacts" closeMatches)
+
+-- Fictional address book. Speech recognition mangles spoken names, so a near
+-- miss must come back as a close_match to confirm, never as an exact hit, and
+-- unrelated names must stay out.
+closeMatches :: ContactsRules -> Expectation
+closeMatches rules = do
+  let book = [Contact "Marion Fenwick" "+447700900101" "Mobile", Contact "Sabrina Fenwick" "+447700900102" "Mobile",
+        Contact "Leopold Fenwick" "+447700900103" "Home", Contact "Jörg Weiß" "+447700900104" "Mobile"]
+      names = map candidateName . searchCandidates
+      search text = closeSearch rules (Search text 10) book
+  fmap names (search "Marian Fennick") `shouldBe` Just ["Marion Fenwick"]
+  fmap searchStatus (search "Marian Fennick") `shouldBe` Just "close_match"
+  fmap names (search "Jorg Weiss") `shouldBe` Just ["Jörg Weiß"]
+  fmap names (search "Gertrude Fitzgerald") `shouldBe` Nothing
+  fmap names (search "Sabrina") `shouldBe` Just ["Sabrina Fenwick"]
+  nameSimilarity "Marion Fenwick" "marion fenwick" `shouldBe` 1
+  map (contactMatches "Marian Fennick" . contactName) book `shouldBe` replicate 4 False
