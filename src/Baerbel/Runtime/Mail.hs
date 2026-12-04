@@ -10,7 +10,7 @@ import Baerbel.Runtime.HTTP (newRawSender)
 import Baerbel.Runtime.InboundMime (TextPart(PlainText), withMimeReader)
 import Baerbel.Runtime.Logging (Report)
 import Baerbel.Runtime.MailAWS
-import Baerbel.Runtime.MailTasks (AccountSettings, PhoneTask(..), emailCommand, messageText, phoneCommand)
+import Baerbel.Runtime.MailTasks (AccountSettings, ContactLookup, PhoneTask(..), emailCommand, messageText, phoneCommand)
 import Baerbel.Runtime.MailStore
 import Baerbel.Runtime.OutboundCall (PlaceCall)
 import Baerbel.Runtime.Provider (Execute)
@@ -32,9 +32,9 @@ data Mail = Mail
   , mailDelegate :: PhoneTask -> IO ()
   }
 
-withMail :: Maybe MailConfig -> FilePath -> Report -> PlaceCall -> AccountSettings -> (Maybe Mail -> IO a) -> IO a
-withMail Nothing _ _ _ _ action = action Nothing
-withMail (Just conf) path report place settingsFor action = withMimeReader (either stopped initialize)
+withMail :: Maybe MailConfig -> FilePath -> Report -> PlaceCall -> AccountSettings -> ContactLookup -> (Maybe Mail -> IO a) -> IO a
+withMail Nothing _ _ _ _ _ action = action Nothing
+withMail (Just conf) path report place settingsFor contacts action = withMimeReader (either stopped initialize)
   where
     MailConfig domain bucket region queue limit keys target names = conf
     initialize parse = do
@@ -52,7 +52,7 @@ withMail (Just conf) path report place settingsFor action = withMimeReader (eith
           withAsync worker (\_ -> withAsync taskWorker (const (action (Just mail))))
     runPhoneTask aws send task = do
       now <- getCurrentTime
-      let command = phoneCommand settingsFor domain limit report send aws place now task
+      let command = phoneCommand settingsFor contacts domain limit report send aws place now task
       result <- within (failure "phone_task_deadline") 420000000 command
       either (\err -> report "phone_task_failed" ["error" .= failureCode err]) (const (report "phone_task_finished" [])) result
     pruneAndPoll aws send parse = do
@@ -65,7 +65,7 @@ withMail (Just conf) path report place settingsFor action = withMimeReader (eith
           dispatch time message count
             | count == 0 = pure (Right count)
             | otherwise = do
-                let command = emailCommand settingsFor path domain limit report send aws place parse time message
+                let command = emailCommand settingsFor contacts path domain limit report send aws place parse time message
                     deadline = failure "mail_task_deadline"
                 fmap (fmap (const count)) (within deadline 220000000 command)
       continue (const (pollMail aws bucket index report)) pruned

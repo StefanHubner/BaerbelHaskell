@@ -10,6 +10,7 @@ import Baerbel.Core.JSON (encodeBytes, field, textField)
 import Baerbel.Core.Live (liveGreeting, liveSession)
 import Baerbel.Core.Mail
 import Baerbel.Core.MailConfig (mailConfig)
+import Baerbel.Core.Services (serviceRules)
 import Baerbel.Core.CallTranscript (addDelta, addHeard, answeredStatus, noTurns, renderTurns)
 import Baerbel.Runtime.Session (CallExtras(..), summariseMeeting)
 import Control.Concurrent.STM (newTVarIO)
@@ -25,7 +26,7 @@ import Baerbel.Runtime.AddressBook (saveContacts)
 import Baerbel.Runtime.InboundMime (Reader, TextPart(PlainText), withMimeReader)
 import Baerbel.Runtime.Mail
 import Baerbel.Runtime.MailAWS
-import Baerbel.Runtime.MailTasks (PhoneTask(..), TaskPorts(..), emailCommand, phoneCommand, runMailTurn, taskNumber)
+import Baerbel.Runtime.MailTasks (ContactLookup, PhoneTask(..), TaskPorts(..), emailCommand, phoneCommand, runMailTurn, taskNumber)
 import Control.Monad (forM_)
 import Baerbel.Runtime.MailStore
 import Baerbel.Runtime.OutboundCall (PlaceCall, callOutcome, originateFields, outboundOwnerName)
@@ -53,7 +54,7 @@ import Database.SQLite.Simple (Only(..), execute_, withConnection)
 import qualified Database.SQLite.Simple as SQLite (execute)
 import PortalSpec (withPortal)
 import Test.Hspec
-import TestSupport (withMailDomain, withRule, withSettings)
+import TestSupport (required, withMailDomain, withRule, withSettings)
 
 spec :: Spec
 spec = describe "Bärbel SES mail" $ do
@@ -232,7 +233,7 @@ spec = describe "Bärbel SES mail" $ do
           parse _ _ = pure (Right "Hello Bärbel,\n\nI'm taking the bike out tomorrow around Bristol. Should I bring waterproofs?")
           message owner = Notification "ses-123" bucket "ses-123" now ["stefan.hubner@" <> domain]
             "owner@example.test" "Fwd: A message" owner Nothing Nothing
-          runWith source = emailCommand (const (pure (Right settings))) db domain 10 (\_ _ -> pure ()) search source noCall parse now
+          runWith source = emailCommand (const (pure (Right settings))) (contactsFor settings) db domain 10 (\_ _ -> pure ()) search source noCall parse now
           run = runWith aws
       taskOwner db domain (message Nothing) `shouldReturn` Right Nothing
       run (message Nothing) `shouldReturn` Right ()
@@ -331,14 +332,14 @@ spec = describe "Bärbel SES mail" $ do
         endFarewellText ending `shouldBe` "Thank you for your time. Goodbye!"
         endCompletionText ending `shouldBe` "Goodbye"
       let parse _ _ = pure (Right body)
-          run = emailCommand (const (pure (Right settings))) db domain 10 (\_ _ -> pure ()) chat aws dial parse now
+          run = emailCommand (const (pure (Right settings))) (contactsFor settings) db domain 10 (\_ _ -> pure ()) chat aws dial parse now
       run mail `shouldReturn` Right ()
       run mail `shouldReturn` Right ()
       let international = "+43664123456"
       taskNumber (numberValidator settings) phone (Just international) `shouldBe` Right international
       duplicate <- saveContacts enterprise 0 [Contact "Astrid North" phone "Mobile"]
       duplicate `shouldSatisfy` isRight
-      matches <- emailContactSearch settings enterprise "Astrid"
+      matches <- contactsFor settings enterprise "Astrid"
       (matches >>= contactDestination "Astrid" Nothing) `shouldBe` Left (failure "contact_ambiguous")
     readIORef called `shouldReturn` [("second", destination, brief)]
     fmap (map draftBody) (readIORef replies) `shouldReturn` [summary <> "\n\n— Bärbel"]
@@ -405,7 +406,7 @@ spec = describe "Bärbel SES mail" $ do
           place used purpose store target brief = do
             modifyIORef' placed (<> [(purpose, accountStoreId store, target, brief, settingsDefaultLanguage used)])
             pure (Right (CallReport "answered" "Yes, from ten."))
-          run = phoneCommand (const (pure (Right settings))) domain 10 (\_ _ -> pure ()) chat aws place now
+          run = phoneCommand (const (pure (Right settings))) (contactsFor settings) domain 10 (\_ _ -> pure ()) chat aws place now
             (PhoneTask standard "call_9" instruction Nothing)
       let errandLanguage = settingsDefaultLanguage (withPartyLanguage ["+4313750466"] settings)
       errandLanguage `shouldNotBe` settingsDefaultLanguage settings
@@ -436,7 +437,7 @@ spec = describe "Bärbel SES mail" $ do
           respond value = pure (Right (Response 200 [] (encodeBytes value)))
           aws = mockMail {submitMail = \_ message -> modifyIORef' sends (message :) >> pure (Right "ses-accepted")}
           place _ _ _ _ _ = expectationFailure "Standard plans place no task calls." >> pure (Left (failure "unexpected_call"))
-      phoneCommand (const (pure (Right settings))) domain 10 (\_ _ -> pure ()) chat aws place now
+      phoneCommand (const (pure (Right settings))) (contactsFor settings) domain 10 (\_ _ -> pure ()) chat aws place now
         (PhoneTask standard "call_10" instruction Nothing) `shouldReturn` Right ()
       fmap length (readIORef sends) `shouldReturn` 1
 
@@ -564,7 +565,7 @@ mimeSpec = do
                 index time mail = do
                   indexed <- indexMail db domain time mail
                   check indexed (`shouldBe` 1)
-                  result <- emailCommand (const (pure (Right settings))) db domain 10 report transport aws noCall parse time mail
+                  result <- emailCommand (const (pure (Right settings))) (contactsFor settings) db domain 10 report transport aws noCall parse time mail
                   pure (indexed <* result)
             pollMail aws bucket index report
           markup = T.encodeUtf8 "<blockquote>Weather in London</blockquote><div>Hi, Bärbel.</div><div>Will I need a raincoat in <b>Bristol</b> tomorrow?</div>"
@@ -653,6 +654,10 @@ weatherTransport region note messages html expected model alias owner request =
     payload = case requestBody request of
       JsonBody value -> Just value
       _ -> Nothing
+
+-- The contact search over the shipped service rules.
+contactsFor :: Settings -> ContactLookup
+contactsFor = emailContactSearch . required . serviceRules
 
 withMailFixture :: (FilePath -> AccountStore -> AccountStore -> IO ()) -> IO ()
 withMailFixture action = withPortal $ \db -> do

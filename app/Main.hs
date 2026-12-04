@@ -54,7 +54,7 @@ portalAction :: FilePath -> (Settings -> FilePath -> IO (Result ())) -> String -
 portalAction path action message = configure path (\(settings, database, _) -> action settings database) >>= report message
 
 check :: FilePath -> IO ()
-check path = configure path (\(_, database, accounts) -> checkAccounts database accounts)
+check path = configure path (\(settings, database, accounts) -> checkAccounts settings database accounts)
   >>= report "Configuration and native audio checks passed; API access was not tested."
 
 start :: FilePath -> IO ()

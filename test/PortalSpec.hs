@@ -20,6 +20,7 @@ import Baerbel.Core.Portal
 import Baerbel.Runtime.AddressBook (listContacts, saveContacts)
 import Baerbel.Runtime.Config (loadGlobal, loadSettings)
 import Baerbel.Core.PortalConfig (PortalConfig, parsePortal)
+import Baerbel.Core.Services (serviceRules)
 import Baerbel.Runtime.Portal (Portal(Portal), application)
 import Baerbel.Runtime.PortalGoogle (finishGoogle, googleConfigured, startGoogle)
 import Baerbel.Runtime.PortalStore
@@ -45,7 +46,7 @@ import System.Directory (createDirectory)
 import System.FilePath ((</>), takeDirectory)
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
-import TestSupport (withGlobal, withMailDomain, withSettings)
+import TestSupport (required, withGlobal, withMailDomain, withSettings)
 
 spec :: Spec
 spec = describe "registration portal" $ do
@@ -347,7 +348,7 @@ checkAddressBook db = do
       submit importPath upload `shouldReturn` status200
       listContacts store `shouldReturn` Right [astrid, elodie]
       listContacts stranger `shouldReturn` Right []
-      withServices store settings (checkCallLookups store) `shouldReturn` Right ()
+      withServices store (required (serviceRules settings)) settings (checkCallLookups store) `shouldReturn` Right ()
       let removal = encodeBytes (Contact "Élodie" "+447781123456" "")
       requestStatus app [] "DELETE" base removal `shouldReturn` status403
       requestStatus app headers "DELETE" base removal `shouldReturn` status200
@@ -569,10 +570,9 @@ closingPortal :: FilePath -> Wai.Application
 closingPortal db = application (Portal (parsed config) db (takeDirectory db) closingSite limits (\_ _ -> pure ()) noEmail)
   where config = resolveSettings (Global Map.empty Map.empty Map.empty Nothing) (User Map.empty)
 
--- Parsed lazily: a test that never reaches configuration needs none. Placeholders stand
--- in for the installation's secrets; a test's own values take precedence.
+-- Placeholders stand in for the installation's secrets; a test's own values take precedence.
 parsed :: Settings -> PortalConfig
-parsed config = either (error . show) id (parsePortal config {settingsValues = Map.union (settingsValues config) secrets})
+parsed config = required (parsePortal config {settingsValues = Map.union (settingsValues config) secrets})
   where
     secrets = Map.fromList
       [ ("AWS_ACCESS_KEY_ID", "test-access"), ("AWS_SECRET_ACCESS_KEY", "test-secret"), ("AWS_REGION", "eu-west-2")

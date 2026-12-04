@@ -1,7 +1,8 @@
 module Baerbel.Runtime.MailTasks
-  ( emailCommand, phoneCommand, messageText, PhoneTask(..), AccountSettings, TaskPorts(..), runMailTurn, taskNumber ) where
+  ( emailCommand, phoneCommand, messageText, PhoneTask(..), AccountSettings, ContactLookup, TaskPorts(..), runMailTurn, taskNumber ) where
 
 import Baerbel.Core.AddressBook (contactDestination)
+import Baerbel.Core.Contacts (SearchResult)
 import Baerbel.Core.Config (Settings(..), booleanSetting, rule, setting, toolDefinitions, withPartyLanguage)
 import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Core.HTTP (Body(..), Request(..), Response(..), decodeBody, responseStatusResult)
@@ -22,7 +23,6 @@ import Baerbel.Runtime.MailAWS (MailAWS(..))
 import Baerbel.Runtime.MailContent (decodeWords)
 import Baerbel.Runtime.MailStore (mailReserved, reserveMail, taskContact, taskOwner)
 import Baerbel.Runtime.OutboundCall (PlaceCall)
-import Baerbel.Runtime.Services (emailContactSearch)
 import Baerbel.Runtime.Storage (AccountStore(..))
 import Baerbel.Runtime.Usage (meterReport)
 import Data.Aeson (Value, object, toJSON, (.=))
@@ -36,10 +36,11 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import Data.Time (UTCTime)
 
--- A task's environment: the account's own settings and the delivery ports.
+-- A task's environment: the account's own settings, the delivery ports and the contact search.
 data TaskContext = TaskContext
   { contextSettings :: Settings, contextDomain :: Text, contextLimit :: Int, contextReport :: Report
-  , contextSend :: RawSend, contextAWS :: MailAWS, contextPlace :: PlaceCall, contextNow :: UTCTime }
+  , contextSend :: RawSend, contextAWS :: MailAWS, contextPlace :: PlaceCall, contextNow :: UTCTime
+  , contextContacts :: ContactLookup }
 
 -- Who the task is for: the account, where an email report goes (if anywhere)
 -- and the phone a report call or "call me" goes to.
@@ -55,9 +56,12 @@ data PhoneTask = PhoneTask
 
 type AccountSettings = Text -> IO (Result Settings)
 
-emailCommand :: AccountSettings -> FilePath -> Text -> Int -> Report -> RawSend -> MailAWS
+-- Finds a contact by name in an account's address book, then its Google contacts.
+type ContactLookup = AccountStore -> Text -> IO (Result SearchResult)
+
+emailCommand :: AccountSettings -> ContactLookup -> FilePath -> Text -> Int -> Report -> RawSend -> MailAWS
   -> PlaceCall -> Reader -> UTCTime -> Notification -> IO (Result ())
-emailCommand settingsFor path domain limit report send aws place parse now mail =
+emailCommand settingsFor contacts path domain limit report send aws place parse now mail =
   taskOwner path domain mail >>= continue readCommand
   where
     action = "mail-task:" <> mailId mail
@@ -72,7 +76,7 @@ emailCommand settingsFor path domain limit report send aws place parse now mail 
     handle settings owner False = do
       decoded <- decodeWords (mailSubject mail)
       let subject = metadata (fromRight (mailSubject mail) decoded)
-          context = TaskContext settings domain limit report send aws place now
+          context = TaskContext settings domain limit report send aws place now contacts
           run body = runTask context owner (TaskRequest action subject (mailInput subject body) ReportByEmail)
       readBody >>= continue run
     readBody = fetchMail aws (mailKey mail) >>= either unavailable readText
@@ -92,9 +96,9 @@ messageText parse bytes = do
 
 -- The phone front door: same agent, same steps; reports by phone unless the
 -- owner asked for email.
-phoneCommand :: AccountSettings -> Text -> Int -> Report -> RawSend -> MailAWS -> PlaceCall -> UTCTime
+phoneCommand :: AccountSettings -> ContactLookup -> Text -> Int -> Report -> RawSend -> MailAWS -> PlaceCall -> UTCTime
   -> PhoneTask -> IO (Result ())
-phoneCommand settingsFor domain limit report send aws place now task =
+phoneCommand settingsFor contacts domain limit report send aws place now task =
   mailReserved store action >>= continue (prepare . not)
   where
     store = phoneTaskStore task
@@ -104,7 +108,7 @@ phoneCommand settingsFor domain limit report send aws place now task =
       contact <- taskContact store
       settings <- settingsFor (accountStoreId store)
       continue (\configured -> continue (start configured) contact) settings
-    start settings (email, phone) = runTask (TaskContext settings domain limit report send aws place now)
+    start settings (email, phone) = runTask (TaskContext settings domain limit report send aws place now contacts)
       (TaskOwner store email phone) request
     request = TaskRequest action "" (mailInput "" (Just (phoneTaskText task)))
       (reportChannel ReportByPhone (phoneTaskReport task))
@@ -140,7 +144,7 @@ runTask context owner request = continue converse wording
         Left err -> report "mail_task_model_failed" ["error" .= failureCode err] >> pure (Left err)
         Right turn -> runMailTurn report outcomes (requestChannel request) ports turn
     dial brief = do
-      number <- destination settings store (ownerPhone owner) brief
+      number <- destination settings (contextContacts context store) (ownerPhone owner) brief
       let text = T.take 2000 (briefText brief)
           place target = contextPlace context (withPartyLanguage [target] settings) ErrandCall store target text
       continue (\target -> continue (const (place target)) (permittedRoute target)) number
@@ -229,15 +233,15 @@ callNotice outcomes (CallReport status transcript) = outcomeText outcomes outcom
 outcomeText :: Map Text Text -> Text -> Text
 outcomeText outcomes outcome = Map.findWithDefault "" outcome outcomes
 
-destination :: Settings -> AccountStore -> Text -> CallBrief -> IO (Result Text)
-destination settings store phone brief = case briefContact brief of
+destination :: Settings -> (Text -> IO (Result SearchResult)) -> Text -> CallBrief -> IO (Result Text)
+destination settings search phone brief = case briefContact brief of
   Nothing -> pure (taskNumber validator phone requested)
   Just name -> continue (lookupName name) validator
   where
     validator = numberValidator settings
     requested = briefNumber brief
     lookupName name validate = do
-      matches <- emailContactSearch settings store name
+      matches <- search name
       pure $ do
         explicit <- traverse validate requested
         contact <- matches >>= contactDestination name explicit

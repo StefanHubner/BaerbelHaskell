@@ -59,7 +59,7 @@ spec = do
       withConnection database (\connection -> execute_ connection (Query (Text.pack ("UPDATE users SET pin_hash='" <> pin <> "'"))))
       global <- loadGlobal "config/global.yaml"
       installed <- either (pure . Left) (\loaded -> installedAccounts "config/global.yaml" loaded installation) global
-      checked <- either (pure . Left) (\(_, _, accounts) -> checkAccounts database accounts) installed
+      checked <- either (pure . Left) (\(shared, _, accounts) -> checkAccounts shared database accounts) installed
       checked `shouldBe` Right ()
     it "keeps installed values except the keys the release defaults now set" $ do
       let release = Global (Map.singleton "MODEL" "new") Map.empty Map.empty Nothing

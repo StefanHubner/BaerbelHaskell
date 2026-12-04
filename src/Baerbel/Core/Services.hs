@@ -1,14 +1,18 @@
 module Baerbel.Core.Services where
 
-import Baerbel.Core.Config (Settings, rule)
+import Baerbel.Core.Config (Settings, rule, toolDefinitions)
 import Baerbel.Core.Authorize (AuthorizationRules)
 import Baerbel.Core.OAuth (OAuthRules)
 import Baerbel.Core.Error ( Failure(..), Result, failure )
 import Baerbel.Core.HTTP ( Request(..) )
 import Baerbel.Core.Profile ( ProfileState(..), snapshot )
-import Baerbel.Core.ProviderConfig ( ProfileRules )
+import Baerbel.Core.Directory ( DirectoryRules )
+import Baerbel.Core.NoteMail ( NoteMailRules )
+import Baerbel.Core.ProviderConfig
+    ( CalendarRules, ContactsRules, GmailRules, MapsRules, ProfileRules, RouteRules, WindguruRules )
+import Baerbel.Core.Store ( StoreRules )
 import Data.Aeson
-    ( toJSON, FromJSON(..), ToJSON, genericParseJSON, genericToJSON )
+    ( toJSON, FromJSON(..), ToJSON, Value, genericParseJSON, genericToJSON )
 import Data.List ( find )
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -47,6 +51,28 @@ google settings = Google <$> rule settings "oauth" "refresh" <*> (Map.fromList <
 googleRequirements :: Google -> AccountSpec -> (OAuthRules, Set Text, Set Text)
 googleRequirements oauth (AccountSpec name _ _) =
   (googleRefresh oauth, Map.findWithDefault Set.empty name (googleScopes oauth), googleAllowed oauth)
+
+-- A provider's rules with the tool schemas the model sees for it.
+data Toolset r = Toolset { toolsetRules :: r, toolsetSchemas :: [Value] }
+
+-- The phone services' rules, read once at startup. None is translated or names the
+-- assistant; the account's own switches stay with its settings.
+data ServiceRules = ServiceRules
+  { httpMutations :: [Mutation], serviceGoogle :: Google
+  , gmailToolset :: Toolset GmailRules, calendarToolset :: Toolset CalendarRules, profileToolset :: Toolset ProfileRules
+  , contactsToolset :: Toolset ContactsRules, mapsToolset :: Toolset MapsRules, mapsRoute :: RouteRules
+  , windToolset :: Toolset WindguruRules, noteMail :: NoteMailRules, callerDirectory :: DirectoryRules
+  , memoryRules :: StoreRules, profilePrefix :: Text }
+
+serviceRules :: Settings -> Result ServiceRules
+serviceRules settings = ServiceRules <$> rule settings "http" "mutations" <*> google settings
+  <*> provider "gmail" ["GMAIL_TOOLS"] <*> provider "calendar" ["CALENDAR_TOOLS"] <*> provider "profile" ["PROFILE_TOOLS"]
+  <*> provider "contacts" ["CONTACTS_TOOLS"] <*> provider "maps" ["MAPS_TOOLS"] <*> rule settings "providers" "route"
+  <*> provider "windguru" ["WINDGURU_TOOLS", "WINDGURU_SET_TOOL"] <*> rule settings "notes" "mail"
+  <*> rule settings "incoming_contacts" "directory" <*> rule settings "profile" "store" <*> rule settings "profile" "contextPrefix"
+  where
+    provider :: FromJSON r => Text -> [Text] -> Result (Toolset r)
+    provider key groups = (`Toolset` concatMap (toolDefinitions settings) groups) <$> rule settings "providers" key
 
 data Mutation = Mutation
   { mutationMethod :: Text, mutationUrl :: Text, mutationDefiniteMinimum :: Int
