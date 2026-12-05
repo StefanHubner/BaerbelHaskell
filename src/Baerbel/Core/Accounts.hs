@@ -1,9 +1,10 @@
 module Baerbel.Core.Accounts where
 
-import Baerbel.Core.Config (Global(..), Settings(..), User(..), booleanSetting, resolveSettings, setting)
+import Baerbel.Core.Config (Global(..), Settings(..), User(..), booleanSetting, resolveSettings, rule, setting)
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.Pin (parsePinHash)
-import Baerbel.Core.Routing (RouteSettings(..), normalizeDestination)
+import Baerbel.Core.PhoneNumber (callingCode)
+import Baerbel.Core.Routing (RouteSettings(..), isE164, parseRoutes)
 import Control.Monad (unless, void)
 import Data.Aeson (Value(..))
 import qualified Data.Aeson.KeyMap as KeyMap
@@ -18,7 +19,9 @@ data Plan = Standard | Pro deriving (Eq)
 data Account = Account
   { accountPlan :: Plan, accountName :: Text, accountPhone :: Text, accountEnvironment :: Map Text Text
   -- Enterprise is a Pro account with rules.plans.Enterprise applied on top.
-  , accountEnterprise :: Bool }
+  , accountEnterprise :: Bool
+  -- The account's own number: its Pro number, or the shared line.
+  , accountLine :: Text }
 
 -- The account's own settings from the database, with its plan's switches.
 data AccountConfig = AccountConfig
@@ -31,7 +34,10 @@ data AccountConfig = AccountConfig
 data Subscriber = Subscriber { subscriberAccount :: Account, subscriberSettings :: Settings, subscriberConfig :: AccountConfig }
 
 subscriber :: Account -> Settings -> Result Subscriber
-subscriber account settings = Subscriber account settings <$> accountConfig settings
+subscriber account settings = do
+  codes <- rule settings "phone_numbers" "metadata"
+  code <- callingCode codes (accountLine account)
+  Subscriber account settings <$> accountConfig code settings
 
 accountSettings :: Global -> Map Text Text -> Map Text Account -> Result (Map Text Subscriber)
 accountSettings global shared accounts = do
@@ -46,7 +52,7 @@ accountSettings global shared accounts = do
     entries = Map.elems accounts
     separatePhones = not (null entries) && unique (map accountPhone entries)
     prepare name account = do
-      unless (validId name && normalizeDestination (accountPhone account) == Right (accountPhone account)) invalid
+      unless (validId name && isE164 (accountPhone account)) invalid
       let plan = accountPlan account
           private = accountEnvironment account
       checkKeys name (personalKeys plan) private
@@ -63,19 +69,18 @@ accountSettings global shared accounts = do
     overlap = Left (failure "account_resources_overlap")
     invalid = Left (failure "invalid_accounts")
 
-accountConfig :: Settings -> Result AccountConfig
-accountConfig settings = AccountConfig (value "OPENAI_LIVE_VOICE") (settingsAssistantName settings)
+-- The calling code is the account's own number's.
+accountConfig :: Text -> Settings -> Result AccountConfig
+accountConfig code settings = AccountConfig (value "OPENAI_LIVE_VOICE") (settingsAssistantName settings)
     (settingsDefaultLanguage settings) (value "INCOMING_OWNER_NAME") (value "OWNER_MOBILE_E164")
     (value "PHONE_ASSISTANT_GREETING") (value "PHONE_ASSISTANT_LIVE_INSTRUCTIONS") (value "PHONE_ASSISTANT_PRIVATE_PIN_HASH")
     (value "PHONE_ASSISTANT_PUT_THROUGH") (value "INCOMING_EVENTS_FILE")
   <$> switch "PHONE_ASSISTANT_WINDGURU" <*> switch "PHONE_ASSISTANT_OWNER_NOTES" <*> switch "PHONE_ASSISTANT_NOTE_TAKER"
   <*> switch "PHONE_ASSISTANT_TASK_CALLS" <*> switch "INCOMING_SCREENING_ENABLED" <*> switch "INCOMING_MESSAGES_ENABLED"
-  <*> switch "INCOMING_SMS_ENABLED" <*> switch "PHONE_ASSISTANT_DIRECT_CALLS" <*> routing
+  <*> switch "INCOMING_SMS_ENABLED" <*> switch "PHONE_ASSISTANT_DIRECT_CALLS" <*> parseRoutes code settings
   where
     value = setting settings
     switch = booleanSetting settings
-    routing = RouteSettings <$> switch "TELEMATICA_OUTBOUND_ENABLED" <*> pure True
-      <*> switch "HOME_PHONE_ENABLED" <*> switch "PHONE_ASSISTANT_CALLS_ABROAD"
 
 checkKeys :: Text -> [Text] -> Map Text Text -> Result ()
 checkKeys scope allowed values = case filter (`notElem` allowed) (Map.keys values) of
@@ -129,11 +134,8 @@ validId name = name /= "shared" && not (T.null name) && T.length name <= 40 && T
 unique :: Eq a => [a] -> Bool
 unique values = length (nub values) == length values
 
+-- Asterisk hands over the caller's number in E.164.
 accountForPhone :: Map Text Subscriber -> Text -> Maybe (Text, Subscriber)
-accountForPhone accounts phone = Map.lookup canonical index
+accountForPhone accounts phone = Map.lookup phone index
   where
-    canonical = case T.stripPrefix "00" phone of
-      Just digits -> "+" <> digits
-      Nothing | T.isPrefixOf "44" phone -> "+" <> phone
-      Nothing -> maybe phone ("+44" <>) (T.stripPrefix "0" phone)
     index = Map.fromList [(accountPhone (subscriberAccount user), (ident, user)) | (ident, user) <- Map.toList accounts]

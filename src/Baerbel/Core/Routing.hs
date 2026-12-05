@@ -1,10 +1,11 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Baerbel.Core.Routing
   ( Permission(..), Provider(..), Route(..), RouteSettings(..)
-  , NumberValidator, normalizeDestination, selectRoute, providerLabel, providerName
+  , NumberValidator, normalizeDestination, isE164, parseRoutes, selectRoute, providerLabel, providerName
   , RoutePhrases(..), announcement, routeValue
   ) where
 
+import Baerbel.Core.Config (Settings, booleanSetting)
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.JSON (jsonOptions)
 import Data.Aeson (FromJSON(..), Value, genericParseJSON, object, (.=))
@@ -22,7 +23,9 @@ data Route = Route
   , routeConfirmation :: Bool
   } deriving (Eq, Show)
 data RouteSettings = RouteSettings
-  { telematicaEnabled :: Bool
+  -- The calling code of the account's own number, without its plus.
+  { lineCode :: Text
+  , telematicaEnabled :: Bool
   , telematicaAvailable :: Bool
   , homeEnabled :: Bool
   -- Calls to a country other than the outgoing line's (PHONE_ASSISTANT_CALLS_ABROAD).
@@ -58,6 +61,16 @@ normalizeDestination value
     valid = T.length digits >= 2 && T.length digits <= 15
       && not (T.isPrefixOf "0" digits)
 
+-- A number already in E.164 form.
+isE164 :: Text -> Bool
+isE164 number = normalizeDestination number == Right number
+
+-- The routing switches of an account whose own number has the given calling code.
+parseRoutes :: Text -> Settings -> Result RouteSettings
+parseRoutes code settings = RouteSettings code <$> switch "TELEMATICA_OUTBOUND_ENABLED" <*> pure True
+  <*> switch "HOME_PHONE_ENABLED" <*> switch "PHONE_ASSISTANT_CALLS_ABROAD"
+  where switch = booleanSetting settings
+
 selectRoute :: NumberValidator -> RouteSettings -> Permission -> Text -> Result Route
 selectRoute _ _ Screening _ = Left (failure "owner_required")
 selectRoute _ settings Owner "home"
@@ -80,7 +93,7 @@ chooseProvider settings number
     available :: Bool
     available = telematicaEnabled settings && telematicaAvailable settings
     international :: Bool
-    international = not (T.isPrefixOf "+44" number)
+    international = not (T.isPrefixOf ("+" <> lineCode settings) number)
 
 providerLabel :: Provider -> Text
 providerLabel AA = "A&A"

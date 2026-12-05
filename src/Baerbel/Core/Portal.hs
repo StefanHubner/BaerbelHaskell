@@ -154,21 +154,13 @@ validateMobile countries validate (Mobile region input) = do
     [code] -> Right code
     _ -> Left (failure "invalid_country")
   phone <- either (const invalid) Right (validate (international prefix))
-  if prefix `T.isPrefixOf` phone && (region /= "GB" || any (`T.isPrefixOf` phone) ukPhones) then Right phone else invalid
+  if prefix `T.isPrefixOf` phone then Right phone else invalid
   where
     value = T.strip input
     international prefix
       | "+" `T.isPrefixOf` value || "00" `T.isPrefixOf` value = value
       | otherwise = prefix <> fromMaybe value (T.stripPrefix "0" value)
     invalid = Left (failure "invalid_mobile")
-
--- UK numbers people answer at: mobiles (07) and geographic landlines (01, 02, 03).
-ukPhones :: [Text]
-ukPhones = ["+447", "+441", "+442", "+443"]
-
--- A landline cannot receive a text, so its code comes by phone call.
-landline :: Text -> Bool
-landline phone = "+44" `T.isPrefixOf` phone && not ("+447" `T.isPrefixOf` phone)
 
 registrationOutcome :: Registration -> Text
 registrationOutcome registration

@@ -33,7 +33,7 @@ password=@@SIP_PASSWORD@@
 [@@ENDPOINT@@-identify]
 type=identify
 endpoint=@@ENDPOINT@@
-match_header=To: /sips?:(0|0044|[+]?44)@@SIP_LOCAL@@@/
+match_header=To: /sips?:(0|00@@SIP_CODE@@|[+]?@@SIP_CODE@@)@@SIP_LOCAL@@@/
 
 [@@OUTBOUND_ENDPOINT@@](phone-assistant-aa-outbound-base)
 outbound_auth=@@OUTBOUND_ENDPOINT@@-auth

@@ -53,7 +53,8 @@ readAccounts path = withUserDatabase "user_database_unavailable" path readRows
       portal <- query_ connection "SELECT 1 FROM sqlite_master WHERE type='table' AND name='web_registrations'"
       enterprise <- query_ connection "SELECT 1 FROM sqlite_master WHERE type='table' AND name='enterprise_accounts'"
       let enterpriseColumn = if null (enterprise :: [Only Int]) then "0" else "EXISTS (SELECT 1 FROM enterprise_accounts e WHERE e.user_id=u.id)"
-          usersQuery = "SELECT id, user_type, name, phone, pin_hash, " <> enterpriseColumn <> " FROM users u"
+          line = "(SELECT sip_number FROM user_sip_accounts s WHERE s.user_id=u.id)"
+          usersQuery = "SELECT id, user_type, name, phone, pin_hash, " <> enterpriseColumn <> ", " <> line <> " FROM users u"
           pendingFilter = " WHERE NOT EXISTS (SELECT 1 FROM web_registrations r WHERE r.phone=u.phone AND r.verified_at IS NOT NULL AND r.status='pending_provisioning')"
           rosterQuery = if null (portal :: [Only Int]) then usersQuery else usersQuery <> pendingFilter
       users <- query_ connection rosterQuery
@@ -61,11 +62,11 @@ readAccounts path = withUserDatabase "user_database_unavailable" path readRows
       let values = Map.fromListWith Map.union [(ident, Map.singleton key value) | (ident, key, value) <- settings]
       pure (Map.fromList <$> traverse (account values) users)
 
-account :: Map Text (Map Text Text) -> (Text, Text, Text, Text, Text, Bool) -> Result (Text, Account)
-account settings (ident, kind, name, phone, pin, enterprise) = build <$> plan
+account :: Map Text (Map Text Text) -> (Text, Text, Text, Text, Text, Bool, Maybe Text) -> Result (Text, Account)
+account settings (ident, kind, name, phone, pin, enterprise, line) = build <$> plan <*> maybe (Left (failure "account_line_required")) Right line
   where
     values = Map.insert "PHONE_ASSISTANT_PRIVATE_PIN_HASH" pin (Map.findWithDefault Map.empty ident settings)
-    build typeOfUser = (ident, Account typeOfUser name phone values (enterprise && typeOfUser == Pro))
+    build typeOfUser number = (ident, Account typeOfUser name phone values (enterprise && typeOfUser == Pro) number)
     plan = case kind of
       "Standard" -> Right Standard
       "Pro" -> Right Pro

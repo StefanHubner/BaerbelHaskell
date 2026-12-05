@@ -14,13 +14,16 @@ exten => s,1,NoOp(Baerbel SIP account)
  same => n,GotoIf(${REGEX("^${GLOBAL(PA_AA_CONTACT)}$" ${PA_REQUEST_USER})}?contact:rejected)
  same => n(contact),GotoIf(${REGEX("^[+]?@@SHARED_DIGITS@@$" ${PA_TO_USER})}?shared:rejected)
  same => n(shared),Set(PA_TRACE_ROUTE=shared)
+ same => n,Set(PA_LINE_CODE=@@SHARED_CODE@@)
  same => n,Gosub(baerbel-routing-trace,s,1(shared,selected))
  same => n,Set(PA_ENTRY=shared)
  same => n,Goto(baerbel-account-entry,s,1)
  same => n(dedicated),Set(PA_TRACE_ROUTE=pro-@@LOCAL_ACCOUNT@@)
+ same => n,Set(PA_LINE_CODE=@@LOCAL_CODE@@)
  same => n,Gosub(baerbel-routing-trace,s,1(pro-@@LOCAL_ACCOUNT@@,selected))
  same => n,Set(PA_ENTRY=@@LOCAL_ACCOUNT@@)
- same => n,GotoIf(${REGEX("^([+]44|0044|44|0)${GLOBAL(PA_OWNER_MOBILE):3}$" ${CALLERID(num)})}?baerbel-account-entry,s,1)
+ same => n,Gosub(baerbel-e164,s,1(${CALLERID(num)},${PA_LINE_CODE}))
+ same => n,GotoIf($["${GOSUB_RETVAL}"="${GLOBAL(PA_OWNER_MOBILE)}"]?baerbel-account-entry,s,1)
  same => n,Set(PA_ACCOUNT=@@LOCAL_ACCOUNT@@)
  same => n,Gosub(phone-assistant-record-call,s,1)
  same => n,Gosub(baerbel-routing-trace,s,1(pro-@@LOCAL_ACCOUNT@@,screening))
@@ -33,8 +36,10 @@ exten => s,1,Set(PA_ACCOUNT=)
  same => n,Set(PA_OWNER_AUTHORIZED=0)
  same => n,GotoIf(${REGEX("^allowed(_not_screened|_passed_screen|_failed_screen)?$" ${CALLERID(num-pres)})}?privacy:rejected)
  same => n(privacy),GotoIf(${REGEX("^(|none)$" ${TOLOWER(${PJSIP_HEADER(read,Privacy)})})}?caller:rejected)
- same => n(caller),GotoIf(${REGEX("^[+]?[0-9]{7,17}$" ${CALLERID(num)})}?auth:rejected)
- same => n(auth),AGI(agi://127.0.0.1:4573/account,${CALLERID(num)},${PA_ENTRY})
+ same => n(caller),Gosub(baerbel-e164,s,1(${CALLERID(num)},${PA_LINE_CODE}))
+ same => n,Set(PA_CALLER=${GOSUB_RETVAL})
+ same => n,GotoIf(${REGEX("^[+][1-9][0-9]{6,14}$" ${PA_CALLER})}?auth:rejected)
+ same => n(auth),AGI(agi://127.0.0.1:4573/account,${PA_CALLER},${PA_ENTRY})
  same => n,GotoIf($["${AGISTATUS}"="SUCCESS" & "${PA_ACCOUNT}"!=""]?record:rejected)
  same => n(record),Gosub(baerbel-routing-trace,s,1(${PA_TRACE_ROUTE},owner))
  same => n,Gosub(phone-assistant-record-call,s,1)
@@ -48,6 +53,16 @@ exten => s,1,Set(PA_ACCOUNT=)
  same => n(rejected),Gosub(baerbel-routing-trace,s,1(${PA_TRACE_ROUTE},account-rejected))
  same => n,Hangup(21)
 
+
+; ARG1 in E.164 for a line whose calling code is ARG2: a + number stays, 00 becomes +,
+; the calling code without its plus gains it, and a national number's leading 0
+; gives way to the calling code. Anything else comes back unchanged.
+[baerbel-e164]
+exten => s,1,Set(PA_E164=${ARG1})
+ same => n,ExecIf(${REGEX("^00[1-9]" ${ARG1})}?Set(PA_E164=+${ARG1:2}))
+ same => n,ExecIf(${REGEX("^${ARG2}[1-9]" ${ARG1})}?Set(PA_E164=+${ARG1}))
+ same => n,ExecIf(${REGEX("^0[1-9]" ${ARG1})}?Set(PA_E164=+${ARG2}${ARG1:1}))
+ same => n,Return(${PA_E164})
 
 [baerbel-routing-trace]
 exten => s,1,GotoIf($["${DB(baerbel/account-routing-trace)}"="1"]?trace:done)
@@ -96,11 +111,8 @@ exten => s,1,Set(PA_OWNER_AUTHORIZED=0)
  same => n,GotoIf(${REGEX("^(|none)$" ${TOLOWER(${PJSIP_HEADER(read,Privacy)})})}?presentation:withheld)
  same => n(presentation),GotoIf(${REGEX("^prohib" ${TF_PRESENTATION})}?withheld)
  same => n,GotoIf(${REGEX("^allowed(_not_screened|_passed_screen|_failed_screen)?$" ${TF_PRESENTATION})}?normalize:limits)
- same => n(normalize),Set(TF_CALLBACK=)
- same => n,ExecIf(${REGEX("^[+][1-9][0-9]{6,14}$" ${TF_FROM})}?Set(TF_CALLBACK=${TF_FROM}))
- same => n,ExecIf(${REGEX("^00[1-9][0-9]{6,14}$" ${TF_FROM})}?Set(TF_CALLBACK=+${TF_FROM:2}))
- same => n,ExecIf(${REGEX("^44[1-9][0-9]{9}$" ${TF_FROM})}?Set(TF_CALLBACK=+${TF_FROM}))
- same => n,ExecIf(${REGEX("^0[1-9][0-9]{9}$" ${TF_FROM})}?Set(TF_CALLBACK=+44${TF_FROM:1}))
+ same => n(normalize),Gosub(baerbel-e164,s,1(${TF_FROM},${PA_LINE_CODE}))
+ same => n,Set(TF_CALLBACK=${GOSUB_RETVAL})
  same => n,GotoIf(${REGEX("^[+][1-9][0-9]{6,14}$" ${TF_CALLBACK})}?known:limits)
  same => n(known),Set(CDR(tf_original)=${TF_FROM})
  same => n,Set(CDR(tf_callback)=${TF_CALLBACK})
@@ -255,7 +267,8 @@ exten => _[+0-9].,1,Set(PA_OWNER_AUTHORIZED=0)
  same => n(route),Set(PA_HOME_DIAL_READY=0)
  same => n,Set(PA_DIRECT_NUMBER=)
  same => n,Set(PA_DIRECT_PROVIDER=)
- same => n,AGI(agi://127.0.0.1:4573/home-dial)
+ same => n,Gosub(baerbel-e164,s,1(${EXTEN},@@LOCAL_CODE@@))
+ same => n,AGI(agi://127.0.0.1:4573/home-dial,${GOSUB_RETVAL})
  same => n,GotoIf($["${AGISTATUS}"="SUCCESS" & "${PA_HOME_DIAL_READY}"="1"]?number:rejected)
  same => n(number),GotoIf(${REGEX("^[+][1-9][0-9]{1,14}$" ${PA_DIRECT_NUMBER})}?provider:rejected)
  same => n(provider),GotoIf($["${PA_DIRECT_PROVIDER}"="aa"]?aa:telematica_enabled)
@@ -420,12 +433,12 @@ exten => s,1,GotoIf($["${CHANNEL(channeltype)}"="Local" & ${REGEX("^[+][1-9][0-9
  same => n,Gosub(phone-assistant-dial-aa,s,1(${PA_LINE_ENDPOINT},${PA_LINE_CLI}))
  same => n,Hangup()
 
-; Portal sign-up and sign-in codes read out by phone (landlines, or on request).
+; Portal sign-up and sign-in codes read out by phone, when the user asks for a call.
 ; Entered only by the portal's AMI Originate on a Local channel: this side dials
-; the UK number (no account, so [baerbel-account-line] gives the shared line);
+; the number (no account, so [baerbel-account-line] gives the shared line);
 ; [baerbel-code-say] runs once it answers.
 [baerbel-code-dial]
-exten => s,1,GotoIf($["${CHANNEL(channeltype)}"="Local" & ${REGEX("^[+]44[1237][0-9]{8,9}$" ${PA_CODE_NUMBER})} & ${REGEX("^[0-9]{6}$" ${PA_CODE})}]?dial:denied)
+exten => s,1,GotoIf($["${CHANNEL(channeltype)}"="Local" & ${REGEX("^[+][1-9][0-9]{6,14}$" ${PA_CODE_NUMBER})} & ${REGEX("^[0-9]{6}$" ${PA_CODE})}]?dial:denied)
  same => n(denied),Hangup(21)
  same => n(dial),Gosub(baerbel-account-line,s,1)
  same => n,Dial(PJSIP/${PA_CODE_NUMBER}@${PA_LINE_ENDPOINT},30,b(phone-assistant-aa-cli^s^1(${PA_LINE_CLI})))

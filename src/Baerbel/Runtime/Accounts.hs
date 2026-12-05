@@ -28,7 +28,6 @@ import qualified Data.ByteString as Bytes
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
-import qualified Data.Text as T
 import qualified Data.Text.Encoding as Text
 import Network.Socket (Socket)
 
@@ -153,12 +152,9 @@ randomDigits count = do
     _ -> (uniform <>) <$> randomDigits missing
 
 sendPin :: IO (Result ()) -> PinSms -> Text -> Bytes.ByteString -> IO (Result ())
-sendPin save (PinSms sms wording) phone digits = continue deliver request
+sendPin save (PinSms sms wording) phone digits = deliver (gatewayRules sms)
   where
     body = applyInstructions wording [("{{pin}}", Text.decodeUtf8 digits)]
-    request
-      | not (T.isPrefixOf "+447" phone && T.length phone == 13) = Left (failure "pin_delivery_requires_uk_mobile")
-      | otherwise = Right (gatewayRules sms)
     deliver rules = runExceptT $ do
       let message = smsRequest rules (addressed sms phone) body
       sender <- lift newRawSender

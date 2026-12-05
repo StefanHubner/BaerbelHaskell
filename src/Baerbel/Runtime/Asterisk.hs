@@ -1,8 +1,11 @@
-module Baerbel.Runtime.Asterisk (InstallStatus(..), preview, install, restore) where
+module Baerbel.Runtime.Asterisk (InstallStatus(..), preview, install, restore, buildRoster) where
 
 import Baerbel.Core.Accounts (validId)
 import Baerbel.Core.Asterisk
 import Baerbel.Core.Error (Result, failure)
+import Baerbel.Core.PhoneNumber (CallingCodes, callingCode)
+import Baerbel.Core.Routing (isE164)
+import Baerbel.Runtime.Config (readConfig)
 import Baerbel.Runtime.Effects (continue, mapResult)
 import Baerbel.Runtime.Error (ioResult)
 import Baerbel.Runtime.Storage (atomicWrite, databaseResult)
@@ -10,7 +13,6 @@ import Control.Monad (filterM, unless, void, when)
 import Control.Monad.Trans.Except (ExceptT(..), except, runExceptT)
 import qualified Data.ByteString as Bytes
 import qualified Data.ByteString.Char8 as Bytes8
-import Data.Char (isDigit)
 import Data.List (sort)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
@@ -23,16 +25,17 @@ import qualified Data.Yaml as Yaml
 import Database.SQLite.Simple (Only(..), query_, withConnection, withTransaction)
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory, removeFile, removeDirectoryRecursive)
 import System.Exit (ExitCode(..))
-import System.FilePath ((</>))
+import System.FilePath (replaceFileName, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Process (readProcessWithExitCode)
 
-validPhone :: Text -> Bool
-validPhone phone = Text.length phone == 13 && Text.isPrefixOf "+44" phone
-  && Text.all isDigit (Text.drop 3 phone)
+-- The calling codes from the phone data, which ships next to the templates.
+readCallingCodes :: FilePath -> IO (Result CallingCodes)
+readCallingCodes templates = mapResult metadata (readConfig "phone_config" (replaceFileName templates "phone-numbers.json"))
+  where metadata = maybe (Left (failure "phone_config_invalid")) Right . Map.lookup ("metadata" :: Text)
 
-readRoster :: FilePath -> IO (Result Roster)
-readRoster path = mapResult buildRoster (databaseResult "sip_database_unavailable" (withConnection path fetch))
+readRoster :: CallingCodes -> FilePath -> IO (Result Roster)
+readRoster codes path = mapResult (buildRoster codes) (databaseResult "sip_database_unavailable" (withConnection path fetch))
   where
     fetch connection = withTransaction connection $ do
       tables <- query_ connection "SELECT 1 FROM sqlite_master WHERE name='sip_outbound_credentials' AND type='table'"
@@ -46,17 +49,17 @@ readRoster path = mapResult buildRoster (databaseResult "sip_database_unavailabl
       (,) <$> query_ connection "SELECT s.number, s.username, s.password FROM shared_sip_accounts AS shared JOIN sip_accounts AS s ON s.number=shared.number WHERE shared.user_type='Standard'"
           <*> query_ connection dedicated
 
-buildRoster :: ([(Text, Text, Text)], [(Text, Text, Maybe Text, Maybe Text, Maybe Text, Maybe Text)]) -> Result Roster
-buildRoster ([(number, user, secret)], dedicated) = Roster <$> sip number user secret <*> (Map.fromList <$> traverse row dedicated)
+buildRoster :: CallingCodes -> ([(Text, Text, Text)], [(Text, Text, Maybe Text, Maybe Text, Maybe Text, Maybe Text)]) -> Result Roster
+buildRoster codes ([(number, user, secret)], dedicated) = Roster <$> sip codes number user secret <*> (Map.fromList <$> traverse row dedicated)
   where
-    row (ident, phone, Just did, Just name, Just password, outbound) | validId ident && validPhone phone = siteLine <$> sip did name password
+    row (ident, phone, Just did, Just name, Just password, outbound) | validId ident && isE164 phone = siteLine <$> sip codes did name password
       where siteLine line = (ident, ProLine line phone outbound)
     row _ = Left (failure "pro_sip_account_required")
-buildRoster _ = Left (failure "shared_sip_account_required")
+buildRoster _ _ = Left (failure "shared_sip_account_required")
 
-sip :: Text -> Text -> Text -> Result Sip
-sip number user secret
-  | validPhone number && all singleLine [user, secret] = Right (Sip number user secret)
+sip :: CallingCodes -> Text -> Text -> Text -> Result Sip
+sip codes number user secret
+  | isE164 number && all singleLine [user, secret] = (\code -> Sip number code user secret) <$> callingCode codes number
   | otherwise = Left (failure "invalid_sip_account")
   where singleLine value = not (Text.null value || Text.any (\char -> char == '\n' || char == '\r') value)
 
@@ -73,7 +76,8 @@ data Plan = Plan
 readPlan :: FilePath -> FilePath -> FilePath -> IO (Result Plan)
 readPlan config database templates = runExceptT $ do
   site <- ExceptT (readYaml config)
-  roster <- ExceptT (readRoster database)
+  codes <- ExceptT (readCallingCodes templates)
+  roster <- ExceptT (readRoster codes database)
   sources <- ExceptT (ioResult "asterisk_templates_unavailable" (readTemplates templates))
   files <- except (renderSite site roster sources)
   let accounts = proSip roster

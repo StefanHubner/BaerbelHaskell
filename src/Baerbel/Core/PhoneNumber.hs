@@ -1,14 +1,17 @@
-module Baerbel.Core.PhoneNumber (PhoneMetadata, numberValidator, validateNumber) where
+module Baerbel.Core.PhoneNumber (PhoneMetadata, CallingCodes, numberValidator, validateNumber, callingCode) where
 
 import Baerbel.Core.Config (Settings, rule)
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.JSON (jsonOptions)
 import Baerbel.Core.Routing (NumberValidator, normalizeDestination)
-import Data.Aeson (FromJSON(..), genericParseJSON, withObject, (.:))
+import Data.Aeson (FromJSON(..), Value, genericParseJSON, withObject, (.:))
+import Data.Aeson.Types (Parser)
 import Data.Foldable (toList)
 import Data.List (find)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
+import Data.Set (Set)
+import qualified Data.Set as Set
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -25,6 +28,13 @@ instance FromJSON Pattern where
 newtype PhoneMetadata = PhoneMetadata (Map String [Region])
 instance FromJSON PhoneMetadata where
   parseJSON = withObject "PhoneMetadata" (fmap PhoneMetadata . (.: "countries"))
+
+-- The calling codes the phone data knows, without their plus; reading them compiles no patterns.
+newtype CallingCodes = CallingCodes (Set String)
+instance FromJSON CallingCodes where
+  parseJSON = withObject "PhoneMetadata" $ \metadata -> do
+    countries <- metadata .: "countries" :: Parser (Map String Value)
+    pure (CallingCodes (Map.keysSet countries))
 
 data Description = Description {descPattern :: Pattern, descLengths :: [Int]} deriving (Generic)
 instance FromJSON Description where parseJSON = genericParseJSON (jsonOptions 4)
@@ -53,6 +63,14 @@ validateNumber (PhoneMetadata countries) input = do
       canonicalPrefix = unchanged primary national
   accept canonical classification canonicalPrefix
   where invalid = Left (failure "invalid_e164_number")
+
+-- The calling code of an E.164 number, without its plus.
+callingCode :: CallingCodes -> Text -> Result Text
+callingCode (CallingCodes codes) number = maybe invalid Right (listToMaybe known)
+  where
+    digits = Text.unpack (Text.drop 1 number)
+    known = [Text.pack code | size <- [1..3], let code = take size digits, Set.member code codes]
+    invalid = Left (failure "invalid_e164_number")
 
 countryNumber :: Map String [Region] -> String -> Result (Region, [Region], String)
 countryNumber countries digits = maybe invalid Right (listToMaybe candidates)

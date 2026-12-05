@@ -32,5 +32,6 @@ required = either (error . show) id
 
 -- One account's call from its complete settings: the rules and the account record
 -- that production parses from the installation and the database.
+-- A call for an account whose own number is a UK one.
 settingsCall :: Settings -> Result Call
-settingsCall settings = accountCall <$> parseCallRules settings <*> accountConfig settings
+settingsCall settings = accountCall <$> parseCallRules settings <*> accountConfig "44" settings

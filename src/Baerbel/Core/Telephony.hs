@@ -11,8 +11,7 @@ import Data.Aeson (Value(..), FromJSON(..), ToJSON(..), genericParseJSON, generi
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import Data.ByteString (ByteString)
-import Data.Maybe (fromMaybe)
-import Data.Char (isAscii, isDigit, isHexDigit, ord)
+import Data.Char (isHexDigit, ord)
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -25,19 +24,17 @@ data TelephonyConfig = TelephonyConfig
   , routePhrases :: RoutePhrases }
 
 -- Telephony from configuration: the portal reads it for its code calls, and calls
--- start from it before filling in the account and language (Core.Call).
+-- start from it before filling in the account and language (Core.Call). Until then
+-- the routes have no line, so every number counts as abroad.
 telephonyConfiguration :: Settings -> Result TelephonyConfig
 telephonyConfiguration settings = TelephonyConfig
   (setting settings "PHONE_ASSISTANT_AMI_USERNAME") (setting settings "PHONE_ASSISTANT_AMI_PASSWORD")
-  <$> booleanSetting settings "PHONE_ASSISTANT_DIRECT_CALLS" <*> routes
+  <$> booleanSetting settings "PHONE_ASSISTANT_DIRECT_CALLS" <*> parseRoutes "" settings
   <*> integerSetting settings "PHONE_ASSISTANT_DIRECT_CALL_TIMEOUT"
   <*> rule settings "runtime" "recording_directory"
   <*> rule settings "telephony" "service"
   <*> rule settings "ami" "transport"
   <*> rule settings "telephony" "speech"
-  where
-    routes = RouteSettings <$> booleanSetting settings "TELEMATICA_OUTBOUND_ENABLED"
-      <*> pure True <*> booleanSetting settings "HOME_PHONE_ENABLED" <*> booleanSetting settings "PHONE_ASSISTANT_CALLS_ABROAD"
 
 data CallReport = CallReport {callStatus :: Text, callTranscript :: Text} deriving (Generic, Eq, Show)
 instance ToJSON CallReport where toJSON = genericToJSON (jsonOptions 4)
@@ -187,8 +184,7 @@ homeIdentity :: TelephonyConfig -> M.Map Text Text -> Result Text
 homeIdentity cfg headers
   | not (homeEnabled (routeSettings cfg)) || headerValue "agi_network_script" /= "home-dial"
       || headerValue "agi_context" /= "phone-assistant-home-inbound" || not validChannel = Left (failure "home_channel_required")
-  | not validNumber = Left (failure "invalid_home_destination")
-  | domestic = Right ("+44" <> T.drop 1 destination)
+  | not (isE164 destination) = Left (failure "invalid_home_destination")
   | otherwise = Right destination
   where
     headerValue :: Text -> Text
@@ -197,14 +193,9 @@ homeIdentity cfg headers
     validChannel = case T.stripPrefix "PJSIP/phone-assistant-home-" (headerValue "agi_channel") of
       Nothing -> False
       Just suffix -> not (T.null suffix) && T.all isHexDigit suffix
+    -- Asterisk hands over the dialled number in E.164.
     destination :: Text
-    destination = headerValue "agi_extension"
-    digits :: Text
-    digits = fromMaybe destination (T.stripPrefix "+" destination)
-    validNumber :: Bool
-    validNumber = T.length digits >= 3 && T.length digits <= 17 && T.all (\char -> isAscii char && isDigit char) digits
-    domestic :: Bool
-    domestic = T.isPrefixOf "0" destination && not (T.isPrefixOf "00" destination) && T.length destination `elem` [10,11]
+    destination = headerValue "agi_arg_1"
 
 homeChecks :: [(Text, Text)]
 homeChecks = [("GET FULL VARIABLE \"${CHANNEL(endpoint)}\"", "200 result=1 (phone-assistant-home)"),
@@ -254,5 +245,5 @@ directNumber mode fields = textArgument "number" fields >>= canonical
   where
     canonical :: Text -> Result Text
     canonical number
-      | mode == InspectRoute || number == "home" || normalizeDestination number == Right number = Right number
+      | mode == InspectRoute || number == "home" || isE164 number = Right number
       | otherwise = Left (failure "invalid_e164_number")

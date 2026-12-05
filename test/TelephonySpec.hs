@@ -32,6 +32,8 @@ import qualified Data.Map.Strict as M
 import qualified Data.Text.IO as TextIO
 import qualified Data.Yaml as Yaml
 import Baerbel.Core.Asterisk (ProLine(..), Roster(..), Sip(..), Site(..), outboundProEndpoint, renderSite, templateNames)
+import Baerbel.Core.Telephony (homeIdentity)
+import Baerbel.Runtime.Asterisk (buildRoster)
 import System.FilePath ((</>))
 import qualified Data.Sequence as S
 import Data.Maybe (fromMaybe)
@@ -157,6 +159,18 @@ routingSpec = do
   it "requires owner permission and extra confirmation outside UK/Austria" $ do
     selectRoute Right settings Screening "+442079460018" `shouldBe` Left (failure "owner_required")
     selectRoute Right settings Owner "+33123456789" `shouldBe` Right (Route "+33123456789" AA True)
+  -- Asterisk converts what the home phone dials to E.164, whatever the country.
+  it "takes the home phone's number in E.164 from Asterisk" $ do
+    let headers number = M.fromList [("agi_network_script", "home-dial"), ("agi_context", "phone-assistant-home-inbound")
+          , ("agi_channel", "PJSIP/phone-assistant-home-00ab"), ("agi_arg_1", number)]
+    homeIdentity nativeConfig (headers "+493012345678") `shouldBe` Right "+493012345678"
+    homeIdentity nativeConfig (headers "03012345678") `shouldBe` Left (failure "invalid_home_destination")
+  it "reads each line's calling code and accepts Pro owners with foreign mobiles" $ withRule "phone_numbers" "metadata" $ \codes -> do
+    let shared = [("+441170000100", "shared", "secret")]
+        pro = [("pro", "+33612345678", Just "+491511234567", Just "pro", Just "secret", Nothing)]
+        roster = buildRoster codes (shared, pro)
+    fmap (sipCode . standardSip) roster `shouldBe` Right "44"
+    fmap (M.map (sipCode . proLineSip) . proSip) roster `shouldBe` Right (M.singleton "pro" "49")
   -- The site file is configured pre-production data (config/asterisk.yaml); the
   -- roster's SIP numbers and credentials are fictional.
   it "chooses every outgoing AA line in the rendered [baerbel-account-line] only" $ do
@@ -166,9 +180,9 @@ routingSpec = do
       Left err -> expectationFailure (show err)
       Right site -> do
         let local = siteLocalAccount site
-            shared = Sip "+441170000100" "shared" "secret"
-            ownLine = Sip "+441170000200" "own" "secret"
-            otherLine = Sip "+441170000300" "other" "secret"
+            shared = Sip "+441170000100" "44" "shared" "secret"
+            ownLine = Sip "+441170000200" "44" "own" "secret"
+            otherLine = Sip "+491511234567" "49" "other" "secret"
             roster = Roster shared (M.fromList [(local, ProLine ownLine "+447700900101" (Just "outbound")),
               ("second", ProLine otherLine "+447700900102" Nothing)])
             select account value = " same => n,ExecIf($[\"${PA_ACCOUNT}\"=\"" <> account <> "\"]?Set(" <> value <> "))"
@@ -180,9 +194,13 @@ routingSpec = do
             dialplan `shouldSatisfy` T.isInfixOf (select "second" ("PA_LINE_CLI=" <> sipNumber otherLine))
             dialplan `shouldNotSatisfy` T.isInfixOf (select "second" ("PA_LINE_ENDPOINT=" <> outboundProEndpoint "second"))
             T.count "Gosub(baerbel-account-line,s,1)" dialplan `shouldBe` 5
-            -- Portal code calls: UK numbers and a six-digit code only, read out on answer.
+            -- Each entry converts numbers to E.164 with its own line's calling code.
+            dialplan `shouldSatisfy` T.isInfixOf "Set(PA_LINE_CODE=44)"
+            dialplan `shouldSatisfy` T.isInfixOf "[baerbel-pro-second]\nexten => s,1,Set(PA_ENTRY=second)\n same => n,Set(PA_TRACE_ROUTE=pro-second)\n same => n,Set(PA_LINE_CODE=49)"
+            dialplan `shouldNotSatisfy` T.isInfixOf "+44${"
+            -- Portal code calls: any E.164 number and a six-digit code only, read out on answer.
             dialplan `shouldSatisfy` T.isInfixOf "[baerbel-code-dial]"
-            dialplan `shouldSatisfy` T.isInfixOf "${REGEX(\"^[+]44[1237][0-9]{8,9}$\" ${PA_CODE_NUMBER})}"
+            dialplan `shouldSatisfy` T.isInfixOf "${REGEX(\"^[+][1-9][0-9]{6,14}$\" ${PA_CODE_NUMBER})}"
             dialplan `shouldSatisfy` T.isInfixOf "[baerbel-code-say]"
             dialplan `shouldNotSatisfy` T.isInfixOf "@phone-assistant-aa-outbound,"
             dialplan `shouldNotSatisfy` T.isInfixOf "aa-cli^s^1(${GLOBAL(PA_AA_DID)})"
@@ -201,7 +219,7 @@ routingSpec = do
             spoken `shouldSatisfy` (not . T.isInfixOf "2079460018")
   where
     settings :: RouteSettings
-    settings = RouteSettings True True True True
+    settings = RouteSettings "44" True True True True
 
 incomingSpec :: Spec
 incomingSpec = do
@@ -433,7 +451,7 @@ revokedFake connection variables message
   | otherwise = respondFake connection variables message
 
 nativeConfig :: Native.TelephonyConfig
-nativeConfig = Native.TelephonyConfig "test" "test" True (RouteSettings True True True True) 2 "/tmp" nativeRules amiTestRules
+nativeConfig = Native.TelephonyConfig "test" "test" True (RouteSettings "44" True True True True) 2 "/tmp" nativeRules amiTestRules
   (RoutePhrases "" "" "" "" "" "" "" "")
 
 nativeMedia :: Native.TelephonyMedia

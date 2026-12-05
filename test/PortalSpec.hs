@@ -8,7 +8,8 @@ import Baerbel.Core.Mail (Draft(..))
 import Baerbel.Core.AccountLog (LogEntry(..), ToolCount(..))
 import Baerbel.Runtime.Usage (accountLog, meterReport, toolCounts)
 import Baerbel.Core.Accounts (accountConfig)
-import Baerbel.Runtime.CodeCall (callable, codeCallFields)
+import Baerbel.Runtime.CodeCall (codeCallFields)
+import Baerbel.Core.PhoneNumber (numberValidator)
 import Control.Monad (forM_, (>=>))
 import Crypto.Hash (SHA256)
 import Crypto.MAC.HMAC (HMAC, hmac)
@@ -251,19 +252,16 @@ spec = describe "registration portal" $ do
   it "prices the UK in pounds, the other signup countries in euros and everyone else in the fallback" $ withSettings $ \settings -> do
     let countries = fromRight [] (rule settings "portal" "countries")
     map (visitorCurrency countries "GBP") ["GB", "IE", "DE", "US", ""] `shouldBe` ["GBP", "EUR", "EUR", "GBP", "GBP"]
-  it "accepts UK landlines and EU numbers, and sends UK landline codes by a call" $ withSettings $ \settings -> do
-    let validate = Right
+  -- The phone data alone decides: landlines and mobiles of every signup country, no premium or freephone numbers.
+  it "accepts landlines and mobiles of the signup countries and builds a code call for any of them" $ withSettings $ \settings -> do
+    let validate = required (numberValidator settings)
         countries = fromRight [] (rule settings "portal" "countries")
         landlineNumber = "+441174960123"
     validateMobile countries validate (Mobile "GB" "01174960123") `shouldBe` Right landlineNumber
-    validateMobile countries validate (Mobile "GB" "07700900123") `shouldBe` Right "+447700900123"
+    validateMobile countries validate (Mobile "GB" "07400123456") `shouldBe` Right "+447400123456"
     validateMobile countries validate (Mobile "GB" "08001234567") `shouldBe` Left (failure "invalid_mobile")
     validateMobile countries validate (Mobile "FR" "0612345678") `shouldBe` Right "+33612345678"
     validateMobile countries validate (Mobile "CH" "0791234567") `shouldBe` Left (failure "invalid_country")
-    landline landlineNumber `shouldBe` True
-    landline "+447700900123" `shouldBe` False
-    landline "+33123456789" `shouldBe` False
-    map callable [landlineNumber, "+447700900123", "+448001234567", "+33123456789"] `shouldBe` [True, True, False, False]
     let fields = codeCallFields 35 landlineNumber "123456"
     mapM_ (\field -> fields `shouldContain` [field]) [("Channel", "Local/s@baerbel-code-dial/n"), ("Context", "baerbel-code-say"), ("Variable", "__PA_CODE=123456"), ("Variable", "__PA_CODE_NUMBER=" <> landlineNumber)]
   it "asks for a call only for a code this browser requested" $ withPortal $ \db -> do
@@ -350,7 +348,7 @@ checkAddressBook db = do
       submit importPath upload `shouldReturn` status200
       listContacts store `shouldReturn` Right [astrid, elodie]
       listContacts stranger `shouldReturn` Right []
-      withServices store (required (serviceRules settings)) (required (accountConfig settings)) (checkCallLookups store) `shouldReturn` Right ()
+      withServices store (required (serviceRules settings)) (required (accountConfig "44" settings)) (checkCallLookups store) `shouldReturn` Right ()
       let removal = encodeBytes (Contact "Élodie" "+447781123456" "")
       requestStatus app [] "DELETE" base removal `shouldReturn` status403
       requestStatus app headers "DELETE" base removal `shouldReturn` status200

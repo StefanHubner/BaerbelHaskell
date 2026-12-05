@@ -71,7 +71,7 @@ spec = do
   describe "account separation" $ do
     it "selects a phone account with private state and central model policy" $ do
       let selected = accountSettings accountGlobal Map.empty accountConfig
-          result = fmap (fmap accountValues . (`accountForPhone` "07700900123")) selected
+          result = fmap (fmap accountValues . (`accountForPhone` "+447700900123")) selected
       result `shouldBe` Right (Just ("pilot", "false", "shared-model", "Hello Pilot"))
     it "keeps Google grants, memory and receipt IDs bound to their user" $ withUserFixture $ \standard pro -> do
       let credential = Credentials "client" "secret" "refresh" (Set.singleton "scope") Nothing "authorized_user"
@@ -115,13 +115,17 @@ spec = do
       meterReport pro "task" quiet "api_usage" ["service" .= ("openai_task" :: Text), "input_tokens" .= (500 :: Int), "output_tokens" .= (40 :: Int)]
       fmap (fmap (map (\row -> (apiRowService row, apiRowRequests row, apiRowInputTokens row, apiRowOutputTokens row)))) (apiReport (accountStorePath pro))
         `shouldReturn` Right [("google_maps", 1, 0, 0), ("openai_backend", 1, 1200, 80), ("openai_task", 1, 500, 40), ("openai_web_search", 1, 0, 0)]
-      let route = selectRoute Right (RouteSettings True True False True) Owner
-          blocked = selectRoute Right (RouteSettings True True False False) Owner
+      let route = selectRoute Right (RouteSettings "44" True True False True) Owner
+          blocked = selectRoute Right (RouteSettings "44" True True False False) Owner
       fmap destinationClass (route "+447700900123") `shouldBe` Right "domestic"
       fmap destinationClass (route "+4313750466") `shouldBe` Right "domestic"
       fmap destinationClass (route "+33123456789") `shouldBe` Right "abroad"
       fmap destinationClass (blocked "+4313750466") `shouldBe` Right "domestic"
       blocked "+33123456789" `shouldBe` Left (failure "calls_abroad_not_in_plan")
+      -- Abroad means another country than the account's own number's.
+      let german = selectRoute Right (RouteSettings "49" True True False False) Owner
+      fmap destinationClass (german "+493012345678") `shouldBe` Right "domestic"
+      german "+447400123456" `shouldBe` Left (failure "calls_abroad_not_in_plan")
     it "rejects model and carrier settings in the wrong scope" $ do
       let shared = Map.singleton "AA_SIP_HOST" "pbx"
       fmap Map.size (accountSettings accountGlobal shared accountConfig) `shouldBe` Left (failure "unsupported_account_settings:shared:AA_SIP_HOST")
@@ -131,7 +135,7 @@ spec = do
       scopedResult Pro "PHONE_ASSISTANT_DIRECT_CALLS" `shouldBe` Left (failure "unsupported_account_settings:pilot:PHONE_ASSISTANT_DIRECT_CALLS")
       scopedResult Standard "PHONE_ASSISTANT_DIRECT_CALLS" `shouldBe` Right 1
     it "applies each plan's configured switches over the account's own" $ do
-      loaded <- readGlobal "config/global.yaml"
+      loaded <- loadGlobal "config/global.yaml"
       let switches global plan = do
             subscribers <- accountSettings global Map.empty (Map.singleton "pilot" pilot {accountPlan = plan})
             let values = maybe Map.empty (settingsValues . subscriberSettings) (Map.lookup "pilot" subscribers)
@@ -167,8 +171,10 @@ spec = do
   verify item = fingerprint (caseName item) (caseArguments item) `shouldBe` caseFingerprint item
 
 accountGlobal :: Global
-accountGlobal = Global defaults (Map.singleton "plans" plans) Map.empty Nothing
+accountGlobal = Global defaults (Map.fromList [("plans", plans), ("phone_numbers", phones)]) Map.empty Nothing
   where
+    -- The calling codes are all an account needs from the phone data.
+    phones = Map.singleton "metadata" (object ["countries" .= object ["44" .= ([] :: [Value])]])
     -- The account's own switches are off unless set, as in global.yaml.
     switches = ["PHONE_ASSISTANT_WINDGURU", "PHONE_ASSISTANT_OWNER_NOTES", "PHONE_ASSISTANT_NOTE_TAKER", "PHONE_ASSISTANT_TASK_CALLS"
       , "INCOMING_SCREENING_ENABLED", "INCOMING_MESSAGES_ENABLED", "INCOMING_SMS_ENABLED", "PHONE_ASSISTANT_DIRECT_CALLS"
@@ -180,7 +186,7 @@ accountConfig :: Map.Map Text Account
 accountConfig = Map.singleton "pilot" pilot
 
 pilot :: Account
-pilot = Account Standard "Pilot" "+447700900123" values False
+pilot = Account Standard "Pilot" "+447700900123" values False "+441170000100"
   where
     values = Map.fromList
       [("PHONE_ASSISTANT_PRIVATE_PIN_HASH", pin), ("PHONE_ASSISTANT_GREETING", "Hello Pilot")]
@@ -196,7 +202,11 @@ withUserFixture action = withSystemTempDirectory "baerbel-user-test" prepare
         let statements = filter (not . Text.null) (map Text.strip (Text.splitOn ";" schema))
         forM_ statements (execute_ connection . Query)
         execute_ connection "INSERT INTO users(id,user_type,name,phone,pin_hash) VALUES ('pilot','Standard','Pilot','+447700900123','hash')"
-        execute_ connection "INSERT INTO users(id,user_type,name,phone,pin_hash) VALUES ('pro','Pro','Owner','+447700900124','hash')")
+        execute_ connection "INSERT INTO users(id,user_type,name,phone,pin_hash) VALUES ('pro','Pro','Owner','+447700900124','hash')"
+        -- Every account has its own number: the shared line, or the Pro number.
+        execute_ connection "INSERT INTO sip_accounts VALUES ('+441170000100','shared','secret'),('+441170000200','pro','secret')"
+        execute_ connection "INSERT INTO shared_sip_accounts VALUES ('Standard','+441170000100')"
+        execute_ connection "INSERT INTO pro_sip_accounts VALUES ('pro','+441170000200')")
       setFileMode path 0o600
       initializeAccounts path `shouldReturn` Right ()
       action (AccountStore path "pilot") (AccountStore path "pro")

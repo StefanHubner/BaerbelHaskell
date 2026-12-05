@@ -86,7 +86,7 @@ preparePro db ident number file = runExceptT $ do
   raw <- ExceptT (ioResult "sip_credentials_unavailable" (B.readFile file))
   SipCredentials username password <- except (decodeUnique "invalid_sip_credentials" raw)
   let singleLine value = not (T.null value || T.any (`elem` ("\n\r" :: String)) value)
-      valid = "+44" `T.isPrefixOf` did && T.length did == 13 && all singleLine [username, password]
+      valid = all singleLine [username, password]
   ExceptT (if valid then stagePro db ident did username password else pure (Left (failure "invalid_sip_assignment")))
 
 runPortal :: Settings -> FilePath -> FilePath -> IO (Result ())
@@ -266,7 +266,7 @@ requestCode portal browser channel kind ident phone signup payload = do
     ExceptT (if send then notify code else pure (Right ()))
   reply (const response) result
   where
-    byCall = channel == ByCall || landline phone
+    byCall = channel == ByCall
     medium | byCall = "call"
            | otherwise = "text"
     notify code = do

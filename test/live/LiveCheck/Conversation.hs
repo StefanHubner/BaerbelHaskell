@@ -11,7 +11,8 @@ import Baerbel.Core.Call (Call(..), CallRules(..), accountCall)
 import Baerbel.Core.Protocol (announcementComplete)
 import Baerbel.Core.Profile (ProfileState(..))
 import Baerbel.Core.Session (announcementConfig, endConfiguration, lastWords, ownText)
-import Baerbel.Core.Accounts (AccountConfig(assistant, greetingText, ownerName), accountConfig)
+import Baerbel.Core.Accounts (AccountConfig(assistant, greetingText, ownerName, routes), accountConfig)
+import Baerbel.Core.Routing (RouteSettings(lineCode))
 import Baerbel.Core.Wording (Wording(greetingDefault))
 import Baerbel.Runtime.EndCall (EndConfig, EndContext(..), EndEffects(..), executeEndCall, parseEndReason)
 import Baerbel.Runtime.Effects (continue, within)
@@ -364,10 +365,11 @@ voiceMatrixCheck settings call = do
   pure (object ["openings_spoken" .= length combinations] <$ sequenceA results)
   where
     global = settingsGlobal settings
+    line = lineCode (routes (callAccount call))
     voices = fromRight [] (rule settings "live" "portal_voices") :: [Text]
     combinations = [(voice, language) | language <- languageIds global, voice <- voices]
     -- Each combination is its own account, built as production builds one.
-    opening (voice, language) = continue (named . accountCall (callRules call)) (accountConfig chosen)
+    opening (voice, language) = continue (named . accountCall (callRules call)) (accountConfig line chosen)
       where
         chosen = resolveSettings global (User (Map.insert "OPENAI_LIVE_VOICE" voice
           (Map.insert "PHONE_ASSISTANT_DEFAULT_LANGUAGE" language (Map.delete "PHONE_ASSISTANT_GREETING" (settingsValues settings)))))

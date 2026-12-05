@@ -17,7 +17,8 @@ data Site = Site
   deriving (Generic)
 instance FromJSON Site where parseJSON = genericParseJSON ((camelOptions 4) {rejectUnknownFields = True})
 
-data Sip = Sip {sipNumber :: Text, sipUser :: Text, sipPassword :: Text}
+-- A SIP line; its code is the calling code of its number, without the plus.
+data Sip = Sip {sipNumber :: Text, sipCode :: Text, sipUser :: Text, sipPassword :: Text}
 data ProLine = ProLine {proLineSip :: Sip, proLinePhone :: Text, proLineOutboundPassword :: Maybe Text}
 data Roster = Roster {standardSip :: Sip, proSip :: Map Text ProLine}
 
@@ -34,7 +35,7 @@ renderSite site roster templates = do
   proTemplate <- required "pro-pjsip.conf" templates
   carrier <- required "telematica" (siteSettings site)
   carrierDid <- required "number" carrier
-  let extras = Map.keys (Map.delete account linesByUser)
+  let extras = Map.delete account linesByUser
       plan = localFields local ++ proRoutes account extras ++ siteFields site ++ [("@@ACCOUNT_LINES@@", accountLines linesByUser)]
       fields = plan ++ sipFields "SHARED" (standardSip roster) ++ [("@@TELEMATICA_DIGITS@@", Text.drop 1 carrierDid)]
       files = Map.map (replaceAll fields) templates
@@ -44,7 +45,7 @@ renderSite site roster templates = do
     account = siteLocalAccount site
     linesByUser = proSip roster
     localFields local = [("@@LOCAL_ACCOUNT@@", account), ("@@LOCAL_PHONE@@", proLinePhone local)
-      , ("@@LOCAL_DID@@", sipNumber (proLineSip local))]
+      , ("@@LOCAL_DID@@", sipNumber (proLineSip local)), ("@@LOCAL_CODE@@", sipCode (proLineSip local))]
 
 siteFields :: Site -> [(Text, Text)]
 siteFields = concatMap fields . Map.toList . siteSettings
@@ -60,7 +61,7 @@ renderPro fields source ident line = inbound <> outbound
     renderOutbound password = replaceAll replacements outgoing
       where
         number = sipNumber assigned
-        credential = Sip number number password
+        credential = Sip number (sipCode assigned) number password
         replacements = ("@@OUTBOUND_ENDPOINT@@", outboundProEndpoint ident) : sipFields "OUTBOUND" credential ++ fields
 
 -- The body of [baerbel-account-line]: every outgoing AA call takes the trunk and
@@ -81,16 +82,17 @@ proEndpoint ident = "phone-assistant-aa-pro-" <> ident
 outboundProEndpoint :: Text -> Text
 outboundProEndpoint ident = "phone-assistant-aa-outbound-pro-" <> ident
 
-proRoutes :: Text -> [Text] -> [(Text, Text)]
+proRoutes :: Text -> Map Text ProLine -> [(Text, Text)]
 proRoutes local extra = [("@@PRO_ENTRIES@@", entry local "dedicated" <> entries), ("@@PRO_CONTEXTS@@", contexts)]
   where
-    entries = Text.concat [entry ident ("baerbel-pro-" <> ident <> ",s,1") | ident <- extra]
-    contexts = Text.concat (map proContext extra)
+    entries = Text.concat [entry ident ("baerbel-pro-" <> ident <> ",s,1") | ident <- Map.keys extra]
+    contexts = Text.concat (Map.elems (Map.mapWithKey proContext extra))
     entry ident target = " same => n,GotoIf($[\"${CHANNEL(endpoint)}\"=\"" <> proEndpoint ident <> "\"]?" <> target <> ")\n"
 
-proContext :: Text -> Text
-proContext ident = "\n[baerbel-pro-" <> ident <> "]\nexten => s,1,Set(PA_ENTRY=" <> ident <> ")\n"
-  <> " same => n,Set(PA_TRACE_ROUTE=pro-" <> ident <> ")\n same => n,Goto(baerbel-account-entry,s,1)\n"
+proContext :: Text -> ProLine -> Text
+proContext ident line = "\n[baerbel-pro-" <> ident <> "]\nexten => s,1,Set(PA_ENTRY=" <> ident <> ")\n"
+  <> " same => n,Set(PA_TRACE_ROUTE=pro-" <> ident <> ")\n same => n,Set(PA_LINE_CODE=" <> sipCode (proLineSip line) <> ")\n"
+  <> " same => n,Goto(baerbel-account-entry,s,1)\n"
 
 finishFiles :: Map FilePath Text -> Result (Map FilePath Text)
 finishFiles files
@@ -111,7 +113,8 @@ sipFields :: Text -> Sip -> [(Text, Text)]
 sipFields tag sip = map field fields
   where
     number = sipNumber sip
-    fields = [("DID", number), ("DIGITS", Text.drop 1 number), ("LOCAL", Text.drop 3 number)
+    code = sipCode sip
+    fields = [("DID", number), ("DIGITS", Text.drop 1 number), ("CODE", code), ("LOCAL", Text.drop (1 + Text.length code) number)
       , ("USER", sipUser sip), ("PASSWORD", sipPassword sip)]
     field (key, value) = ("@@" <> tag <> "_" <> key <> "@@", value)
 

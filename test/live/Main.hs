@@ -32,8 +32,9 @@ configure globalPath userPath developmentPath action = do
   development <- readConfig "development_config" developmentPath
   either rejected execute ((,) <$> development <*> (loaded >>= validateSettings >>= withCall))
   where
-    -- The call is parsed once, as the server parses its rules and each account.
-    withCall settings = (,) settings <$> (accountCall <$> parseCallRules settings <*> accountConfig settings)
+    -- The call is parsed once, as the server parses its rules and each account. With
+    -- no database there is no line: the check calls as from a UK number.
+    withCall settings = (,) settings <$> (accountCall <$> parseCallRules settings <*> accountConfig "44" settings)
     execute (development, (settings, call)) = do
       sender <- newSender
       results <- action development settings call sender
