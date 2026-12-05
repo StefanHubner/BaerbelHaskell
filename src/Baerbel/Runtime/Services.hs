@@ -192,7 +192,7 @@ mapServices rules sender
   where
   Toolset mapsRules schemas = mapsToolset rules
   key = mapsKey rules
-  authorized request = sender (mapsAuthorization key request)
+  authorized request = sender (mapsAuthorization mapsRules key request)
   elevation = mapsElevation rules
 
 withCallServices :: Services -> ([Service] -> IO (Result a)) -> IO (Result a)

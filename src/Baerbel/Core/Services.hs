@@ -9,7 +9,7 @@ import Baerbel.Core.Profile ( ProfileState(..), snapshot )
 import Baerbel.Core.Directory ( DirectoryRules )
 import Baerbel.Core.NoteMail ( NoteMailRules )
 import Baerbel.Core.ProviderConfig
-    ( CalendarRules, ContactsRules, GmailRules, MapsRules, ProfileRules, RouteRules, WindguruRules )
+    ( CalendarRules, ContactsRules, GmailRules, MapsRules(mapsDetailsUrl), ProfileRules, RouteRules, WindguruRules )
 import Baerbel.Core.Store ( StoreRules )
 import Data.Aeson
     ( toJSON, FromJSON(..), ToJSON, Value, genericParseJSON, genericToJSON )
@@ -92,12 +92,12 @@ prefixErrors prefix = either (Left . addPrefix) Right
   where
   addPrefix err = err {failureCode = prefix <> "_" <> failureCode err}
 
-mapsAuthorization :: Text -> Request -> Request
-mapsAuthorization key request
+mapsAuthorization :: MapsRules -> Text -> Request -> Request
+mapsAuthorization rules key request
   | requestMethod request == "POST" || places = request {requestHeaders = header : requestHeaders request}
   | otherwise = request {requestQuery = parameter : requestQuery request}
   where
-  places = "https://places.googleapis.com/v1/places/" `Text.isPrefixOf` requestUrl request
+  places = mapsDetailsUrl rules `Text.isPrefixOf` requestUrl request
   encoded = Text.encodeUtf8 key
   header = ("X-Goog-Api-Key", encoded)
   parameter = ("key", Just encoded)

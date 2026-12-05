@@ -251,7 +251,7 @@ taskNumber validate phone requested = validate (fromMaybe phone requested)
 respondToMail :: Call -> RawSend -> UTCTime -> (Value -> IO ()) -> [Value] -> Int -> [Value] -> IO (Result ([Value], MailTurn))
 respondToMail call send now tokens tools timeout input = exchange (mailInstructions (callWording call) <> "\n\n" <> timeContext call now)
   where
-    Models token _ model effort tier _ _ = models (callRules call)
+    Models token _ model effort tier _ _ url = models (callRules call)
     choice :: Text
     choice | null tools = "none"
            | otherwise = "auto"
@@ -262,7 +262,7 @@ respondToMail call send now tokens tools timeout input = exchange (mailInstructi
             "include" .= (["reasoning.encrypted_content"] :: [Text]), "text" .= mailReplyFormat,
             "max_output_tokens" .= (2048 :: Int)])
           authorization = "Bearer " <> T.encodeUtf8 token
-          request = Request "POST" "https://api.openai.com/v1/responses" [("Authorization", authorization)] [] (JsonBody payload) 262144 timeout
+          request = Request "POST" url [("Authorization", authorization)] [] (JsonBody payload) 262144 timeout
       response <- send request
       let body = response >>= \answer -> responseStatusResult (const False) (responseStatus answer) >> decodeBody (responseBody answer)
       -- Each answered request counts its tokens for the account.

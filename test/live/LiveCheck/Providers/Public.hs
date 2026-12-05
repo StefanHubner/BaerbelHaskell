@@ -31,7 +31,7 @@ mapsRead settings sender = runExceptT $ do
   routes <- except (rule settings "providers" "route")
   elevation <- except (booleanSetting settings "PHONE_ASSISTANT_MAPS_ELEVATION")
   let key = setting settings "GOOGLE_MAPS_API_KEY"
-      authorized request = sender (mapsAuthorization key request)
+      authorized request = sender (mapsAuthorization rules key request)
       redact = Text.replace key "[redacted]"
   (counted, requests) <- lift (metered authorized)
   execute <- lift (maps rules routes redact counted elevation getCurrentTime)

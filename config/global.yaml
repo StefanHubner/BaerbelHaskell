@@ -410,6 +410,7 @@ rules:
     live_host: api.openai.com
     live_port: 443
     live_path: /v1/live/sessions
+    responses_url: https://api.openai.com/v1/responses
     input_rate: 8000
     provider_rate: 24000
     frame_bytes: 320

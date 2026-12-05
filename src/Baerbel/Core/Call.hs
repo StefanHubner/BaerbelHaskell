@@ -40,7 +40,7 @@ data CallRules = CallRules
 
 data Models = Models
   { apiKey :: Text, liveModel :: Text, chatModel :: Text, chatEffort :: Text, chatTier :: Text
-  , liveTokens :: Int, chatTokens :: Int }
+  , liveTokens :: Int, chatTokens :: Int, responsesUrl :: Text }
 
 -- Screening timings and token limits.
 data IncomingRules = IncomingRules
@@ -81,6 +81,7 @@ parseCallRules settings = CallRules <$> live settings <*> pin <*> telephonyConfi
     chosen = Models (setting settings "OPENAI_API_KEY") (setting settings "OPENAI_LIVE_MODEL") (setting settings "OPENAI_CHAT_MODEL")
       (setting settings "OPENAI_CHAT_REASONING_EFFORT") (setting settings "OPENAI_CHAT_SERVICE_TIER")
       <$> integerSetting settings "OPENAI_LIVE_MAX_OUTPUT_TOKENS" <*> integerSetting settings "OPENAI_CHAT_MAX_OUTPUT_TOKENS"
+      <*> rule settings "runtime" "responses_url"
     incoming = IncomingRules <$> screen "ANNOUNCEMENT_TIMEOUT" <*> screen "lookupMicros" <*> screen "messageWaitMicros"
       <*> screen "reserveMicros" <*> screen "screeningMicros" <*> screen "messageTokenLimit" <*> screen "screenTokenLimit"
       <*> screen "workflowSeconds"
