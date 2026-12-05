@@ -170,7 +170,7 @@ data WindguruRules = WindguruRules
   , windguruMetadataTideReason :: Text
   , windguruWindDirectionConvention :: Text
   , windguruWaveDirectionConvention :: Text
-  , windguruModelInterpretation :: Text, windguruComparisonColumns :: [Text], windguruOmittedColumns :: [Text]
+  , windguruSetModels :: [Int], windguruComparisonColumns :: [Text], windguruOmittedColumns :: [Text]
   , windguruComparisonBytes :: Int, windguruResultBytes :: Int, windguruDetailHint :: Text
   , windguruQueryChars :: Int, windguruSearchLimit :: Int, windguruSpotLimit :: Int, windguruModelLimit :: Int } deriving (Generic)
 instance FromJSON WindguruRules where parseJSON = genericParseJSON (jsonOptions 8)

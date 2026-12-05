@@ -11,7 +11,7 @@ import Baerbel.Core.Services
       mutationPolicy,
       prefixErrors,
       mapsAuthorization,
-      readForecastSet,
+      readSavedSpots,
       renderProfileContext )
 import Baerbel.Core.TimeZones ( timeZones )
 import Baerbel.Runtime.Calendar ( calendar, TimeZones(..) )
@@ -224,7 +224,7 @@ windServices rules account sender store
   | otherwise = [scopedService "windguru" schemas prepare]
   where
     Toolset windRules schemas = windToolset rules
-    forecast = readForecastSet . fmap Just <$> profileRead store
+    forecast = readSavedSpots . fmap Just <$> profileRead store
     prepare = windguru windRules sender getCurrentTime (zonedInstant timeZones) forecast
 
 accountProfile :: AccountStore -> ServiceRules -> IO (Result ProfileStore)

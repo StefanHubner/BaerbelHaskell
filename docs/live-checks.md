@@ -25,7 +25,7 @@ counts, timings and fixed statuses rather than their contents or credentials.
 | Calendar | Actual OAuth and complete single-calendar date-range read. |
 | Contacts | Actual OAuth, cold warm-up, subsequent search and a bounded directory page. |
 | Maps | Public place lookup, reference reuse, details, walking directions and configured elevation. |
-| Windguru | Public spot/model discovery, forecast data and cache reuse without changing its retrieval time; the members of the saved forecast set `WINDGURU_FORECAST_SET` (the number after `?set=` in its link, in the private settings) are checked separately. |
+| Windguru | Public spot/model discovery, forecast data and cache reuse without changing its retrieval time; the saved-spots read is checked separately, with the found spot as the saved entry. |
 | Audio | Real TTS, resampling, native VAD, MP3 encoding and decoding, audible content and duration. |
 | Greeting | Configured greeting with measured startup-to-audible output. |
 | Tool schemas | Actual provider acceptance of the owner tool catalogue. |

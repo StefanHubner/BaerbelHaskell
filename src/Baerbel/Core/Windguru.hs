@@ -291,10 +291,7 @@ request :: WindguruRules -> Text -> [(Text, Text)] -> Request
 request rules query params = Request "GET" (windguruApiUrl rules) headers queryParams EmptyBody (windguruHttpBytes rules) (windguruHttpTimeout rules)
   where
     queryParams = textParam "q" query : map (\(key, value) -> textParam (Text.encodeUtf8 key) value) params
-    suffix = case query of
-      "forecast_set" -> ("?set=" <>) <$> lookup "set" params
-      _ -> lookup "id_spot" params
-    referer = windguruBaseUrl rules <> fromMaybe "" suffix
+    referer = windguruBaseUrl rules <> fromMaybe "" (lookup "id_spot" params)
     headers = [("Accept", "application/json"), ("Referer", Text.encodeUtf8 referer), ("User-Agent", Text.encodeUtf8 (windguruUserAgent rules))]
 
 getSpot :: WindguruRules -> Int -> Received Metadata -> Result (Received RawSpot)
@@ -361,35 +358,10 @@ availableModel model value
   | model `elem` map (round . numericValue) (rawModels value) = Right value
   | otherwise = Left (failure "windguru_model_unavailable_for_spot")
 
-newtype SetModel
-  = SetModel {selectedIdModel :: Numeric}
-  deriving (Generic)
-instance FromJSON SetModel where parseJSON = genericParseJSON (jsonOptions 8)
-data SetTab = SetTab
-  { tabIdSpot :: Numeric, tabIdModelArr :: [SetModel], tabProOnlyMessage :: Maybe Text
-  , tabIdModel :: Maybe Numeric, tabIdModelWave :: Maybe Numeric, tabBlend :: Maybe Flag } deriving (Generic)
-instance FromJSON SetTab where parseJSON = genericParseJSON (jsonOptions 3)
-data ForecastSet = ForecastSet
-  { setDataSet :: Maybe Text, setDataSpots :: Map Text RawSpot, setDataTabs :: [SetTab] } deriving (Generic)
-data SetFrame = SetFrame {frameSet :: Maybe Value, frameSpots :: Map Text Value, frameTabs :: [Value]} deriving (Generic)
-instance FromJSON SetFrame where parseJSON = genericParseJSON (jsonOptions 5)
-data SetIdentity = SetIdentity {identitySetId :: Int, identityName :: Text, identitySourceUrl :: Text} deriving (Generic)
-instance ToJSON SetIdentity where toJSON = genericToJSON (jsonOptions 8)
 data SetExtra = SetExtra
-  { setResultSet :: SetIdentity, setResultSelection :: Selection
-  , setResultSetRetrievedAt :: Text, setResultSuccessfulForecasts :: Int
-  , setResultFailedForecasts :: Int, setResultPartial :: Bool, setResultDeadlineReached :: Bool } deriving (Generic)
+  { setResultSuccessfulForecasts :: Int, setResultFailedForecasts :: Int, setResultPartial :: Bool
+  , setResultDeadlineReached :: Bool } deriving (Generic)
 instance ToJSON SetExtra where toJSON = genericToJSON (jsonOptions 9)
-data Table = Table
-  { tableTableIndex :: Int, tableSpotId :: Int, tableModelIds :: [Int], tableModelIdsTruncated :: Bool
-  , tablePrimaryModelId :: Maybe Int, tableWaveModelId :: Maybe Int, tableBlendRequested :: Bool
-  , tableAccessRestricted :: Bool } deriving (Generic)
-instance ToJSON Table where toJSON = genericToJSON (jsonOptions 5)
-data Selection = Selection
-  { selectionTables :: [Table], selectionTableCount :: Int, selectionTablesTruncated :: Bool
-  , selectionSelectedPairCount :: Int, selectionRequestedPairCount :: Int, selectionPairsTruncated :: Bool
-  , selectionTableTransformationsApplied :: Bool, selectionModelInterpretation :: Text } deriving (Generic)
-instance ToJSON Selection where toJSON = genericToJSON (jsonOptions 9)
 data Columns = Columns
   { columnStatus :: Text, columnSpot :: Spot, columnModelId :: Int, columnModelName :: Text
   , columnRetrievedAt :: Text, columnInitializedAt :: Text, columnInitializationAgeHours :: Double
@@ -411,27 +383,15 @@ data FailedForecast = FailedForecast
   { failedStatus :: Text, failedError :: Text, failedModelId :: Int, failedSpotId :: Int, failedSpot :: Spot } deriving (Generic)
 instance ToJSON FailedForecast where toJSON = genericToJSON (jsonOptions 6)
 
-type SelectedPair = (RawSpot, Int, Bool)
+type SelectedPair = (RawSpot, Int)
 
-setEntries :: WindguruRules -> ForecastSet -> ([SelectedPair], Selection)
-setEntries rules value = (selected, selection)
+-- Each saved spot with every set model it offers, in the saved order, and whether the pair limit cut the list.
+spotPairs :: WindguruRules -> [RawSpot] -> ([SelectedPair], Bool)
+spotPairs rules spots = (take limit pairs, length pairs > limit)
   where
-    tabs = setDataTabs value
-    pairs = [(raw, round (numericValue (selectedIdModel model)), maybe False (not . Text.null) (tabProOnlyMessage tab))
-      | tab <- tabs, let key = Text.pack (show (round (numericValue (tabIdSpot tab)) :: Int))
-      , Just raw <- [Map.lookup key (setDataSpots value)], model <- tabIdModelArr tab]
-    same (spotA, modelA, _) (spotB, modelB, _) = rawIdSpot spotA == rawIdSpot spotB && modelA == modelB
-    unique = nubBy same pairs
-    selected = take (windguruMaximumSetPairs rules) unique
-    tables = map table (take (windguruMaximumSetPairs rules) (zip [0..] tabs))
-    selection = Selection tables (length tabs) (length tabs > length tables) (length unique) (length selected)
-      (length unique > length selected) False (windguruModelInterpretation rules)
-    table (index, tab) = Table index (round (numericValue (tabIdSpot tab))) limited (length models > length limited)
-      (round . numericValue <$> tabIdModel tab) (round . numericValue <$> tabIdModelWave tab)
-      (maybe False flagValue (tabBlend tab)) (maybe False (not . Text.null) (tabProOnlyMessage tab))
-      where
-        models = nub (map (round . numericValue . selectedIdModel) (tabIdModelArr tab))
-        limited = take (windguruMaximumSetPairs rules) models
+    limit = windguruMaximumSetPairs rules
+    pairs = [(raw, model) | raw <- spots, model <- windguruSetModels rules, model `elem` offered raw]
+    offered raw = map (round . numericValue) (rawModels raw)
 
 columnar :: WindguruRules -> Int -> Forecast -> Columns
 columnar rules count value = Columns "ok" (outSpot value) (outModelIdForecast value) (outModelName value)
@@ -492,16 +452,16 @@ normalizeReceived rules local now raw model start hours received = do
 
 newtype Deadline = Deadline Double
 
-parseSetId :: WindguruRules -> Text -> Result Int
-parseSetId rules value = case readMaybe (Text.unpack (Text.strip value)) of
-  Just ident | ident >= 1 && ident <= windguruSpotLimit rules -> Right ident
-  _ -> Left (failure "windguru_invalid_forecast_set_id")
+-- The saved entry: Windguru spot IDs separated by commas.
+parseSpots :: WindguruRules -> Text -> Result [Int]
+parseSpots rules value = maybe (Left (failure "windguru_invalid_saved_spots")) Right (traverse spotId (Text.splitOn "," value))
+  where
+    spotId part = case readMaybe (Text.unpack (Text.strip part)) of
+      Just ident | ident >= 1 && ident <= windguruSpotLimit rules -> Just ident
+      _ -> Nothing
 
-planMember :: WindguruRules -> SelectedPair -> Either FailedForecast Request
-planMember rules (raw, model, restricted)
-  | restricted = Left (failedForecast rules raw model "windguru_forecast_requires_login_or_pro")
-  | otherwise = either (Left . failedForecast rules raw model . failureCode) (const (Right wire)) (availableModel model raw)
-  where wire = forecastRequest rules (round (numericValue (rawIdSpot raw))) model
+planMember :: WindguruRules -> SelectedPair -> Request
+planMember rules (raw, model) = forecastRequest rules (round (numericValue (rawIdSpot raw))) model
 
 memberResult :: WindguruRules -> LocalZone -> UTCTime -> RawSpot -> Int -> UTCTime -> Int -> Maybe (Result (Received RawForecast)) -> (Bool, Either FailedForecast Forecast)
 memberResult rules local now raw model start hours response = (isNothing response, either failed Right normalized)
@@ -514,16 +474,15 @@ failedForecast :: WindguruRules -> RawSpot -> Int -> Text -> FailedForecast
 failedForecast rules raw model code = FailedForecast "error" code model (spotSpotId identity) identity
   where identity = spot rules raw
 
-finishSet :: WindguruRules -> Int -> ForecastSet -> UTCTime -> UTCTime -> Int -> Selection -> Bool -> [Either FailedForecast Forecast] -> Result Value
-finishSet rules ident value now start hours selection ended results = do
+finishSet :: WindguruRules -> UTCTime -> Int -> Bool -> Bool -> [Either FailedForecast Forecast] -> Result Value
+finishSet rules start hours capped ended results = do
   compact <- compactForecasts rules results
   let failures = length [() | Left _ <- results]
       successes = length results - failures
-      cut = compareTruncated compact || selectionPairsTruncated selection || selectionTablesTruncated selection
-      identity = SetIdentity ident (clean (windguruNameChars rules) (fromMaybe "" (setDataSet value))) (windguruBaseUrl rules <> "?set=" <> Text.pack (show ident))
+      cut = compareTruncated compact || capped
       finish = addUTCTime (fromIntegral hours * 3600) start
-      updated = compact {compareSource = "windguru_public_forecast_set", compareRequestedStart = Just (iso start), compareRequestedEndExclusive = Just (iso finish), compareTruncated = cut}
-      extra = SetExtra identity selection (iso now) successes failures (failures > 0 || cut) ended
+      updated = compact {compareSource = "windguru_saved_spots", compareRequestedStart = Just (iso start), compareRequestedEndExclusive = Just (iso finish), compareTruncated = cut}
+      extra = SetExtra successes failures (failures > 0 || cut) ended
       output = combine [toJSON updated, toJSON extra]
   setBudget rules output
 
@@ -582,23 +541,6 @@ validateSpot rules ident value
   | otherwise = Right value {rawModels = nub (rawModels value)}
   where invalid = Left (failure "windguru_invalid_response")
 
-validateSet :: WindguruRules -> ForecastSet -> Result ForecastSet
-validateSet rules value
-  | length tabs > windguruProviderRows rules = Left (failure "windguru_forecast_set_too_large")
-  | otherwise = value <$ traverse (validateTab rules) (zip [0..] tabs)
-  where tabs = setDataTabs value
-
-validateTab :: WindguruRules -> (Int, SetTab) -> Result ()
-validateTab rules (index, tab)
-  | index < windguruMaximumSetPairs rules && not (all (maybe True validModel) optionalModels) = invalid
-  | null models || length models > windguruProviderRows rules || not (all validModel models) = invalid
-  | otherwise = Right ()
-  where
-    models = map selectedIdModel (tabIdModelArr tab)
-    optionalModels = [tabIdModel tab, tabIdModelWave tab]
-    validModel = validNumericId (windguruModelLimit rules)
-    invalid = Left (failure "windguru_invalid_response")
-
 withZone :: LocalZone -> UTCTime -> RawSpot -> RawSpot
 withZone local now value = value {rawTzid = selected, rawTz = Nothing}
   where
@@ -606,27 +548,3 @@ withZone local now value = value {rawTzid = selected, rawTz = Nothing}
       Just zone | not (Text.null zone) -> Just zone
       _ -> rawTz value
     selected = candidate >>= \zone -> either (const Nothing) (const (Just zone)) (local zone now)
-
-
-decodeSet :: WindguruRules -> Received Value -> Result (Received ForecastSet)
-decodeSet rules received = do
-  frame <- decodeValue "windguru_forecast_set_unavailable" (receivedValue received)
-  tabs <- traverse (decodeValue "windguru_invalid_response") (frameTabs frame)
-  ids <- traverse (setSpotId rules) tabs
-  spots <- traverse (decodeSetSpot rules (frameSpots frame)) (nub ids)
-  let title = frameSet frame >>= parseMaybe parseJSON
-      value = ForecastSet title (Map.fromList spots) tabs
-  Right (Received value (receivedAt received))
-
-setSpotId :: WindguruRules -> SetTab -> Result Int
-setSpotId rules tab
-  | validNumericId (windguruSpotLimit rules) (tabIdSpot tab) = Right (round (numericValue (tabIdSpot tab)))
-  | otherwise = Left (failure "windguru_invalid_response")
-
-decodeSetSpot :: WindguruRules -> Map Text Value -> Int -> Result (Text, RawSpot)
-decodeSetSpot rules spots ident = do
-  let key = Text.pack (show ident)
-  payload <- maybe (Left (failure "windguru_spot_not_found")) Right (Map.lookup key spots)
-  raw <- decodeValue "windguru_invalid_response" payload
-  value <- validateSpot rules ident raw
-  Right (key, value)

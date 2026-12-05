@@ -1,8 +1,8 @@
-module LiveCheck.Providers.Public (mapsRead, windguruRead, windguruSavedRead) where
+module LiveCheck.Providers.Public (mapsRead, windguruRead) where
 
 import Baerbel.Core.Calendar (TimeZones(..))
-import Baerbel.Core.Config (Settings, rule, setting, requiredSetting, booleanSetting)
-import Baerbel.Core.Error (Failure(..), Result)
+import Baerbel.Core.Config (Settings, rule, setting, booleanSetting)
+import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Core.JSON (field, textField, jsonOptions)
 import Baerbel.Core.Services (mapsAuthorization)
 import Baerbel.Core.TimeFormat (isoUtc)
@@ -82,14 +82,18 @@ mapReport elevation cold warm requests details route = do
     "elevation_enabled" .= elevation, "elevation_status" .= terrain])
 
 windguruRead :: Settings -> Send -> IO (Result Value)
+-- The saved-spots read uses the spot the search found as the saved entry.
 windguruRead settings sender = runExceptT $ do
+  rules <- except (rule settings "providers" "windguru")
   (counted, requests) <- lift (metered sender)
-  execute <- ExceptT (savedExecutor settings counted)
+  let open saved = lift (windguru rules counted getCurrentTime (zonedInstant timeZones) (pure saved))
+  execute <- open (Left (failure "windguru_spots_not_saved"))
   spot <- ExceptT (findSpot execute)
   model <- ExceptT (findModel execute spot)
   individual <- ExceptT (forecastWorkflow execute requests spot model)
-  saved <- ExceptT (savedForecastWorkflow execute)
-  pure (object ["individual" .= individual, "saved_set" .= saved])
+  savedSpot <- open (Right (Text.pack (show spot)))
+  saved <- ExceptT (savedForecastWorkflow savedSpot)
+  pure (object ["individual" .= individual, "saved_spots" .= saved])
 
 findSpot :: Execute -> IO (Result Int)
 findSpot execute = runExceptT $ do
@@ -137,17 +141,6 @@ data SavedWindow = SavedWindow
   , windowFailureCodes :: Map.Map Text Int } deriving (Generic)
 
 instance ToJSON SavedWindow where toJSON = genericToJSON (jsonOptions 6)
-
-windguruSavedRead :: Settings -> Send -> IO (Result Value)
-windguruSavedRead settings sender = runExceptT $ do
-  execute <- ExceptT (savedExecutor settings sender)
-  ExceptT (savedForecastWorkflow execute)
-
-savedExecutor :: Settings -> Send -> IO (Result Execute)
-savedExecutor settings sender = runExceptT $ do
-  rules <- except (rule settings "providers" "windguru")
-  forecastSet <- except (requiredSetting settings "WINDGURU_FORECAST_SET")
-  lift (windguru rules sender getCurrentTime (zonedInstant timeZones) (pure (Right forecastSet)))
 
 savedForecastWorkflow :: Execute -> IO (Result Value)
 savedForecastWorkflow execute = runExceptT $ do

@@ -77,7 +77,7 @@ tools:
   WINDGURU_SET_TOOL:
   - type: function
     name: windguru_forecast_set
-    description: "Read the owner's saved Windguru forecast set (its ID is the saved entry windguru_forecast_set) in one call: all its spot and model pairs, with freshness and partial failures. Public sets only, no account login."
+    description: "Read forecasts for all the owner's saved spots (the saved entry windguru_spots) in one call, with freshness and partial failures."
     strict: true
     parameters:
       type: object
@@ -120,7 +120,8 @@ providers:
     metadata_tide_reason: "Harmonic coefficients are not computed high/low tide times; use an authoritative current tide source."
     wind_direction_convention: from, degrees clockwise from true north
     wave_direction_convention: raw provider degrees; from/to convention not verified
-    model_interpretation: "Separate selected source models; provider table blending and display transformations are not reproduced."
+    # Each saved spot is read with every one of these models it offers: GFS 13 km wind and GFS-Wave 16 km.
+    set_models: [3, 84]
     comparison_columns:
     - wind_knots
     - gust_knots

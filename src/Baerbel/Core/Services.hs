@@ -102,11 +102,11 @@ mapsAuthorization rules key request
   header = ("X-Goog-Api-Key", encoded)
   parameter = ("key", Just encoded)
 
-readForecastSet :: Result (Maybe ProfileState) -> Result Text
-readForecastSet result = result >>= maybe missing select
+readSavedSpots :: Result (Maybe ProfileState) -> Result Text
+readSavedSpots result = result >>= maybe missing select
   where
-    select state = maybe missing Right (Map.lookup "windguru_forecast_set" (profileValues state))
-    missing = Left (failure "windguru_forecast_set_not_configured")
+    select state = maybe missing Right (Map.lookup "windguru_spots" (profileValues state))
+    missing = Left (failure "windguru_spots_not_saved")
 
 renderProfileContext :: ProfileRules -> Text -> Result ProfileState -> Text
 renderProfileContext rules prefix result = prefix <> Baerbel.Core.JSON.encodeReference value

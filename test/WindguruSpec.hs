@@ -32,7 +32,7 @@ data Reply = Reply {replyQuery :: Text, replyParameters :: Map Text Text, replyB
 instance FromJSON Reply where parseJSON = genericParseJSON (jsonOptions 5)
 data Case = Case
   { caseLabel :: Text, caseTool :: Text, caseArguments :: Value
-  , caseResponses :: [Reply], caseSavedSet :: Text, caseExpected :: Value
+  , caseResponses :: [Reply], caseSavedSpots :: Text, caseExpected :: Value
   , caseExpectedCallCount :: Int } deriving (Generic)
 instance FromJSON Case where parseJSON = genericParseJSON (jsonOptions 4)
 data Rejected = Rejected {rejectedStatus :: Text, rejectedError :: Text} deriving (Generic)
@@ -55,7 +55,7 @@ runCase rules fixture = do
   calls <- newIORef (0 :: Int)
   let send request = atomicModifyIORef' calls (\count -> (count + 1, ())) >> pure (response fixture request)
       now = UTCTime (fromGregorian 2026 10 15) 28800
-      saved = pure (Right (caseSavedSet fixture))
+      saved = pure (Right (caseSavedSpots fixture))
   execute <- windguru rules send (pure now) (zonedInstant timeZones) saved
   result <- execute (caseTool fixture) (caseArguments fixture) "fixture"
   either rejected id result `shouldBe` caseExpected fixture
@@ -72,8 +72,8 @@ spec = describe "Windguru tool equivalence" $ do
     Right cases -> do
       mapM_ fixtureExample cases
       it "retains original retrieval time across cached requests" (withRules "windguru" (cachedTime cases))
-      it "keeps completed set members at the shared deadline" (withRules "windguru" (partialDeadline cases))
-      it "includes saved-set memory lookup in the deadline" (withRules "windguru" (resolverDeadline cases))
+      it "keeps completed saved-spot forecasts at the shared deadline" (withRules "windguru" (partialDeadline cases))
+      it "includes the saved-spots lookup in the deadline" (withRules "windguru" (resolverDeadline cases))
   where fixtureExample fixture = it (Text.unpack (caseLabel fixture)) (withRules "windguru" (`runCase` fixture))
 
 
@@ -140,7 +140,7 @@ cachedTime cases rules = selectFixture "windguru_forecast" cases run
       clock <- newIORef (UTCTime (fromGregorian 2026 10 15) 28800)
       calls <- newIORef (0 :: Int)
       let send request = atomicModifyIORef' calls (\count -> (count + 1, ())) >> pure (response fixture request)
-          saved = pure (Right (caseSavedSet fixture))
+          saved = pure (Right (caseSavedSpots fixture))
       execute <- windguru rules send (readIORef clock) (zonedInstant timeZones) saved
       first <- execute (caseTool fixture) (caseArguments fixture) "first"
       writeIORef clock (addUTCTime 120 (UTCTime (fromGregorian 2026 10 15) 28800))
@@ -154,7 +154,7 @@ partialDeadline cases rules = selectFixture "windguru_forecast_set" cases run
     run fixture = do
       let bounded = rules {windguruHttpTimeout = 1}
           now = pure (UTCTime (fromGregorian 2026 10 15) 28800)
-          saved = pure (Right (caseSavedSet fixture))
+          saved = pure (Right (caseSavedSpots fixture))
           send request = delay request >> pure (response fixture request)
       execute <- windguru bounded send now (zonedInstant timeZones) saved
       first <- getMonotonicTimeNSec
@@ -170,7 +170,7 @@ resolverDeadline cases rules = selectFixture "windguru_forecast_set" cases run
     run fixture = do
       let bounded = rules {windguruHttpTimeout = 1}
           now = pure (UTCTime (fromGregorian 2026 10 15) 28800)
-          saved = threadDelay 3000000 >> pure (Right (caseSavedSet fixture))
+          saved = threadDelay 3000000 >> pure (Right (caseSavedSpots fixture))
           send _ = pure (Left (failure "unexpected_request"))
       execute <- windguru bounded send now (zonedInstant timeZones) saved
       result <- execute (caseTool fixture) (caseArguments fixture) "resolver"
