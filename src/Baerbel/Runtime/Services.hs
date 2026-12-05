@@ -16,7 +16,7 @@ import Baerbel.Core.Services
 import Baerbel.Core.TimeZones ( timeZones )
 import Baerbel.Runtime.Calendar ( calendar, TimeZones(..) )
 import Baerbel.Core.Accounts ( AccountConfig(..) )
-import Baerbel.Runtime.AddressBook (namesForNumber)
+import Baerbel.Runtime.Store.AddressBook (namesForNumber)
 import Baerbel.Runtime.Contacts (ContactSearch, Query(..), SearchResult(..), contactTool, googleContactSearch, preferLocal, prepareSearch)
 import Baerbel.Core.ProviderConfig (ContactsRules(..))
 import Baerbel.Runtime.Directory (DirectoryRules, LookupCaller, greetingName, withDirectory)
@@ -25,13 +25,13 @@ import Baerbel.Runtime.Gmail ( gmailSession )
 import Baerbel.Runtime.HTTP
     ( Send, newSender, newSenderWith, authenticated )
 import Baerbel.Runtime.Ledger
-    ( Ledger, withAccountLedger, durable, lookupExisting )
+    ( Ledger, accountLedger, durable, lookupExisting )
 import Baerbel.Runtime.Maps ( maps )
 import Baerbel.Runtime.NoteMail ( NoteDelivery, noteSession )
 import Baerbel.Runtime.OAuth ( tokenSource )
 import Baerbel.Core.OAuth ( checkCredentials )
-import Baerbel.Runtime.Storage ( AccountStore )
-import Baerbel.Runtime.UserDatabase ( accountMemory, googleCredentials )
+import Baerbel.Runtime.Store.Database ( AccountStore )
+import Baerbel.Runtime.Store.Accounts ( accountMemory, googleCredentials )
 import Baerbel.Runtime.Profile
     ( ProfileStore(profileRead), profile )
 import Baerbel.Runtime.Provider ( Execute )
@@ -103,7 +103,7 @@ bindGoogle store rules account sender action prepared = openLedger "gmail" withM
   where
     openLedger name next
       | not (Map.member name prepared) = next Nothing
-      | otherwise = withAccountLedger store name (next . Just)
+      | otherwise = next (Just (accountLedger store name))
     withMail mailLedger = openLedger "calendar" (withCalendar mailLedger)
     withCalendar mailLedger calendarLedger = do
       stored <- accountProfile store rules

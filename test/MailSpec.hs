@@ -24,19 +24,20 @@ import Baerbel.Core.Session (CallPurpose(..), buildSessionWithProfile, outboundC
 import Baerbel.Core.Telephony (CallReport(..))
 import qualified Baerbel.Runtime.AMI as AMI
 import Baerbel.Runtime.Config (loadGlobal, loadSettings, readGlobal)
-import Baerbel.Runtime.AddressBook (saveContacts)
+import Baerbel.Runtime.Store.AddressBook (saveContacts)
 import Baerbel.Runtime.InboundMime (Reader, TextPart(PlainText), withMimeReader)
 import Baerbel.Runtime.Mail
 import Baerbel.Runtime.MailAWS
 import Baerbel.Runtime.MailTasks (ContactLookup, PhoneTask(..), TaskPorts(..), emailCommand, phoneCommand, runMailTurn, taskNumber)
-import Control.Monad (forM_)
-import Baerbel.Runtime.MailStore
-import Baerbel.Runtime.OutboundCall (PlaceCall, callOutcome, originateFields, outboundOwnerName)
+import Control.Monad (forM_, void)
+import Baerbel.Runtime.Store.Mail
+import Baerbel.Runtime.Store.Portal (initializePortal)
+import Baerbel.Runtime.OutboundCall (PlaceCall, callOutcome, originateFields)
 import Baerbel.Runtime.SES (deliverEmail)
 import Baerbel.Runtime.Services (emailContactSearch)
-import Baerbel.Runtime.Storage (AccountStore(..))
-import Baerbel.Runtime.UserDatabase (saveOutboundSip)
-import Baerbel.Runtime.Usage (monthlyUsage)
+import Baerbel.Runtime.Store.Accounts (outboundOwnerName, saveOutboundSip)
+import Baerbel.Runtime.Store.Database (AccountStore(..), Database)
+import Baerbel.Runtime.Store.Usage (monthlyUsage)
 import Baerbel.Core.Usage (UsageTotal(..))
 import Control.Concurrent.Async (concurrently)
 import Control.Exception (AsyncException(ThreadKilled), throwIO)
@@ -52,8 +53,8 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import Data.Time (UTCTime, addUTCTime, getCurrentTime)
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
-import Database.SQLite.Simple (Only(..), execute_, withConnection)
-import qualified Database.SQLite.Simple as SQLite (execute)
+import Database.PostgreSQL.Simple (Connection, Only(..), execute_)
+import qualified Database.PostgreSQL.Simple as Postgres (execute)
 import PortalSpec (withPortal)
 import Test.Hspec
 import TestSupport (required, settingsCall, withMailDomain, withRule, withSettings)
@@ -115,12 +116,12 @@ spec = describe "Bärbel SES mail" $ do
     authenticatedFrom "FAIL" "PASS" sender mailbox `shouldBe` Nothing
     authenticatedFrom "PROCESSING_FAILED" "PASS" sender mailbox `shouldBe` Nothing
 
-  it "indexes active envelope recipients once, scopes reads and prunes expired rows" $ withMailDomain $ \domain -> withMailFixture $ \db a b -> do
+  it "indexes active envelope recipients once, scopes reads and prunes expired rows" $ withMailDomain $ \domain -> withMailFixture $ \db conn a b -> do
     first <- mailPrefix a
     second <- mailPrefix b
     first `shouldSatisfy` isRight
     first `shouldNotBe` second
-    initializeMail db `shouldReturn` Right ()
+    initializePortal db `shouldReturn` Right ()
     mailPrefix a `shouldReturn` first
     let addresses = [emailAddress domain prefix | Right prefix <- [first, second]]
         incoming = notification bucket (ses received (addresses ++ ["unknown@" <> domain]) "PASS" bucket)
@@ -133,7 +134,7 @@ spec = describe "Bärbel SES mail" $ do
       mapM_ (\store -> listMail store received `shouldReturn` Right [entry]) [a, b]
       let outsider = AccountStore db "unknown"
       mailObject outsider received "ses-123" `shouldReturn` Left (failure "mail_message_unavailable")
-      withConnection db (`execute_` "INSERT INTO web_registrations (id,name,phone,plan,status,user_id,browser,created_at,verified_at) VALUES ('pending','Test','+447700900102','Pro','pending_provisioning','second','browser',1,1)")
+      void (execute_ conn "INSERT INTO web_registrations (id,name,phone,plan,status,user_id,browser,created_at,verified_at) VALUES ('pending','Test','+447700900102','Pro','pending_provisioning','second','browser',1,1)")
       mailPrefix b `shouldReturn` Left (failure "mail_address_unavailable")
       indexMail db domain received mail `shouldReturn` Right 1
       let later = addUTCTime 604800 received
@@ -180,7 +181,7 @@ spec = describe "Bärbel SES mail" $ do
       allowedTools Restricted schemas `shouldBe` []
       fmap (\call -> buildSessionWithProfile call received "" schemas) (settingsCall settings) `shouldSatisfy` isRight
 
-  it "uses a new authenticated spoken instruction once and sends as Bärbel without a second turn" $ withMailDomain $ \domain -> withMailFixture $ \_ a b -> do
+  it "uses a new authenticated spoken instruction once and sends as Bärbel without a second turn" $ withMailDomain $ \domain -> withMailFixture $ \_ _ a b -> do
     sends <- newIORef []
     now <- getCurrentTime
     let draft = Draft "test@example.test" "Hello" "A note from Bärbel." Nothing Nothing
@@ -208,8 +209,8 @@ spec = describe "Bärbel SES mail" $ do
                                   (sendFromOwner aws domain 1 b now "two" draft)
     sort (map isRight [firstResult, secondResult]) `shouldBe` [False, True]
 
-  it "uses the verified owner address for an email weather request and replies once after web search" $ withMailDomain $ \domain -> withMailFixture $ \db _ _ -> do
-    withConnection db (`execute_` "UPDATE web_email_accounts SET email='owner@example.test',prefix='stefan.hubner' WHERE user_id='first'")
+  it "uses the verified owner address for an email weather request and replies once after web search" $ withMailDomain $ \domain -> withMailFixture $ \db conn _ _ -> do
+    void (execute_ conn "UPDATE web_email_accounts SET email='owner@example.test',prefix='stefan.hubner' WHERE user_id='first'")
     now <- getCurrentTime
     sent <- newIORef []
     searched <- newIORef (0 :: Int)
@@ -255,15 +256,14 @@ spec = describe "Bärbel SES mail" $ do
 
   aroundAll withMimeReader mimeSpec
 
-  it "calls a saved contact from the account's SIP identity and emails one summary" $ withMailDomain $ \domain -> withMailFixture $ \db standard enterprise -> do
+  it "calls a saved contact from the account's SIP identity and emails one summary" $ withMailDomain $ \domain -> withMailFixture $ \db conn standard enterprise -> do
     let phone = "+447400123456" :: Text
         destination = "+447781123456" :: Text
-    withConnection db $ \conn -> do
-      SQLite.execute conn "UPDATE users SET name='Stefan',phone=? WHERE id='second'" (Only phone)
-      execute_ conn "UPDATE web_email_accounts SET email='owner@example.test',prefix='call-owner' WHERE user_id='second'"
-      execute_ conn "INSERT INTO enterprise_accounts (user_id) VALUES ('second')"
-      execute_ conn "INSERT INTO sip_accounts VALUES ('+441172269999','dedicated','test')"
-      execute_ conn "INSERT INTO pro_sip_accounts VALUES ('second','+441172269999')"
+    void (Postgres.execute conn "UPDATE users SET name='Stefan',phone=? WHERE id='second'" (Only phone))
+    void (execute_ conn "UPDATE web_email_accounts SET email='owner@example.test',prefix='call-owner' WHERE user_id='second'")
+    void (execute_ conn "INSERT INTO enterprise_accounts (user_id) VALUES ('second')")
+    void (execute_ conn "INSERT INTO sip_accounts VALUES ('+441172269999','dedicated','test')")
+    void (execute_ conn "INSERT INTO pro_sip_accounts VALUES ('second','+441172269999')")
     outboundOwnerName enterprise `shouldReturn` Right "Stefan"
     saveOutboundSip standard "test-only" `shouldReturn` Left (failure "dedicated_sip_account_required")
     saveOutboundSip enterprise "test-only" `shouldReturn` Right ()
@@ -387,8 +387,8 @@ spec = describe "Bärbel SES mail" $ do
     readIORef stopped `shouldReturn` []
 
   -- Errand destination is configured pre-production data (the Telematica line in config/asterisk.yaml); the call is mocked, nothing is dialled.
-  it "runs a task given by phone, places the errand call and calls the owner back once" $ withMailDomain $ \domain -> withMailFixture $ \db standard _ -> do
-    withConnection db (`execute_` "UPDATE web_email_accounts SET email='owner@example.test',prefix='stefan.hubner' WHERE user_id='first'")
+  it "runs a task given by phone, places the errand call and calls the owner back once" $ withMailDomain $ \domain -> withMailFixture $ \_ conn standard _ -> do
+    void (execute_ conn "UPDATE web_email_accounts SET email='owner@example.test',prefix='stefan.hubner' WHERE user_id='first'")
     now <- getCurrentTime
     placed <- newIORef []
     chats <- newIORef (0 :: Int)
@@ -422,8 +422,8 @@ spec = describe "Bärbel SES mail" $ do
         , (ReportCall, "first", "+447700900101", "The shop opens on Sunday from ten.", spoken owner) ]
       readIORef chats `shouldReturn` 2
 
-  it "runs a Standard task by email only: no errand or report call" $ withMailDomain $ \domain -> withMailFixture $ \db standard _ -> do
-    withConnection db (`execute_` "UPDATE web_email_accounts SET email='owner@example.test',prefix='stefan.hubner' WHERE user_id='first'")
+  it "runs a Standard task by email only: no errand or report call" $ withMailDomain $ \domain -> withMailFixture $ \_ conn standard _ -> do
+    void (execute_ conn "UPDATE web_email_accounts SET email='owner@example.test',prefix='stefan.hubner' WHERE user_id='first'")
     now <- getCurrentTime
     sends <- newIORef []
     loaded <- loadSettings "config/global.yaml" "test/fixtures/local-user.json"
@@ -547,8 +547,8 @@ mimeSpec = do
       parse multipart `shouldReturn` Right "Grüße aus Köln"
       parse (mime ["Content-Type: text/plain", "", Bytes.replicate 9000 'x'])
         `shouldReturn` Right (T.replicate 8000 "x")
-  it "takes an SES weather request through SQS, MIME, web search and the SES reply" $ \ready -> withMailFixture $ \db _ _ -> do
-    withConnection db (`execute_` "UPDATE web_email_accounts SET email='owner@example.test',prefix='bristol-owner' WHERE user_id='first'")
+  it "takes an SES weather request through SQS, MIME, web search and the SES reply" $ \ready -> withMailFixture $ \db conn _ _ -> do
+    void (execute_ conn "UPDATE web_email_accounts SET email='owner@example.test',prefix='bristol-owner' WHERE user_id='first'")
     loaded <- loadGlobal "config/global.yaml"
     check loaded $ \global -> check ready $ \parse -> do
       now <- getCurrentTime
@@ -664,11 +664,11 @@ weatherTransport region note messages html expected model alias owner request =
 contactsFor :: Settings -> ContactLookup
 contactsFor = emailContactSearch . required . serviceRules
 
-withMailFixture :: (FilePath -> AccountStore -> AccountStore -> IO ()) -> IO ()
-withMailFixture action = withPortal $ \db -> do
-  withConnection db (`execute_` "INSERT INTO users (id,user_type,name,phone,pin_hash) VALUES ('first','Standard','Test','+447700900101',''),('second','Pro','Test','+447700900102','')")
-  initializeMail db `shouldReturn` Right ()
-  action db (AccountStore db "first") (AccountStore db "second")
+withMailFixture :: (Database -> Connection -> AccountStore -> AccountStore -> IO ()) -> IO ()
+withMailFixture action = withPortal $ \db conn _ -> do
+  void (execute_ conn "INSERT INTO users (id,user_type,name,phone,pin_hash) VALUES ('first','Standard','Test','+447700900101',''),('second','Pro','Test','+447700900102','')")
+  initializePortal db `shouldReturn` Right ()
+  action db conn (AccountStore db "first") (AccountStore db "second")
 
 mockMail :: MailAWS
 mockMail = MailAWS (pure (Right [])) (const (pure (Right ()))) (const (pure (Right ""))) (\_ _ -> pure (Left (failure "mock_send_unset")))

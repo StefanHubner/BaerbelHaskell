@@ -1,6 +1,6 @@
 # Bärbel mail prototype
 
-The phone assistant long-polls the existing SES notification queue. It indexes eligible SMTP envelope recipients in the account SQLite database and fetches plain-text MIME from S3 when an authenticated owner asks to read a message. The portal shows each active account's generated Bärbel address. The owner can replace the generated username once. The portal checks availability when the owner saves it. Personal email verification uses the same SES credentials and its own sender address.
+The phone assistant long-polls the existing SES notification queue. It indexes eligible SMTP envelope recipients in the PostgreSQL database and fetches plain-text MIME from S3 when an authenticated owner asks to read a message. The portal shows each active account's generated Bärbel address. The owner can replace the generated username once. The portal checks availability when the owner saves it. Personal email verification uses the same SES credentials and its own sender address.
 
 Owners can ask Bärbel to list or read messages over the telephone. An explicit instruction to send, reply or forward submits one plain-text email from **Bärbel** at that account's assigned address. The existing PIN gate applies to calls with a PIN. The default limit is ten SES submissions per account per UTC day. The mail index lists the last seven days. S3 retention is managed by the existing bucket lifecycle.
 
@@ -42,13 +42,13 @@ The verified sender can give Bärbel a destination number or a contact name. Ast
 
 Outbound mail calls use the account’s assigned Bärbel number and its SIP identity. Standard accounts use the shared identity. Task replies include a formatted email and a plain-text version.
 
-To set up outgoing calls for a dedicated line, run `make -C baerbel install OUTBOUND_SIP_ACCOUNT=stefan` with the account ID and enter the outgoing A&A SIP password when prompted. Asterisk uses the assigned Bärbel number as the outbound SIP username and the outgoing password stored in the private SQLite database.
+To set up outgoing calls for a dedicated line, run `make -C baerbel install OUTBOUND_SIP_ACCOUNT=stefan` with the account ID and enter the outgoing A&A SIP password when prompted. Asterisk uses the assigned Bärbel number as the outbound SIP username and the outgoing password stored in the PostgreSQL database.
 
 | Scenario | Test email | Expected result |
 | --- | --- | --- |
 | Weather | Send “I'm cycling around Bristol tomorrow. Will I need waterproofs?” to the account's assigned Bärbel address. | Bärbel uses web search for the requested date and place and replies with the forecast and source. |
 | Outbound call | Send “Ring my linked mobile, ask if I'm working Saturday, and email me the answer.” | Bärbel makes one call and emails a summary of the answer or the outcome if the call could not connect. |
 
-Bärbel replies from its assigned address to the verified personal address. Replaying the same SES message must produce no second call or reply. One SQLite receipt per message and action is enough for duplicate prevention. If Asterisk or SES times out after submission, report the result as unknown and keep the receipt. The prototype needs no task history or conversation state for these two tests.
+Bärbel replies from its assigned address to the verified personal address. Replaying the same SES message must produce no second call or reply. One database receipt per message and action is enough for duplicate prevention. If Asterisk or SES times out after submission, report the result as unknown and keep the receipt. The prototype needs no task history or conversation state for these two tests.
 
 To use `stefan.hubner@baerbel.io`, enter `stefan.hubner` under **Bärbel email** on the Account page. If someone has already claimed it, choose another username.

@@ -7,24 +7,24 @@
 | `config/tools/` | `/etc/phone-assistant/tools/` | Tool schemas and provider settings grouped in `google.yaml`, `windguru.yaml` and `assistant.yaml`. |
 | `config/asterisk.yaml` | `/etc/phone-assistant/asterisk.yaml` | Private site settings for the network, AMI, handset, Telematica and routing. The checkout copy is Git-ignored. |
 | `config/asterisk/*.conf.in` | Release `config/asterisk/` | Reusable Asterisk templates. The installer writes the rendered modules under `/etc/asterisk/phone-assistant/`. |
-| `config/users.sql` | `/var/lib/phone-assistant/users.sqlite3` | User accounts and SIP assignments, Google authorisations, memory, delivery receipts and the event cursor. |
+| `config/schema.sql` | `/etc/phone-assistant/schema.sql` | The PostgreSQL schema for user accounts and SIP assignments, Google authorisations, memory, delivery receipts, the event cursor, the portal, mail and usage. Every start applies it. `installation.database` holds the connection string. |
 | `config/phone-numbers.json` | `/etc/phone-assistant/phone-numbers.json` | Shared numbering reference data. |
 
 The private files have mode `0600`. `INCOMING_EVENTS_FILE` points to the
-call event feed written by Asterisk. SQLite tracks how far it has been read.
+call event feed written by Asterisk. PostgreSQL tracks how far it has been read.
 
 ## Asterisk
 
 `make config` copies the checkout's site YAML to `/etc/phone-assistant/`,
 then runs `asteriskconfig` against that copy, the release templates and
-SQLite. Standard users share one SIP assignment. The existing carrier
+PostgreSQL. Standard users share one SIP assignment. The existing carrier
 uses a separate inbound challenge and outbound authentication for that
 line. The site YAML holds the inbound challenge. The database holds the
 outbound SIP assignment and each Pro user's dedicated DID and credentials.
 
 `localAccount` associates the handset extension and existing Telematica
 and forwarding routes with a Pro account. The installer gets that
-account's registered caller number from SQLite. It generates each Pro
+account's registered caller number from PostgreSQL. It generates each Pro
 endpoint and authentication section from the same template. The handset uses the local
 account’s DID as its UK caller ID through A&A. Austrian calls use the
 Telematica identity.

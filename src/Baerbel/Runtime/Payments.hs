@@ -6,7 +6,8 @@ import Baerbel.Core.JSON (decodeBytes)
 import Baerbel.Core.Portal (Payment(..), Registration(..), closureAllowed, paymentDue, portalUser, quietSubscription)
 import Baerbel.Core.Revolut
 import Baerbel.Runtime.HTTP (RawSend)
-import Baerbel.Runtime.PortalStore (WebSession, confirmSubscription, deleteRegistration, enterpriseAccount, paymentFor, saveSubscription)
+import Baerbel.Runtime.Store.Database (Database)
+import Baerbel.Runtime.Store.Portal (WebSession, confirmSubscription, deleteRegistration, enterpriseAccount, paymentFor, saveSubscription)
 import Control.Monad (void, when, (>=>))
 import Control.Monad.Trans.Except (ExceptT(..), except, runExceptT, withExceptT)
 import Data.Aeson (FromJSON)
@@ -27,7 +28,7 @@ send deliver request = (>>= void . succeeded) <$> deliver request
 
 -- The first payment for the signed-in registration: resume its subscription while the setup
 -- order is payable or being paid, otherwise start a new one.
-startCheckout :: RawSend -> Revolut -> FilePath -> Int -> WebSession -> IO (Result Checkout)
+startCheckout :: RawSend -> Revolut -> Database -> Int -> WebSession -> IO (Result Checkout)
 startCheckout deliver api db now session = runExceptT $ do
   (reg, payment) <- ExceptT (paymentFor db session)
   except (paymentDue reg)
@@ -40,7 +41,7 @@ resume deliver api reg payment = runExceptT $ do
   order <- ExceptT (call deliver (lookupRequest api "orders" (paymentOrder payment)))
   traverse (ExceptT . present deliver api reg sub order) (orderStep (orderState order))
 
-create :: RawSend -> Revolut -> FilePath -> Int -> Registration -> IO (Result Checkout)
+create :: RawSend -> Revolut -> Database -> Int -> Registration -> IO (Result Checkout)
 create deliver api db now reg = runExceptT $ do
   customer <- ExceptT (call deliver (customerRequest api reg))
   request <- except (subscriptionRequest api reg customer)
@@ -56,7 +57,7 @@ present deliver api reg sub order step = do
   pure (plan >>= checkout api reg sub order step)
 
 -- The registration status, after asking Revolut when its webhook has been quiet.
-paymentProgress :: RawSend -> Revolut -> FilePath -> Int -> WebSession -> IO (Result Text)
+paymentProgress :: RawSend -> Revolut -> Database -> Int -> WebSession -> IO (Result Text)
 paymentProgress deliver api db now session = runExceptT $ do
   (reg, payment) <- ExceptT (paymentFor db session)
   settled <- maybe (pure Nothing) (ExceptT . settleSubscription deliver api db now) (quietSubscription now reg payment)
@@ -64,7 +65,7 @@ paymentProgress deliver api db now session = runExceptT $ do
 
 -- Billing stops before the account goes. The settings are needed only when there is a subscription.
 -- Accounts set up outside the portal have no registration; they and Enterprise accounts are closed by the operator.
-closeAccount :: RawSend -> Revolut -> FilePath -> WebSession -> IO (Result Registration)
+closeAccount :: RawSend -> Revolut -> Database -> WebSession -> IO (Result Registration)
 closeAccount deliver api db session = runExceptT $ do
   (reg, payment) <- withExceptT (const (failure "account_closure_unavailable")) (ExceptT (paymentFor db session))
   except . closureAllowed =<< ExceptT (enterpriseAccount db (portalUser (registrationId reg)))
@@ -78,7 +79,7 @@ cancelSubscription deliver api ident = runExceptT $ do
   when (cancellable (subscriptionState sub)) (ExceptT (send deliver (cancelRequest api ident)))
 
 -- The webhook and the quiet-period check both read the state back from Revolut.
-settleSubscription :: RawSend -> Revolut -> FilePath -> Int -> Text -> IO (Result (Maybe Text))
+settleSubscription :: RawSend -> Revolut -> Database -> Int -> Text -> IO (Result (Maybe Text))
 settleSubscription deliver api db now ident = runExceptT $ do
   sub <- ExceptT (call deliver (lookupRequest api "subscriptions" ident))
   ExceptT (confirmSubscription db ident (subscriptionState sub) now)

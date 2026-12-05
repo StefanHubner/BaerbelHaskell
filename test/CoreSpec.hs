@@ -10,22 +10,20 @@ import Baerbel.Core.Error (Failure, failure)
 import Baerbel.Core.OAuth (Credentials(..))
 import Baerbel.Core.Profile (ProfileState(..), emptyProfile)
 import Baerbel.Core.Store (StoreRules(..))
-import Baerbel.Runtime.Ledger (durable, withAccountLedger)
+import Baerbel.Runtime.Ledger (accountLedger, durable)
 import Baerbel.Runtime.Profile (ProfileStore(..))
-import Baerbel.Runtime.Storage (AccountStore(..))
-import Baerbel.Runtime.Usage (apiReport, meterReport, monthlyUsage, recordUsage)
+import Baerbel.Runtime.Store.Database (AccountStore(..))
+import Baerbel.Runtime.Store.Usage (apiReport, monthlyUsage, recordUsage)
+import Baerbel.Runtime.Usage (meterReport)
 import Baerbel.Core.Logging (projectEvent)
 import Baerbel.Core.Usage (ApiRow(..), Usage(..), UsageTotal(..), destinationClass)
 import Baerbel.Core.Routing (Permission(..), RouteSettings(..), selectRoute)
-import Baerbel.Runtime.UserDatabase (accountMemory, enableEnterprise, googleCredentials, initializeAccounts, saveGoogleCredentials, readAccounts)
+import Baerbel.Runtime.Store.Accounts (accountMemory, enableEnterprise, googleCredentials, saveGoogleCredentials, readAccounts, updatePin)
 import Control.Monad (forM_, void)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
-import qualified Data.Text.IO as Text
-import Database.SQLite.Simple (Query(..), execute_, withConnection)
-import System.FilePath ((</>))
-import System.IO.Temp (withSystemTempDirectory)
-import System.Posix.Files (setFileMode)
+import Database.PostgreSQL.Simple (Connection, Only(..), execute_, query_)
+import TestDatabase (withTestDatabase)
 import Baerbel.Core.JSON (camelOptions, decodeBytes)
 import Baerbel.Core.Ledger (fingerprint)
 import Data.Aeson (FromJSON (..), Value(..), eitherDecodeFileStrict', genericParseJSON, object, (.=))
@@ -48,18 +46,19 @@ spec = do
     it "loads the preserved global tool catalogue" $ do
       result <- loadSettings "config/global.yaml" "test/fixtures/local-user.json"
       fmap (Map.size . globalTools . settingsGlobal) result `shouldBe` Right 18
-    it "checks the shipped configuration for installed accounts" $ withUserFixture $ \standard _ -> do
-      let database = accountStorePath standard
-          installation = Installation offline database
+    it "checks the shipped configuration for installed accounts" $ withUserFixture $ \standard pro connection -> do
+      [Only name] <- query_ connection "SELECT current_database()"
+      let installation = Installation offline ("dbname=" <> name)
           offline = Map.fromList
             [ ("OPENAI_API_KEY", "offline-check-not-a-real-key"), ("PHONE_ASSISTANT_AMI_USERNAME", "baerbel")
             , ("PHONE_ASSISTANT_AMI_PASSWORD", "offline-check-password"), ("PHONE_ASSISTANT_SMS_USERNAME", "+447700900000")
             , ("PHONE_ASSISTANT_SMS_PASSWORD", "offline-check-password") ]
-          pin = "pbkdf2_sha256:600000:" <> replicate 32 '0' <> ":" <> replicate 64 '0'
-      withConnection database (\connection -> execute_ connection (Query (Text.pack ("UPDATE users SET pin_hash='" <> pin <> "'"))))
+          pin = "pbkdf2_sha256:600000:" <> Text.replicate 32 "0" <> ":" <> Text.replicate 64 "0"
+      updatePin standard pin `shouldReturn` Right ()
+      updatePin pro pin `shouldReturn` Right ()
       global <- loadGlobal "config/global.yaml"
-      installed <- either (pure . Left) (\loaded -> installedAccounts "config/global.yaml" loaded installation) global
-      checked <- either (pure . Left) (\(shared, _, accounts) -> checkAccounts shared database accounts) installed
+      let check (shared, database, accounts) = checkAccounts shared database accounts
+      checked <- either (pure . Left) (\loaded -> installedAccounts "config/global.yaml" loaded installation check) global
       checked `shouldBe` Right ()
     it "keeps installed values except the keys the release defaults now set" $ do
       let release = Global (Map.singleton "MODEL" "new") Map.empty Map.empty Nothing
@@ -73,7 +72,7 @@ spec = do
       let selected = accountSettings accountGlobal Map.empty accountConfig
           result = fmap (fmap accountValues . (`accountForPhone` "+447700900123")) selected
       result `shouldBe` Right (Just ("pilot", "false", "shared-model", "Hello Pilot"))
-    it "keeps Google grants, memory and receipt IDs bound to their user" $ withUserFixture $ \standard pro -> do
+    it "keeps Google grants, memory and receipt IDs bound to their user" $ withUserFixture $ \standard pro _ -> do
       let credential = Credentials "client" "secret" "refresh" (Set.singleton "scope") Nothing "authorized_user"
           rules = StoreRules 4096 100000 1000
           current = ProfileState 1 (Map.singleton "home" "Bristol") (Just "2026-11-25T20:00:00Z")
@@ -82,7 +81,7 @@ spec = do
       saveGoogleCredentials pro "gmail" credential `shouldReturn` Right ()
       fmap (fmap (fmap refreshToken)) (googleCredentials standard "gmail") `shouldReturn` Right Nothing
       fmap (fmap (fmap refreshToken)) (googleCredentials pro "gmail") `shouldReturn` Right Nothing
-      enableEnterprise (accountStorePath pro) (accountStoreId pro) `shouldReturn` Right ()
+      enableEnterprise (accountDatabase pro) (accountStoreId pro) `shouldReturn` Right ()
       fmap (fmap (fmap refreshToken)) (googleCredentials pro "gmail") `shouldReturn` Right (Just "refresh")
       profileUpdate owner (const (Right (current, Null))) `shouldReturn` Right Null
       profileRead owner `shouldReturn` Right current
@@ -91,8 +90,8 @@ spec = do
       receipt pro "gmail" "duplicate" `shouldReturn` Right (String "owner")
       receipt pro "calendar" "calendar" `shouldReturn` Right (String "calendar")
       receipt standard "gmail" "standard" `shouldReturn` Right (String "standard")
-      fmap (fmap Map.size) (readAccounts (accountStorePath pro)) `shouldReturn` Right 2
-    it "counts usage per account, day and kind without mixing accounts" $ withUserFixture $ \standard pro -> do
+      fmap (fmap Map.size) (readAccounts (accountDatabase pro)) `shouldReturn` Right 2
+    it "counts usage per account, day and kind without mixing accounts" $ withUserFixture $ \standard pro _ -> do
       let logged = []
           closed = ["final_usage" .= object ["seconds" .= (82 :: Int)], "finalized" .= True]
           connected = ["destination" .= ("abroad" :: Text), "seconds" .= (300 :: Int)]
@@ -113,7 +112,7 @@ spec = do
       meterReport pro "owner" quiet "live_tool" ["call_id" .= ("call-1" :: Text), "tool" .= ("contacts_search" :: Text), "status" .= ("ok" :: Text)]
       meterReport pro "owner" quiet "live_web_search" ["call_id" .= ("call-1" :: Text), "status" .= ("completed" :: Text)]
       meterReport pro "task" quiet "api_usage" ["service" .= ("openai_task" :: Text), "input_tokens" .= (500 :: Int), "output_tokens" .= (40 :: Int)]
-      fmap (fmap (map (\row -> (apiRowService row, apiRowRequests row, apiRowInputTokens row, apiRowOutputTokens row)))) (apiReport (accountStorePath pro))
+      fmap (fmap (map (\row -> (apiRowService row, apiRowRequests row, apiRowInputTokens row, apiRowOutputTokens row)))) (apiReport (accountDatabase pro))
         `shouldReturn` Right [("google_maps", 1, 0, 0), ("openai_backend", 1, 1200, 80), ("openai_task", 1, 500, 40), ("openai_web_search", 1, 0, 0)]
       let route = selectRoute Right (RouteSettings "44" True True False True) Owner
           blocked = selectRoute Right (RouteSettings "44" True True False False) Owner
@@ -192,28 +191,18 @@ pilot = Account Standard "Pilot" "+447700900123" values False "+441170000100"
       [("PHONE_ASSISTANT_PRIVATE_PIN_HASH", pin), ("PHONE_ASSISTANT_GREETING", "Hello Pilot")]
     pin = "pbkdf2_sha256:600000:00000000000000000000000000000000:0000000000000000000000000000000000000000000000000000000000000000"
 
-withUserFixture :: (AccountStore -> AccountStore -> IO ()) -> IO ()
-withUserFixture action = withSystemTempDirectory "baerbel-user-test" prepare
-  where
-    prepare directory = do
-      let path = directory </> "users.sqlite3"
-      schema <- Text.readFile "config/users.sql"
-      withConnection path (\connection -> do
-        let statements = filter (not . Text.null) (map Text.strip (Text.splitOn ";" schema))
-        forM_ statements (execute_ connection . Query)
-        execute_ connection "INSERT INTO users(id,user_type,name,phone,pin_hash) VALUES ('pilot','Standard','Pilot','+447700900123','hash')"
-        execute_ connection "INSERT INTO users(id,user_type,name,phone,pin_hash) VALUES ('pro','Pro','Owner','+447700900124','hash')"
-        -- Every account has its own number: the shared line, or the Pro number.
-        execute_ connection "INSERT INTO sip_accounts VALUES ('+441170000100','shared','secret'),('+441170000200','pro','secret')"
-        execute_ connection "INSERT INTO shared_sip_accounts VALUES ('Standard','+441170000100')"
-        execute_ connection "INSERT INTO pro_sip_accounts VALUES ('pro','+441170000200')")
-      setFileMode path 0o600
-      initializeAccounts path `shouldReturn` Right ()
-      action (AccountStore path "pilot") (AccountStore path "pro")
+withUserFixture :: (AccountStore -> AccountStore -> Connection -> IO ()) -> IO ()
+withUserFixture action = withTestDatabase $ \database connection -> do
+  void (execute_ connection "INSERT INTO users(id,user_type,name,phone,pin_hash) VALUES ('pilot','Standard','Pilot','+447700900123','hash')")
+  void (execute_ connection "INSERT INTO users(id,user_type,name,phone,pin_hash) VALUES ('pro','Pro','Owner','+447700900124','hash')")
+  -- Every account has its own number: the shared line, or the Pro number.
+  void (execute_ connection "INSERT INTO sip_accounts VALUES ('+441170000100','shared','secret'),('+441170000200','pro','secret')")
+  void (execute_ connection "INSERT INTO shared_sip_accounts VALUES ('Standard','+441170000100')")
+  void (execute_ connection "INSERT INTO pro_sip_accounts VALUES ('pro','+441170000200')")
+  action (AccountStore database "pilot") (AccountStore database "pro") connection
 
 receipt :: AccountStore -> Text -> Text -> IO (Either Failure Value)
-receipt store service text = withAccountLedger store service prepare
-  where prepare ledger = durable ledger "same-id" "send" Null (pure (Right (String text)))
+receipt store service text = durable (accountLedger store service) "same-id" "send" Null (pure (Right (String text)))
 
 scopedResult :: Plan -> Text -> Either Failure Int
 scopedResult plan key = fmap Map.size (accountSettings accountGlobal Map.empty config)

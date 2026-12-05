@@ -1,6 +1,6 @@
 module Baerbel.Runtime.OutboundCall
   ( OutboundCalls, PlaceCall, newOutboundCalls, claimOutbound, placeOutboundCall
-  , outboundOwnerName, originateFields, callOutcome ) where
+  , originateFields, callOutcome ) where
 
 import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.Call (Call(..), CallRules(..), OutboundRules(..), callTelephony)
@@ -17,7 +17,8 @@ import Baerbel.Runtime.Live (LiveConfig, LiveControls(..), Media(..), runLiveSes
 import Baerbel.Runtime.Logging (Report, reportOwnerEvent)
 import Baerbel.Runtime.Usage (meterReport, meteredCall)
 import Baerbel.Runtime.Server (CallHandler, socketMedia)
-import Baerbel.Runtime.Storage (AccountStore(..), withAccountDatabase)
+import Baerbel.Runtime.Store.Accounts (outboundOwnerName)
+import Baerbel.Runtime.Store.Database (AccountStore(..))
 import Baerbel.Runtime.Telephony (freshUUID)
 import Control.Concurrent (MVar, newMVar)
 import Control.Concurrent.STM (atomically, modifyTVar', newEmptyTMVarIO, newTVarIO, putTMVar, readTVarIO, takeTMVar, writeTVar)
@@ -28,22 +29,11 @@ import Data.Either (fromRight)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as T
-import Database.SQLite.Simple (Only(..), query)
 import Network.Socket (Socket)
 
 -- The caller supplies the account's call (voice, language, name) and whether
 -- this is an errand for the owner or a report call to the owner.
 type PlaceCall = Call -> CallPurpose -> AccountStore -> Text -> Text -> IO (Result CallReport)
-
--- The owner's name for the call greeting. Asterisk's [baerbel-account-line]
--- chooses the trunk and caller ID from the account alone.
-outboundOwnerName :: AccountStore -> IO (Result Text)
-outboundOwnerName store = withAccountDatabase code store $ \db -> do
-  rows <- query db "SELECT u.name FROM user_sip_accounts a JOIN users u ON u.id=a.user_id WHERE a.user_id=?" (Only (accountStoreId store))
-  pure $ case rows of
-    [Only name] -> Right name
-    _ -> Left (failure code)
-  where code = "outbound_identity_unavailable"
 
 newtype OutboundCalls = OutboundCalls (MVar (Map.Map Text (Socket -> IO (Result ()))))
 

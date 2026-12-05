@@ -4,7 +4,7 @@ Every active account has a **Contacts** section with saved names and phone numbe
 
 ## Contacts and import
 
-- SQLite stores each contact’s display name, phone number, and optional label under the owning account. A contact can have several numbers.
+- PostgreSQL stores each contact’s display name, phone number, and optional label under the owning account. A contact can have several numbers.
 - The portal accepts `.vcf` files containing one or more vCards. Import and manual entry use the same number validation. Import reports how many entries were added, caught as duplicates, or skipped. [vCard specification](https://www.rfc-editor.org/rfc/rfc6350)
 - The signed-in routes are `GET /api/me/contacts`, `POST /api/me/contacts`, and `POST /api/me/contacts/import`. The portal session supplies the account and the existing origin check protects writes.
 

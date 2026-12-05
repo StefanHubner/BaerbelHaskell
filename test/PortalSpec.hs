@@ -6,11 +6,12 @@ import Baerbel.Core.Authorize (pkceChallenge)
 import Baerbel.Core.Config (Global(..), Settings(..), User(..), resolveSettings, rule, setting)
 import Baerbel.Core.Mail (Draft(..))
 import Baerbel.Core.AccountLog (LogEntry(..), ToolCount(..))
-import Baerbel.Runtime.Usage (accountLog, meterReport, toolCounts)
+import Baerbel.Runtime.Store.Usage (accountLog, toolCounts)
+import Baerbel.Runtime.Usage (meterReport)
 import Baerbel.Core.Accounts (accountConfig)
 import Baerbel.Runtime.CodeCall (codeCallFields)
 import Baerbel.Core.PhoneNumber (numberValidator)
-import Control.Monad (forM_, (>=>))
+import Control.Monad (forM_, void, (>=>))
 import Crypto.Hash (SHA256)
 import Crypto.MAC.HMAC (HMAC, hmac)
 import Data.ByteArray.Encoding (Base(Base16), convertToBase)
@@ -19,17 +20,17 @@ import Baerbel.Core.HTTP (Body(FormBody), Request(requestBody), Response(..))
 import Baerbel.Core.JSON (encodeBytes, numberField, textField)
 import Baerbel.Core.OAuth (Credentials(refreshToken))
 import Baerbel.Core.Portal
-import Baerbel.Runtime.AddressBook (listContacts, saveContacts)
+import Baerbel.Runtime.Store.AddressBook (listContacts, saveContacts)
 import Baerbel.Runtime.Config (loadGlobal, loadSettings)
 import Baerbel.Core.PortalConfig (PortalConfig(..), parsePortal)
 import Baerbel.Core.Services (serviceRules)
 import Baerbel.Runtime.Logging (Report)
 import Baerbel.Runtime.Portal (Portal(Portal), application)
 import Baerbel.Runtime.PortalGoogle (finishGoogle, googleConfigured, startGoogle)
-import Baerbel.Runtime.PortalStore
+import Baerbel.Runtime.Store.Portal
 import Baerbel.Runtime.Services (Services, dispatch, lookupPublicCaller, withCallServices, withServices)
-import Baerbel.Runtime.Storage (AccountStore(..))
-import Baerbel.Runtime.UserDatabase (enableEnterprise, googleCredentials, initializeAccounts, readAccounts)
+import Baerbel.Runtime.Store.Database (AccountStore(..), Database)
+import Baerbel.Runtime.Store.Accounts (enableEnterprise, googleCredentials, readAccounts)
 import qualified Data.Map.Strict as Map
 import Data.Aeson (Value, object, (.=))
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
@@ -39,21 +40,21 @@ import Data.Either (fromRight)
 import Data.Maybe (isJust)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import qualified Data.Text as Text
-import qualified Data.Text.IO as Text
-import Database.SQLite.Simple (Only(..), Query(..), execute, execute_, query_, withConnection)
+import Database.PostgreSQL.Simple (Connection, Only(..), execute, execute_, query_)
 import qualified Network.Wai as Wai
 import Network.Wai.Internal (ResponseReceived(..))
 import Network.HTTP.Types (RequestHeaders, Status, parseQuery, status200, status202, status204, status303, status400, status401, status403, status404, status409, status429, status503)
 import qualified Data.Text.Encoding as Text
 import System.Directory (createDirectory)
-import System.FilePath ((</>), takeDirectory)
+import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
+import TestDatabase (withTestDatabase)
 import TestSupport (required, withGlobal, withMailDomain, withSettings)
 
 spec :: Spec
 spec = describe "registration portal" $ do
-  it "activates Standard once, publishes its shared number and accepts the verified mobile for sign-in" $ withPortal $ \db -> do
+  it "activates Standard once, publishes its shared number and accepts the verified mobile for sign-in" $ withPortal $ \db conn _ -> do
     reserveCode db limits "text" "requester" mobile initial (Just (registration "Standard")) `shouldReturn` Right True
     verifyCode db limits (attempt "wrong-browser" "123456") "other" >>= either failed (const (expectationFailure "wrong browser verified"))
     verifyCode db limits (attempt "browser" "999999") "other" >>= either failed (const (expectationFailure "wrong code verified"))
@@ -69,14 +70,14 @@ spec = describe "registration portal" $ do
     fmap viewAccessNumber view `shouldBe` Right (Just "+441170000100")
     fmap viewEmailVerified view `shouldBe` Right True
     fmap viewBaerbelEmail view `shouldBe` Right Nothing
-    mail <- withConnection db (`query_` "SELECT (SELECT count(*) FROM web_registration_mail), (SELECT count(*) FROM web_welcome_mail)")
+    mail <- query_ conn "SELECT (SELECT count(*) FROM web_registration_mail), (SELECT count(*) FROM web_welcome_mail)"
     (mail :: [(Int, Int)]) `shouldBe` [(1, 1)]
     let login = CodeAttempt "login" "signin" "browser" (codeDigest "browser" "234567") 121
     reserveCode db limits "text" "requester" mobile login Nothing `shouldReturn` Right True
     reserveCode db limits "text" "requester" "+447700900999" login {attemptId = "stranger"} Nothing `shouldReturn` Left (failure "account_not_found")
     verifyCode db limits login "signed-in" >>= either (expectationFailure . show) (\value -> fmap registrationStatus value `shouldBe` Nothing)
     loadSession db 121 "signed-in" >>= either (expectationFailure . show) (\value -> fmap sessionPhone value `shouldBe` Just mobile)
-  it "accepts only signed Revolut webhooks, which carry no browser origin" $ withPortal $ \db -> do
+  it "accepts only signed Revolut webhooks, which carry no browser origin" $ withPortal $ \db _ files -> do
     loaded <- loadGlobal "config/global.yaml"
     now <- floor . (* 1000) <$> getPOSIXTime
     let secrets = Map.fromList [("REVOLUT_SECRET_KEY", "sk_test"), ("REVOLUT_WEBHOOK_SECRET", "wsk_test")]
@@ -84,17 +85,17 @@ spec = describe "registration portal" $ do
         stamp = Text.encodeUtf8 (Text.pack (show (now :: Integer)))
         digest = hmac ("wsk_test" :: B.ByteString) ("v1." <> stamp <> "." <> body) :: HMAC SHA256
         headers signature = [("Revolut-Request-Timestamp", stamp), ("Revolut-Signature", signature)]
-        portal global = application (testPortal (parsed (configured global)) db (takeDirectory db) (setting (configured global) "PHONE_ASSISTANT_PORTAL_ORIGIN") (\_ _ -> pure ()) noEmail)
+        portal global = application (testPortal (parsed (configured global)) db files (setting (configured global) "PHONE_ASSISTANT_PORTAL_ORIGIN") (\_ _ -> pure ()) noEmail)
         configured global = resolveSettings global (User secrets)
         webhook signature global = requestStatus (portal global) (headers signature) "POST" ["api", "revolut", "webhook"] body
     either (expectationFailure . show) (webhook ("v1=" <> convertToBase Base16 digest) >=> (`shouldBe` status204)) loaded
     either (expectationFailure . show) (webhook "v1=00" >=> (`shouldBe` status401)) loaded
-  it "lets a call follow a text at once but waits before repeating either" $ withPortal $ \db -> do
+  it "lets a call follow a text at once but waits before repeating either" $ withPortal $ \db _ _ -> do
     reserveCode db limits "text" "requester" mobile initial (Just (registration "Standard")) `shouldReturn` Right True
     reserveCode db limits "call" "requester" mobile initial {attemptTime = 61} Nothing `shouldReturn` Right True
     reserveCode db limits "text" "requester" mobile initial {attemptTime = 62} Nothing `shouldReturn` Left (failure "verification_rate_limited")
     reserveCode db limits "call" "requester" mobile initial {attemptTime = 63} Nothing `shouldReturn` Left (failure "verification_rate_limited")
-  it "deletes a signup on request, confirms it by email and lets its phone register again" $ withGlobal $ \global -> withPortal $ \db -> do
+  it "deletes a signup on request, confirms it by email and lets its phone register again" $ withGlobal $ \global -> withPortal $ \db _ files -> do
     now <- floor <$> getPOSIXTime
     outbound <- newIORef []
     let fresh = initial {attemptTime = now}
@@ -102,7 +103,7 @@ spec = describe "registration portal" $ do
         settings = resolveSettings global (User Map.empty)
         expected = templateSubject <$> rule settings "portal_email" "account_deleted"
         deliver draft = modifyIORef' outbound ((draftRecipient draft, draftSubject draft) :) >> pure (Right ())
-        portal = application (testPortal (parsed settings) db (takeDirectory db) closingSite (\_ _ -> pure ()) deliver)
+        portal = application (testPortal (parsed settings) db files closingSite (\_ _ -> pure ()) deliver)
     reserveCode db limits "text" "requester" mobile fresh (Just (registration "Standard")) `shouldReturn` Right True
     verifyCode db limits fresh token >>= either (expectationFailure . show) (const (pure ()))
     requestStatus portal (closing token) "DELETE" ["api", "me"] "" `shouldReturn` status204
@@ -110,48 +111,47 @@ spec = describe "registration portal" $ do
     fmap (\subject -> [("signup@example.com", subject)]) expected `shouldBe` Right (sent :: [(Text.Text, Text.Text)])
     accountView db mobile Nothing >>= either (const (pure ())) (const (expectationFailure "account survived"))
     reserveCode db limits "text" "other" mobile fresh {attemptTime = now + 120} (Just (registration "Standard")) `shouldReturn` Right True
-  it "removes a paid account with its subscription link" $ withPortal $ \db -> do
+  it "removes a paid account with its subscription link" $ withPortal $ \db conn _ -> do
     reserveCode db limits "text" "requester" mobile initial (Just (registration "Standard")) `shouldReturn` Right True
     verifyCode db limits initial "session" >>= either (expectationFailure . show) (const (pure ()))
-    paid db
+    paid db conn
     signedIn <- loadSession db 61 "session"
     found <- either (pure . Left) (maybe (pure (Left (failure "no session"))) (paymentFor db)) signedIn
     either (expectationFailure . show) (\(reg, _) -> deleteRegistration db reg `shouldReturn` Right ()) found
     readAccounts db >>= either (expectationFailure . show) (\accounts -> Map.keys accounts `shouldBe` [])
-    links <- withConnection db (`query_` "SELECT count(*) FROM web_subscriptions")
+    links <- query_ conn "SELECT count(*) FROM web_subscriptions"
     (links :: [Only Int]) `shouldBe` [Only 0]
-  it "removes a staged Pro account and refuses an account set up outside the portal" $ withSettings $ \settings -> withPortal $ \db -> do
+  it "removes a staged Pro account and refuses an account set up outside the portal" $ withSettings $ \settings -> withPortal $ \db conn files -> do
     now <- floor <$> getPOSIXTime
     let fresh = initial {attemptTime = now}
         token = Text.replicate 64 "f"
         owner = Text.replicate 64 "c"
     reserveCode db limits "text" "requester" mobile fresh (Just (registration "Pro")) `shouldReturn` Right True
     verifyCode db limits fresh token >>= either (expectationFailure . show) (const (pure ()))
-    paid db
+    paid db conn
     stagePro db "signup" "+441170000101" "pro" "private" `shouldReturn` Right ()
     signedIn <- loadSession db now token
     found <- either (pure . Left) (maybe (pure (Left (failure "no session"))) (paymentFor db)) signedIn
     either (expectationFailure . show) (\(reg, _) -> deleteRegistration db reg `shouldReturn` Right ()) found
     readAccounts db >>= either (expectationFailure . show) (\accounts -> Map.keys accounts `shouldBe` [])
-    lines' <- withConnection db (`query_` "SELECT number FROM sip_accounts ORDER BY number")
+    lines' <- query_ conn "SELECT number FROM sip_accounts ORDER BY number"
     lines' `shouldBe` [Only ("+441170000100" :: Text.Text), Only "+441170000101"]
-    assigned <- withConnection db (`query_` "SELECT count(*) FROM pro_sip_accounts")
+    assigned <- query_ conn "SELECT count(*) FROM pro_sip_accounts"
     (assigned :: [Only Int]) `shouldBe` [Only 0]
-    withConnection db $ \conn -> do
-      execute_ conn "INSERT INTO users(id,user_type,name,phone,pin_hash) VALUES ('owner','Standard','Owner','+447700900124','')"
-      execute conn "INSERT INTO web_sessions VALUES (?,?,?,?)" (pkceChallenge owner, "+447700900124" :: Text.Text, now, now + 600)
-    requestStatus (closingPortal settings db) (closing owner) "DELETE" ["api", "me"] "" `shouldReturn` status409
-  it "leaves closing an Enterprise account to the operator" $ withSettings $ \settings -> withPortal $ \db -> do
+    void (execute_ conn "INSERT INTO users(id,user_type,name,phone,pin_hash) VALUES ('owner','Standard','Owner','+447700900124','')")
+    void (execute conn "INSERT INTO web_sessions VALUES (?,?,?,?)" (pkceChallenge owner, "+447700900124" :: Text.Text, now, now + 600))
+    requestStatus (closingPortal settings db files) (closing owner) "DELETE" ["api", "me"] "" `shouldReturn` status409
+  it "leaves closing an Enterprise account to the operator" $ withSettings $ \settings -> withPortal $ \db conn files -> do
     now <- floor <$> getPOSIXTime
     let fresh = initial {attemptTime = now}
         token = Text.replicate 64 "d"
     reserveCode db limits "text" "requester" mobile fresh (Just (registration "Standard")) `shouldReturn` Right True
     verifyCode db limits fresh token >>= either (expectationFailure . show) (const (pure ()))
-    paid db
+    paid db conn
     enableEnterprise db "web-signup" `shouldReturn` Right ()
-    requestStatus (closingPortal settings db) (closing token) "DELETE" ["api", "me"] "" `shouldReturn` status409
+    requestStatus (closingPortal settings db files) (closing token) "DELETE" ["api", "me"] "" `shouldReturn` status409
     readAccounts db >>= either (expectationFailure . show) (\accounts -> Map.keys accounts `shouldBe` ["web-signup"])
-  it "leaves a verified Pro sign-up for manual provisioning" $ withMailDomain $ \domain -> withPortal $ \db -> do
+  it "leaves a verified Pro sign-up for manual provisioning" $ withMailDomain $ \domain -> withPortal $ \db _ _ -> do
     reserveCode db limits "text" "requester" mobile initial (Just (registration "Pro")) `shouldReturn` Right True
     verifyCode db limits initial "session" >>= either (expectationFailure . show) (\value -> fmap registrationStatus value `shouldBe` Just "awaiting_email")
     verifySignup db "session" 61 "awaiting_payment"
@@ -170,10 +170,9 @@ spec = describe "registration portal" $ do
     enableEnterprise db "web-signup" `shouldReturn` Right ()
     enterprise <- accountView db mobile Nothing
     fmap (\profile -> (viewPlan profile, viewAccessNumber profile)) enterprise `shouldBe` Right ("Enterprise", Just "+441170000101")
-  it "serves the Ajax application and protects account access and cross-origin mutations" $ withPortal $ \db -> do
+  it "serves the Ajax application and protects account access and cross-origin mutations" $ withPortal $ \db _ files -> do
     let global = Global Map.empty Map.empty Map.empty Nothing
         config = resolveSettings global (User Map.empty)
-        files = takeDirectory db
         assets = files </> "application"
         app = application (testPortal (parsed config) db files "http://127.0.0.1:8080" (\_ _ -> pure ()) noEmail)
     createDirectory assets
@@ -191,7 +190,7 @@ spec = describe "registration portal" $ do
     request "GET" ["account.html"] status303
     request "GET" ["de", "account.html"] status303
     request "POST" ["api", "registrations"] status403
-  it "restricts Google routes to Enterprise and traces connection failures" $ withGlobal $ \global -> withPortal $ \db -> do
+  it "restricts Google routes to Enterprise and traces connection failures" $ withGlobal $ \global -> withPortal $ \db conn files -> do
     now <- floor <$> getPOSIXTime
     traces <- newIORef []
     received <- newIORef Nothing
@@ -200,7 +199,7 @@ spec = describe "registration portal" $ do
         site = "http://127.0.0.1:8080"
         config = resolveSettings global (User Map.empty)
         report name details = modifyIORef' traces ((name, object details) :)
-        app = application (testPortal (parsed config) db (takeDirectory db) site report noEmail)
+        app = application (testPortal (parsed config) db files site report noEmail)
         fields = [("Origin", Text.encodeUtf8 site), ("Cookie", "baerbel-session=" <> Text.encodeUtf8 token)]
         send method path = do
           let req = Wai.defaultRequest {Wai.requestMethod = method, Wai.pathInfo = path, Wai.requestHeaders = fields}
@@ -211,7 +210,7 @@ spec = describe "registration portal" $ do
     reserveCode db limits "text" "requester" mobile fresh (Just (registration "Standard")) `shouldReturn` Right True
     verified <- verifyCode db limits fresh token
     either (expectationFailure . show) (const (pure ())) verified
-    paid db
+    paid db conn
     send "GET" services `shouldReturn` Just status403
     send "POST" connect `shouldReturn` Just status403
     send "POST" (services ++ ["calendar", "connect"]) `shouldReturn` Just status403
@@ -232,15 +231,15 @@ spec = describe "registration portal" $ do
         ref `shouldSatisfy` isJust
         ref `shouldBe` textField "request_id" event
       _ -> expectationFailure "Expected one portal trace for the connection request."
-  it "reuses the saved desktop client for a private Google reconnect" $ withPortal $ \db -> do
+  it "reuses the saved desktop client for a private Google reconnect" $ withPortal $ \db conn _ -> do
     reserveCode db limits "text" "requester" mobile initial (Just (registration "Standard")) `shouldReturn` Right True
     verified <- verifyCode db limits initial "session"
     either (expectationFailure . show) (const (pure ())) verified
-    paid db
+    paid db conn
     enableEnterprise db "web-signup" `shouldReturn` Right ()
-    withConnection db (`execute_` "INSERT INTO oauth_clients VALUES ('desktop-client','private')")
+    void (execute_ conn "INSERT INTO oauth_clients VALUES ('desktop-client','private')")
     loaded <- loadGlobal "config/global.yaml"
-    either (expectationFailure . show) (checkGoogle db) loaded
+    either (expectationFailure . show) (checkGoogle db conn) loaded
   it "verifies a personal email and preserves a unique Bärbel address independently" $ withGlobal (withPortal . checkEmail)
   it "lets an active account choose an available email username once" $ withGlobal (\global -> withMailDomain (withPortal . checkUsername global))
   it "rejects reserved email usernames whatever their case or separators" $
@@ -264,12 +263,12 @@ spec = describe "registration portal" $ do
     validateMobile countries validate (Mobile "CH" "0791234567") `shouldBe` Left (failure "invalid_country")
     let fields = codeCallFields 35 landlineNumber "123456"
     mapM_ (\field -> fields `shouldContain` [field]) [("Channel", "Local/s@baerbel-code-dial/n"), ("Context", "baerbel-code-say"), ("Variable", "__PA_CODE=123456"), ("Variable", "__PA_CODE_NUMBER=" <> landlineNumber)]
-  it "asks for a call only for a code this browser requested" $ withPortal $ \db -> do
+  it "asks for a call only for a code this browser requested" $ withPortal $ \db _ files -> do
     configured <- loadSettings "config/global.yaml" "test/fixtures/local-user.json"
     case configured of
       Left issue -> expectationFailure (show issue)
       Right settings -> do
-        let app = application (testPortal (parsed settings) db (takeDirectory db) "http://127.0.0.1:8080" (\_ _ -> pure ()) noEmail)
+        let app = application (testPortal (parsed settings) db files "http://127.0.0.1:8080" (\_ _ -> pure ()) noEmail)
             origin = [("Origin", "http://127.0.0.1:8080")]
         requestStatus app origin "POST" ["api","sign-in","challenges","unknown","call"] B.empty `shouldReturn` status400
   it "changes the registered phone only after the code sent to the new number" $ withPortal checkPhoneChange
@@ -279,8 +278,8 @@ spec = describe "registration portal" $ do
 noEmail :: Draft -> IO (Either Failure ())
 noEmail _ = expectationFailure "Unexpected outbound email" >> pure (Right ())
 
-checkAdmin :: FilePath -> Expectation
-checkAdmin db = do
+checkAdmin :: Database -> Connection -> FilePath -> Expectation
+checkAdmin db conn files = do
   now <- floor <$> getPOSIXTime
   configured <- loadSettings "config/global.yaml" "test/fixtures/local-user.json"
   let fresh = initial {attemptTime = now}
@@ -291,7 +290,7 @@ checkAdmin db = do
       quiet _ _ = pure ()
   reserveCode db limits "text" "requester" mobile fresh (Just (registration "Standard")) `shouldReturn` Right True
   verifyCode db limits fresh token >>= either (expectationFailure . show) (const (pure ()))
-  paid db
+  paid db conn
   meterReport store "owner" quiet "live_tool" ["call_id" .= ("call-1" :: Text.Text), "tool" .= ("contacts_search" :: Text.Text), "status" .= ("ok" :: Text.Text), "elapsed_ms" .= (420 :: Int)]
   meterReport store "owner" quiet "live_tool" ["call_id" .= ("call-1" :: Text.Text), "tool" .= ("contacts_search" :: Text.Text), "status" .= ("error" :: Text.Text), "error" .= ("contacts_unavailable" :: Text.Text)]
   meterReport store "owner" quiet "live_transcript" ["call_id" .= ("call-1" :: Text.Text), "delta" .= ("private words" :: Text.Text)]
@@ -307,14 +306,14 @@ checkAdmin db = do
     Left issue -> expectationFailure (show issue)
     Right settings -> do
       let admin = settings {settingsValues = Map.insert "PHONE_ASSISTANT_PORTAL_ADMINS" "other-admin, web-signup" (settingsValues settings)}
-          app config = application (testPortal (parsed config) db (takeDirectory db) site (\_ _ -> pure ()) noEmail)
+          app config = application (testPortal (parsed config) db files site (\_ _ -> pure ()) noEmail)
       forM_ [["api","admin","usage"], ["api","admin","logs"], ["api","admin","tools"], ["api","admin","api-usage"]] $ \path -> do
         requestStatus (app settings) headers "GET" path B.empty `shouldReturn` status404
         requestStatus (app admin) [] "GET" path B.empty `shouldReturn` status401
         requestStatus (app admin) headers "GET" path B.empty `shouldReturn` status200
 
-checkAddressBook :: FilePath -> Expectation
-checkAddressBook db = do
+checkAddressBook :: Database -> Connection -> FilePath -> Expectation
+checkAddressBook db conn files = do
   now <- floor <$> getPOSIXTime
   configured <- loadSettings "config/global.yaml" "test/fixtures/local-user.json"
   let fresh = initial {attemptTime = now}
@@ -332,11 +331,11 @@ checkAddressBook db = do
       elodie = Contact "Élodie" "+447781123456" "cell"
   reserveCode db limits "text" "requester" mobile fresh (Just (registration "Standard")) `shouldReturn` Right True
   verifyCode db limits fresh token >>= either (expectationFailure . show) (const (pure ()))
-  paid db
+  paid db conn
   case configured of
     Left issue -> expectationFailure (show issue)
     Right settings -> do
-      let app = application (testPortal (parsed settings) db (takeDirectory db) site (\_ _ -> pure ()) noEmail)
+      let app = application (testPortal (parsed settings) db files site (\_ _ -> pure ()) noEmail)
           submit = requestStatus app headers "POST"
       requestStatus app [] "GET" base B.empty `shouldReturn` status401
       requestStatus app [] "POST" base add `shouldReturn` status403
@@ -368,8 +367,8 @@ checkCallLookups store services = do
   lookupPublicCaller services "+447400123456" `shouldReturn` Nothing
   pure (Right ())
 
-checkEmail :: Global -> FilePath -> Expectation
-checkEmail global db = do
+checkEmail :: Global -> Database -> Connection -> FilePath -> Expectation
+checkEmail global db conn files = do
   now <- floor <$> getPOSIXTime
   outbound <- newIORef []
   let fresh = initial {attemptTime = now}
@@ -382,7 +381,7 @@ checkEmail global db = do
       domain = setting config "BAERBEL_MAIL_DOMAIN"
       expected = templateSubject <$> rule config "portal_email" "verification"
       deliver draft = modifyIORef' outbound ((draftRecipient draft, draftSubject draft, draftBody draft) :) >> pure (Right ())
-      portal cfg = application (testPortal (parsed cfg) db (takeDirectory db) site (\_ _ -> pure ()) deliver)
+      portal cfg = application (testPortal (parsed cfg) db files site (\_ _ -> pure ()) deliver)
       fields = [("Origin", Text.encodeUtf8 site), ("Cookie", "baerbel-session=" <> Text.encodeUtf8 token)]
       send cfg = postAccountEmail (portal cfg)
       ask cfg headers email = send cfg headers "challenge" (object ["email" .= (email :: Text.Text)])
@@ -391,8 +390,8 @@ checkEmail global db = do
       contacts profile = (viewEmail profile, viewEmailVerified profile)
   reserveCode db limits "text" "requester" mobile fresh (Just signup) `shouldReturn` Right True
   verifyCode db limits fresh token >>= either (expectationFailure . show) (const (pure ()))
-  paid db
-  withConnection db (`execute_` "INSERT INTO users(id,user_type,name,phone,pin_hash) VALUES ('legacy','Standard','Legacy','+447700900124','')")
+  paid db conn
+  void (execute_ conn "INSERT INTO users(id,user_type,name,phone,pin_hash) VALUES ('legacy','Standard','Legacy','+447700900124','')")
   initializePortal db `shouldReturn` Right ()
   original <- fmap viewBaerbelEmail <$> view mobile
   legacy <- fmap viewBaerbelEmail <$> view other
@@ -421,8 +420,8 @@ checkEmail global db = do
   fmap (fmap contacts) (view other) `shouldReturn` Right (Nothing, False)
 
 -- Fictional Ofcom drama numbers throughout.
-checkPhoneChange :: FilePath -> Expectation
-checkPhoneChange db = do
+checkPhoneChange :: Database -> Connection -> FilePath -> Expectation
+checkPhoneChange db conn _ = do
   now <- floor <$> getPOSIXTime
   let fresh = initial {attemptTime = now}
       token = Text.replicate 64 "c"
@@ -430,8 +429,8 @@ checkPhoneChange db = do
       wanted = "+447700900125"
   reserveCode db limits "text" "requester" mobile fresh (Just (registration "Standard")) `shouldReturn` Right True
   verifyCode db limits fresh token >>= either (expectationFailure . show) (const (pure ()))
-  paid db
-  withConnection db (`execute_` "INSERT INTO users(id,user_type,name,phone,pin_hash) VALUES ('legacy','Standard','Legacy','+447700900124','')")
+  paid db conn
+  void (execute_ conn "INSERT INTO users(id,user_type,name,phone,pin_hash) VALUES ('legacy','Standard','Legacy','+447700900124','')")
   loaded <- loadSession db now token
   case loaded of
     Right (Just session) -> do
@@ -443,11 +442,11 @@ checkPhoneChange db = do
       fmap (fmap (fmap sessionPhone)) (loadSession db now token) `shouldReturn` Right (Just mobile)
       verifyPhoneCode db limits session now "222222" `shouldReturn` Right wanted
       fmap (fmap (fmap sessionPhone)) (loadSession db now token) `shouldReturn` Right (Just wanted)
-      phones <- withConnection db (`query_` "SELECT phone FROM users WHERE id<>'legacy' UNION ALL SELECT phone FROM web_registrations WHERE verified_at IS NOT NULL")
+      phones <- query_ conn "SELECT phone FROM users WHERE id<>'legacy' UNION ALL SELECT phone FROM web_registrations WHERE verified_at IS NOT NULL"
       phones `shouldBe` [Only wanted, Only wanted]
       verifyPhoneCode db limits session now "222222" `shouldReturn` Left (failure "account_not_active")
-      withConnection db (`execute_` "INSERT INTO sip_accounts VALUES ('+441170000300','own','test')")
-      withConnection db (`execute_` "INSERT INTO pro_sip_accounts SELECT id,'+441170000300' FROM users WHERE phone='+447700900125'")
+      void (execute_ conn "INSERT INTO sip_accounts VALUES ('+441170000300','own','test')")
+      void (execute_ conn "INSERT INTO pro_sip_accounts SELECT id,'+441170000300' FROM users WHERE phone='+447700900125'")
       moved <- loadSession db now token
       case moved of
         Right (Just pro) -> reservePhoneCode db limits pro (now + 3600) "+447700900126" (digest "444444") `shouldReturn` Left (failure "phone_change_unavailable")
@@ -468,8 +467,8 @@ requestStatus portal headers method path payload = do
   _ <- portal (Wai.setRequestBodyChunks readOnce req) respond
   readIORef observed
 
-checkUsername :: Global -> Text.Text -> FilePath -> Expectation
-checkUsername global domain db = do
+checkUsername :: Global -> Text.Text -> Database -> Connection -> FilePath -> Expectation
+checkUsername global domain db conn files = do
   now <- floor <$> getPOSIXTime
   let fresh = initial {attemptTime = now}
       token = Text.replicate 64 "d"
@@ -477,13 +476,13 @@ checkUsername global domain db = do
       other = "+447700900124"
       values = Map.fromList [("BAERBEL_MAIL_ENABLED", "true"), ("BAERBEL_MAIL_DOMAIN", domain)]
       config = resolveSettings global (User values)
-      portal = application (testPortal (parsed config) db (takeDirectory db) site (\_ _ -> pure ()) noEmail)
+      portal = application (testPortal (parsed config) db files site (\_ _ -> pure ()) noEmail)
       headers = [("Origin", Text.encodeUtf8 site), ("Cookie", "baerbel-session=" <> Text.encodeUtf8 token)]
       setUsername input = postAccountEmail portal headers "username" (object ["username" .= (input :: Text.Text)])
   reserveCode db limits "text" "requester" mobile fresh (Just (registration "Standard")) `shouldReturn` Right True
   verifyCode db limits fresh token >>= either (expectationFailure . show) (const (pure ()))
-  paid db
-  withConnection db (`execute_` "INSERT INTO users(id,user_type,name,phone,pin_hash) VALUES ('other','Standard','Other','+447700900124','')")
+  paid db conn
+  void (execute_ conn "INSERT INTO users(id,user_type,name,phone,pin_hash) VALUES ('other','Standard','Other','+447700900124','')")
   initializePortal db `shouldReturn` Right ()
   setUsername "bad..name" `shouldReturn` status400
   setUsername "Post_Master" `shouldReturn` status409
@@ -497,8 +496,8 @@ checkUsername global domain db = do
   fmap (fmap profile) (accountView db mobile (Just domain))
     `shouldReturn` Right (Just ("stefan.hubner@" <> domain), True, Just "signup@example.com")
 
-checkGoogle :: FilePath -> Global -> Expectation
-checkGoogle db global = do
+checkGoogle :: Database -> Connection -> Global -> Expectation
+checkGoogle db conn global = do
   googleConfigured (parsed config) db site `shouldReturn` True
   googleConfigured (parsed config) db "https://portal.example.com" `shouldReturn` False
   desktop <- startGoogle (parsed config) db site session now "gmail" state "test-verifier"
@@ -507,7 +506,7 @@ checkGoogle db global = do
   finish "/" declined `shouldReturn` Left (failure "authorization_declined")
   restarted <- startGoogle (parsed config) db site session now "gmail" state "test-verifier"
   either (expectationFailure . show) (const (pure ())) restarted
-  withConnection db (`execute_` "DELETE FROM enterprise_accounts WHERE user_id='web-signup'")
+  void (execute_ conn "DELETE FROM enterprise_accounts WHERE user_id='web-signup'")
   finish "/" consent `shouldReturn` Left (failure "enterprise_required")
   enableEnterprise db "web-signup" `shouldReturn` Right ()
   finish "/" consent `shouldReturn` Right ()
@@ -541,23 +540,16 @@ checkGoogle db global = do
       lookup "client_id" query `shouldBe` Just (Just client)
       lookup "redirect_uri" query `shouldBe` Just (Just target)
 
-withPortal :: (FilePath -> IO ()) -> IO ()
-withPortal action = withSystemTempDirectory "portal-test" $ \dir -> do
-  let db = dir </> "users.sqlite3"
-  schema <- Text.readFile "config/users.sql"
-  withConnection db $ \conn -> do
-    mapM_ (execute_ conn . Query) (statements schema)
-    execute_ conn "INSERT INTO sip_accounts VALUES ('+441170000100','shared','private')"
-    execute_ conn "INSERT INTO shared_sip_accounts VALUES ('Standard','+441170000100')"
-  initializeAccounts db `shouldReturn` Right ()
+-- The portal's database with the shared line, a connection for fixture SQL and a directory for frontend files.
+withPortal :: (Database -> Connection -> FilePath -> IO ()) -> IO ()
+withPortal action = withSystemTempDirectory "portal-test" $ \files -> withTestDatabase $ \db conn -> do
+  void (execute_ conn "INSERT INTO sip_accounts VALUES ('+441170000100','shared','private')")
+  void (execute_ conn "INSERT INTO shared_sip_accounts VALUES ('Standard','+441170000100')")
   initializePortal db `shouldReturn` Right ()
-  action db
-
-statements :: Text.Text -> [Text.Text]
-statements = filter (not . Text.null . Text.strip) . Text.splitOn ";"
+  action db conn files
 
 -- A portal over the parsed setup at the given origin, with the test limits.
-testPortal :: PortalConfig -> FilePath -> FilePath -> Text.Text -> Report -> (Draft -> IO (Either Failure ())) -> Portal
+testPortal :: PortalConfig -> Database -> FilePath -> Text.Text -> Report -> (Draft -> IO (Either Failure ())) -> Portal
 testPortal conf db files site = Portal conf {portalOrigin = site, portalLimits = limits} db files
 
 limits :: Limits
@@ -570,8 +562,8 @@ registration :: Text.Text -> Registration
 registration plan = Registration "signup" "Test user" mobile plan (Just "signup@example.com") "awaiting_verification" Nothing Nothing
 
 -- A portal that refuses to close accounts it did not set up, before any payment call.
-closingPortal :: Settings -> FilePath -> Wai.Application
-closingPortal settings db = application (testPortal (parsed settings) db (takeDirectory db) closingSite (\_ _ -> pure ()) noEmail)
+closingPortal :: Settings -> Database -> FilePath -> Wai.Application
+closingPortal settings db files = application (testPortal (parsed settings) db files closingSite (\_ _ -> pure ()) noEmail)
 
 -- Placeholders stand in for the installation's secrets; a test's own values take precedence.
 parsed :: Settings -> PortalConfig
@@ -589,7 +581,7 @@ closing :: Text.Text -> RequestHeaders
 closing token = [("Origin", Text.encodeUtf8 closingSite), ("Cookie", "baerbel-session=" <> Text.encodeUtf8 token)]
 
 -- The signup verifies its email: a resend waits, a wrong code counts, the right one moves it on.
-verifySignup :: FilePath -> Text.Text -> Int -> Text.Text -> Expectation
+verifySignup :: Database -> Text.Text -> Int -> Text.Text -> Expectation
 verifySignup db token now next = loadSession db now token >>= either (expectationFailure . show) (maybe (expectationFailure "no session") check)
   where
     check session = do
@@ -600,9 +592,9 @@ verifySignup db token now next = loadSession db now token >>= either (expectatio
       verifySignupEmailCode db limits session (now + 3) "654321" `shouldReturn` Right next
 
 -- Revolut confirmed the first payment on the signup's subscription; tests about other things skip the email step.
-paid :: FilePath -> Expectation
-paid db = do
-  withConnection db (`execute_` "UPDATE web_registrations SET status='awaiting_payment' WHERE id='signup' AND status='awaiting_email'")
+paid :: Database -> Connection -> Expectation
+paid db conn = do
+  void (execute_ conn "UPDATE web_registrations SET status='awaiting_payment' WHERE id='signup' AND status='awaiting_email'")
   saveSubscription db "signup" "subscription" "order" 60 `shouldReturn` Right ()
   confirmSubscription db "subscription" "active" 61 >>= either (expectationFailure . show) (const (pure ()))
 

@@ -10,7 +10,6 @@ override=/etc/systemd/system/phone-assistant.service.d/zz-baerbel-haskell.conf
 global_config=/etc/phone-assistant/global.yaml
 pbx_config=/etc/phone-assistant/asterisk.yaml
 pbx_directory=/etc/asterisk
-user_database=/var/lib/phone-assistant/users.sqlite3
 
 prepare_release() {
   local digest release stage
@@ -35,7 +34,7 @@ prepare_release() {
 install_config_assets() {
   local release=$1 target=$2
   install -d -m 0755 "$target/tools" "$target/instructions" || return
-  install -m 0644 "$release/config/phone-numbers.json" "$target/" || return
+  install -m 0644 "$release/config/phone-numbers.json" "$release/config/schema.sql" "$target/" || return
   install -m 0644 "$release/config/instructions/"*.yaml "$target/instructions/" || return
   install -m 0644 "$release/config/tools/"*.yaml "$target/tools/"
 }
@@ -45,6 +44,13 @@ require_idle() {
   channels=$(asterisk -rx 'core show channels concise') || return
   asterisk -rx 'core show uptime' | grep -F 'System uptime:' >/dev/null || return
   [[ -z "$channels" ]] || { printf 'Asterisk has active calls; the service was not restarted.\n' >&2; return 1; }
+}
+
+# The service's database as its user; root reaches it through the server's peer map.
+database_info() {
+  local user
+  user=$(systemctl show "$service" --property=User --value) || return
+  printf 'dbname=baerbel user=%s' "$user"
 }
 
 install_unit() {
@@ -76,18 +82,19 @@ UNIT
 }
 
 activate_prepared() {
-  local release backup status installer
+  local release backup status installer database
   [[ -f "$global_config" && -f "$pbx_config" ]] || {
     printf 'The installed global and Asterisk configuration are required.\n' >&2
     return 1
   }
   release=$(readlink -e "$prefix/staged") || return
   installer="$release/bin/asteriskconfig"
+  database=$(database_info) || return
   require_idle || return
   backup=$(mktemp -d /var/backups/baerbel-asterisk.XXXXXXXX) || return
   cp -a "$global_config" "$override" "$backup/" || return
   systemctl stop "$service" || return
-  if ! status=$("$installer" install "$pbx_config" "$user_database" "$release/config/asterisk" "$backup/asterisk"); then
+  if ! status=$("$installer" install "$pbx_config" "$database" "$release/config/asterisk" "$backup/asterisk"); then
     systemctl start "$service"
     return 1
   fi
@@ -117,8 +124,8 @@ activate_portal() {
     printf 'The staged release needs the portal frontend from make stage.\n' >&2
     return 1
   }
-  [[ -f "$global_config" && -f "$user_database" ]] || {
-    printf 'The Bärbel SQLite installation is required for the portal.\n' >&2
+  [[ -f "$global_config" ]] || {
+    printf 'The Bärbel installation is required for the portal.\n' >&2
     return 1
   }
   port=$("$release/bin/phone-assistant-server" --portal-port "$work/global.yaml") || return
@@ -154,15 +161,16 @@ UNIT
 }
 
 install_account_routing() {
-  local source=$1 release backup result service_user
+  local source=$1 release backup result group database
   release=$(readlink -e "$prefix/staged") || return
-  service_user=$(stat -c %G "$user_database") || return
-  install_pbx_directories "$service_user" || return
+  group=$(systemctl show "$service" --property=Group --value) || return
+  database=$(database_info) || return
+  install_pbx_directories "$group" || return
   backup=$(mktemp -d /var/backups/baerbel-asterisk.XXXXXXXX) || return
   if ! stage_pbx_source "$source" "$backup"; then
     return 1
   fi
-  if ! result=$("$release/bin/asteriskconfig" install "$pbx_config" "$user_database" "$release/config/asterisk" "$backup/asterisk"); then
+  if ! result=$("$release/bin/asteriskconfig" install "$pbx_config" "$database" "$release/config/asterisk" "$backup/asterisk"); then
     restore_pbx_source "$backup"
     return 1
   fi

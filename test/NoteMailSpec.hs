@@ -2,7 +2,7 @@ module NoteMailSpec (spec) where
 
 import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Runtime.HTTP (Request(..), Send)
-import Baerbel.Runtime.Ledger (durable, withLedger)
+import Baerbel.Runtime.Ledger (accountLedger, durable)
 import Baerbel.Runtime.NoteMail
 import Baerbel.Core.ProviderConfig (GmailRules)
 import Data.Aeson (Value, object, (.=))
@@ -10,25 +10,21 @@ import Data.ByteString (ByteString)
 import Data.IORef
 import Data.Text (Text)
 import Data.Time (UTCTime(..), fromGregorian)
-import System.FilePath ((</>))
-import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
+import TestDatabase (withTestAccount)
 import TestSupport (withRule, withRules)
 
 spec :: Spec
 spec = describe "fixed-owner note mail delivery" $ do
   it "stores definite encoding failures in the original note receipt shape" $ withConfig $ \rules gmailRules ->
-    withSystemTempDirectory "baerbel-note" $ \directory -> do
-      let path = directory </> "sends.sqlite3"
+    withTestAccount $ \store _ -> do
+      let ledger = accountLedger store "gmail"
           encode _ = pure (Left (failure "note_encoding_failed"))
           sender _ = expectationFailure "HTTP reached after encoding failure" >> pure (Left (failure "unexpected"))
-      result <- withLedger path $ \ledger -> do
-        deliver <- noteSessionWith encode rules gmailRules sender (durable ledger) clock
-        deliver "note" "words" "pcm"
+          send = noteSessionWith encode rules gmailRules sender (durable ledger) clock >>= \deliver -> deliver "note" "words" "pcm"
+      result <- send
       result `shouldBe` Right (rejected "error" "note_send_failed")
-      duplicate <- withLedger path $ \ledger -> do
-        deliver <- noteSessionWith encode rules gmailRules sender (durable ledger) clock
-        deliver "note" "words" "pcm"
+      duplicate <- send
       duplicate `shouldBe` Right (object ["status" .= ("error" :: Text), "error" .= ("note_send_failed" :: Text), "duplicate" .= True])
   it "maps an accepted mutation with unknown outcome to the original note failure" $ withConfig $ \rules gmailRules -> do
     let sender = reply (Left (Failure "gmail_connection_failed" True))

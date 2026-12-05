@@ -23,9 +23,10 @@ import qualified CoreSpec
 import qualified LiveSpec
 import qualified TelephonySpec
 import Test.Hspec (hspec)
+import TestDatabase (withCluster)
 
 main :: IO ()
-main = hspec $ do
+main = withCluster $ hspec $ do
   ArchitectureSpec.spec
   EffectsSpec.spec
   NotesSpec.spec

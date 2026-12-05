@@ -320,6 +320,7 @@ rules:
         saved: Google integration authorization saved privately to {path}
   portal:
     port: 8080
+    trace: /var/lib/phone-assistant/portal-trace.jsonl
     # How long a sign-in code call rings.
     codeRingSeconds: 35
     # Signup countries: the UK and the EU/EEA zone in which calls between countries are capped at 19 cents a minute.

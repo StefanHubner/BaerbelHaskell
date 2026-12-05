@@ -104,8 +104,8 @@ classify rules response
   successful = status >= 200 && status < 300
   body = Bytes.dropWhileEnd (`elem` [' ', '\n', '\r', '\t']) (Bytes.dropWhile (`elem` [' ', '\n', '\r', '\t']) (responseBody response))
 
-resumeReservation :: Kind -> [(Text, Text, Int)] -> Maybe Delivery
-resumeReservation Outcome [("failed", "message", 0)] = Nothing
+resumeReservation :: Kind -> [(Text, Text, Bool)] -> Maybe Delivery
+resumeReservation Outcome [("failed", "message", False)] = Nothing
 resumeReservation _ ((status, _, _) : _) = Just (parseDelivery status)
 resumeReservation _ [] = Just Uncertain
 

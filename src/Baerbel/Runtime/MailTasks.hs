@@ -22,9 +22,9 @@ import Baerbel.Runtime.InboundMime (Reader, TextPart(..))
 import Baerbel.Runtime.Logging (Report)
 import Baerbel.Runtime.MailAWS (MailAWS(..))
 import Baerbel.Runtime.MailContent (decodeWords)
-import Baerbel.Runtime.MailStore (mailReserved, reserveMail, taskContact, taskOwner)
+import Baerbel.Runtime.Store.Mail (mailReserved, reserveMail, taskContact, taskOwner)
 import Baerbel.Runtime.OutboundCall (PlaceCall)
-import Baerbel.Runtime.Storage (AccountStore(..))
+import Baerbel.Runtime.Store.Database (AccountStore(..), Database)
 import Baerbel.Runtime.Usage (meterReport)
 import Data.Aeson (Value, object, toJSON, (.=))
 import Data.ByteString (ByteString)
@@ -60,16 +60,16 @@ type AccountCall = Text -> IO (Result Call)
 -- Finds a contact by name in an account's address book, then its Google contacts.
 type ContactLookup = AccountStore -> Text -> IO (Result SearchResult)
 
-emailCommand :: AccountCall -> ContactLookup -> FilePath -> Text -> Int -> Report -> RawSend -> MailAWS
+emailCommand :: AccountCall -> ContactLookup -> Database -> Text -> Int -> Report -> RawSend -> MailAWS
   -> PlaceCall -> Reader -> UTCTime -> Notification -> IO (Result ())
-emailCommand callFor contacts path domain limit report send aws place parse now mail =
-  taskOwner path domain mail >>= continue readCommand
+emailCommand callFor contacts database domain limit report send aws place parse now mail =
+  taskOwner database domain mail >>= continue readCommand
   where
     action = "mail-task:" <> mailId mail
     ignored reason = report "mail_task_ignored" ["reason" .= (reason :: Text)] >> pure (Right ())
     readCommand Nothing = ignored "sender_not_authorized"
     readCommand (Just (account, owner, phone)) = do
-      let store = AccountStore path account
+      let store = AccountStore database account
       seen <- mailReserved store action
       call <- callFor account
       continue (\configured -> continue (handle configured (TaskOwner store (Just owner) phone)) seen) call

@@ -48,9 +48,9 @@ Remote installation, target library/configuration/native checks and activation p
 
 The privileged part of `make install` checks Asterisk for active channels and refuses a busy cutover. The release is already staged under `/home/stefan/apps/baerbel`. This step installs the combined configuration at
 `/etc/phone-assistant/global.yaml`, installs the `instructions/` and `tools/` directories alongside it, and repeats the executable's `--check` as
-the service user. The release reads user state from SQLite.
+the service user. The release reads user state from PostgreSQL.
 
-Activation applies the packaged dialplan and AMI templates from the private site YAML and SQLite. It then writes `/etc/systemd/system/phone-assistant.service.d/zz-baerbel-haskell.conf`, reloads systemd and restarts the existing `phone-assistant.service`. The helper verifies both assistant and Asterisk are active, checks `/proc/MainPID/exe` against the installed executable, waits three seconds and verifies the same PID again. It also installs and starts `baerbel-portal.service` and checks the registration API over loopback.
+Activation applies the packaged dialplan and AMI templates from the private site YAML and PostgreSQL. It then writes `/etc/systemd/system/phone-assistant.service.d/zz-baerbel-haskell.conf`, reloads systemd and restarts the existing `phone-assistant.service`. The helper verifies both assistant and Asterisk are active, checks `/proc/MainPID/exe` against the installed executable, waits three seconds and verifies the same PID again. It also installs and starts `baerbel-portal.service` and checks the registration API over loopback.
 
 The provider and notification workers use the user database. See
 [migration.md](migration.md) for the record of real calls and production
@@ -66,7 +66,7 @@ The editable site file is `config/asterisk.yaml`. Keep its private copy
 with the checkout. The Make target installs it under
 `/etc/phone-assistant/` and runs the Haskell `asteriskconfig` executable
 from the staged release. The executable reads the shipped templates and
-`/var/lib/phone-assistant/users.sqlite3`. It installs the generated files
+the Bärbel database. It installs the generated files
 in `/etc/asterisk/phone-assistant/` and adds the required module includes.
 On a repeat apply it compares the bytes and leaves an up-to-date site
 alone. Updates require idle Asterisk and save the replaced files privately.
@@ -75,7 +75,7 @@ alone. Updates require idle Asterisk and save the replaced files privately.
 
 Install and start Asterisk with the stock module configuration and the
 PJSIP, AMI, AudioSocket, CDR and MixMonitor modules. Copy the built release,
-the private site YAML and a consistent SQLite backup. Adjust the SIP
+the private site YAML and a PostgreSQL dump. Adjust the SIP
 bind, advertised address, local network and handset ACL in the site YAML.
 Provision Bärbel's shared credentials and service separately. The
 Asterisk installer does not require a previous Bärbel dialplan.
@@ -85,7 +85,7 @@ From the unpacked release on that server:
 ```sh
 sudo install -D -m 0600 config/asterisk.yaml /etc/phone-assistant/asterisk.yaml
 sudo bin/asteriskconfig install /etc/phone-assistant/asterisk.yaml \
-  /var/lib/phone-assistant/users.sqlite3 config/asterisk \
+  "dbname=baerbel user=$SERVICE_USER" config/asterisk \
   "$(sudo mktemp -d /var/backups/baerbel-asterisk.XXXXXXXX)"
 ```
 

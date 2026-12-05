@@ -8,7 +8,9 @@ import Baerbel.Core.Routing (isE164)
 import Baerbel.Runtime.Config (readConfig)
 import Baerbel.Runtime.Effects (continue, mapResult)
 import Baerbel.Runtime.Error (ioResult)
-import Baerbel.Runtime.Storage (atomicWrite, databaseResult)
+import Baerbel.Runtime.Storage (atomicWrite)
+import Baerbel.Runtime.Store.Accounts (sipLines)
+import Baerbel.Runtime.Store.Database (withDatabase)
 import Control.Monad (filterM, unless, void, when)
 import Control.Monad.Trans.Except (ExceptT(..), except, runExceptT)
 import qualified Data.ByteString as Bytes
@@ -22,7 +24,6 @@ import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import qualified Data.Text.IO as Text
 import qualified Data.Yaml as Yaml
-import Database.SQLite.Simple (Only(..), query_, withConnection, withTransaction)
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory, removeFile, removeDirectoryRecursive)
 import System.Exit (ExitCode(..))
 import System.FilePath (replaceFileName, (</>))
@@ -34,20 +35,9 @@ readCallingCodes :: FilePath -> IO (Result CallingCodes)
 readCallingCodes templates = mapResult metadata (readConfig "phone_config" (replaceFileName templates "phone-numbers.json"))
   where metadata = maybe (Left (failure "phone_config_invalid")) Right . Map.lookup ("metadata" :: Text)
 
-readRoster :: CallingCodes -> FilePath -> IO (Result Roster)
-readRoster codes path = mapResult (buildRoster codes) (databaseResult "sip_database_unavailable" (withConnection path fetch))
-  where
-    fetch connection = withTransaction connection $ do
-      tables <- query_ connection "SELECT 1 FROM sqlite_master WHERE name='sip_outbound_credentials' AND type='table'"
-      portal <- query_ connection "SELECT 1 FROM sqlite_master WHERE name='web_registrations' AND type='table'"
-      let password = if null (tables :: [Only Int]) then "NULL"
-            else "(SELECT password FROM sip_outbound_credentials AS o WHERE o.number=s.number)"
-          dedicated = "SELECT users.id, users.phone, s.number, s.username, s.password," <> password
-            <> " FROM users LEFT JOIN pro_sip_accounts AS p ON p.user_id=users.id LEFT JOIN sip_accounts AS s ON s.number=p.number WHERE user_type='Pro'" <> unstaged
-          -- A paid Pro account waits for its number; once staged, its line is rendered for checking before activation.
-          unstaged = if null (portal :: [Only Int]) then "" else " AND NOT (p.number IS NULL AND EXISTS (SELECT 1 FROM web_registrations r WHERE r.phone=users.phone AND r.verified_at IS NOT NULL AND r.status='pending_provisioning'))"
-      (,) <$> query_ connection "SELECT s.number, s.username, s.password FROM shared_sip_accounts AS shared JOIN sip_accounts AS s ON s.number=shared.number WHERE shared.user_type='Standard'"
-          <*> query_ connection dedicated
+-- The schema ships next to the templates.
+readRoster :: CallingCodes -> Text -> FilePath -> IO (Result Roster)
+readRoster codes info templates = mapResult (buildRoster codes) (withDatabase info (replaceFileName templates "schema.sql") sipLines)
 
 buildRoster :: CallingCodes -> ([(Text, Text, Text)], [(Text, Text, Maybe Text, Maybe Text, Maybe Text, Maybe Text)]) -> Result Roster
 buildRoster codes ([(number, user, secret)], dedicated) = Roster <$> sip codes number user secret <*> (Map.fromList <$> traverse row dedicated)
@@ -73,11 +63,11 @@ data Plan = Plan
   {planDirectory :: FilePath, planFiles :: Map FilePath Text, planParents :: Map FilePath Bytes.ByteString
   , planEndpoints :: [String]}
 
-readPlan :: FilePath -> FilePath -> FilePath -> IO (Result Plan)
+readPlan :: FilePath -> String -> FilePath -> IO (Result Plan)
 readPlan config database templates = runExceptT $ do
   site <- ExceptT (readYaml config)
   codes <- ExceptT (readCallingCodes templates)
-  roster <- ExceptT (readRoster codes database)
+  roster <- ExceptT (readRoster codes (Text.pack database) templates)
   sources <- ExceptT (ioResult "asterisk_templates_unavailable" (readTemplates templates))
   files <- except (renderSite site roster sources)
   let accounts = proSip roster
@@ -100,7 +90,7 @@ completePlan root files wire endpoints = do
       | otherwise = Just new
       where new = Bytes8.pack (Text.unpack (wire name (Text.decodeLatin1 old)))
 
-preview :: FilePath -> FilePath -> FilePath -> FilePath -> IO (Result ())
+preview :: FilePath -> String -> FilePath -> FilePath -> IO (Result ())
 preview config database templates destination = readPlan config database templates >>= continue (savePlan destination)
 
 savePlan :: FilePath -> Plan -> IO (Result ())
@@ -117,7 +107,7 @@ saveBytes folder files = runExceptT $ do
 
 data InstallStatus = Updated | Current
 
-install :: FilePath -> FilePath -> FilePath -> FilePath -> IO (Result InstallStatus)
+install :: FilePath -> String -> FilePath -> FilePath -> IO (Result InstallStatus)
 install config database templates backup = readPlan config database templates >>= continue (applyPlan backup)
 
 applyPlan :: FilePath -> Plan -> IO (Result InstallStatus)

@@ -14,6 +14,7 @@ spec = describe "core module boundary" $ do
     filter (not . placed) files `shouldBe` []
   it "keeps Core free of runtime dependencies and effect capabilities" checkCore
   it "reads configuration only in Core parsers and the loader" checkRuntime
+  it "keeps database access in the store modules" checkStore
   it "rejects runtime and unreviewed external imports" $ do
     violations [] "import Baerbel.Runtime.HTTP" `shouldBe` ["import Baerbel.Runtime.HTTP"]
     violations [] "import qualified Data.Text.IO as Text" `shouldBe` ["import Data.Text.IO", "IO"]
@@ -42,6 +43,12 @@ checkRuntime = do
   checkFiles (filter (`elem` lookups) . tokens) (filter (/= "src/Baerbel/Runtime/Config.hs") files)
   where
     lookups = ["rule", "ruleSection", "setting", "requiredSetting", "booleanSetting", "integerSetting", "numericSetting", "toolDefinitions"]
+
+-- Only Runtime.Store talks to the database.
+checkStore :: Expectation
+checkStore = do
+  files <- sourceFiles "src"
+  checkFiles (filter ("Database." `isPrefixOf`) . imports . tokens) (filter (not . ("src/Baerbel/Runtime/Store/" `isPrefixOf`)) files)
 
 checkFiles :: (String -> [String]) -> [FilePath] -> Expectation
 checkFiles issues files = do

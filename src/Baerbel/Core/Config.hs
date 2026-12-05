@@ -58,7 +58,7 @@ withToolSettings global configs = global {globalRules = rules, globalTools = too
     rules = Map.insert "providers" (toJSON <$> providers) (globalRules global)
 
 data Installation = Installation
-  { installationEnvironment :: Map Text Text, installationDatabase :: FilePath }
+  { installationEnvironment :: Map Text Text, installationDatabase :: Text }
   deriving (Generic)
 
 instance FromJSON Installation where

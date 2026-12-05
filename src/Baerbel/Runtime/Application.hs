@@ -21,14 +21,14 @@ import Baerbel.Core.Server ( ServerRules(..), serverRules )
 import Baerbel.Core.Services ( ServiceRules, serviceRules )
 import Baerbel.Core.SMS ( Gateway(..), addressed, gateway )
 import Baerbel.Core.Wording ( Wording(..) )
-import Baerbel.Runtime.SMS ( withAccountSMS )
+import Baerbel.Runtime.SMS ( accountSMS )
 import Baerbel.Runtime.Server
     ( ServerConfig(..), CallHandler, serve )
 import Baerbel.Runtime.Services
     ( Services(..), withServices, checkServices, emailContactSearch )
 import Baerbel.Runtime.Session ( ownerSession )
-import Baerbel.Runtime.Storage (AccountStore(..))
-import Baerbel.Runtime.UserDatabase (readAccounts)
+import Baerbel.Runtime.Store.Accounts (readAccounts)
+import Baerbel.Runtime.Store.Database (AccountStore(..), Database)
 import Baerbel.Runtime.Usage (meterReport, meteredCall)
 import Baerbel.Runtime.Speech ( withResampler, resample )
 import Baerbel.Runtime.Telephony
@@ -88,7 +88,7 @@ withNotifications smsGate store call output action
     sender <- newRawSender
     let events messages = withAccountEvents (eventRules wording) output messages (Text.unpack (eventsFile account)) store (action (Just messages))
         messageService sms = withMessages (messageRules wording) output sms events
-    withAccountSMS (gatewayRules smsGate) (addressed smsGate (mobile account)) sender store messageService
+    messageService (accountSMS (gatewayRules smsGate) (addressed smsGate (mobile account)) sender store)
   where
   account = callAccount call
   wording = callWording call
@@ -109,7 +109,7 @@ withHandlers calling output action = do
       owner latest services = ownerSession latest services (output "owner") ownerRegistry handoffs
   action incoming owner
 
-checkAccounts :: Settings -> FilePath -> Map Text Subscriber -> IO (Result ())
+checkAccounts :: Settings -> Database -> Map Text Subscriber -> IO (Result ())
 checkAccounts shared database accounts = Effects.continue checkAll ((,) <$> serviceRules shared <*> parseCallRules shared)
   where
     checkAll (rules, _) = Effects.runAll (check rules) (Map.toList accounts)
@@ -117,7 +117,7 @@ checkAccounts shared database accounts = Effects.continue checkAll ((,) <$> serv
 
 data AccountCalls = AccountCalls {ownerCall :: CallHandler, publicCall :: Maybe CallHandler}
 
-runAccounts :: Settings -> FilePath -> Map Text Subscriber -> IO (Result ())
+runAccounts :: Settings -> Database -> Map Text Subscriber -> IO (Result ())
 runAccounts shared database accounts = Effects.continue start configured
   where
     configured = (,,,,) <$> serverRules shared <*> parseCallRules shared <*> mailConfig shared <*> serviceRules shared <*> gateway shared
@@ -135,7 +135,7 @@ runAccounts shared database accounts = Effects.continue start configured
 
 type Subscribers = IO (Result (Map Text Subscriber))
 
-withAccounts :: Maybe Mail -> FilePath -> ServiceRules -> CallRules -> Gateway -> Subscribers -> Report -> [(Text, Subscriber)] -> Map Text AccountCalls -> (Map Text AccountCalls -> IO (Result ())) -> IO (Result ())
+withAccounts :: Maybe Mail -> Database -> ServiceRules -> CallRules -> Gateway -> Subscribers -> Report -> [(Text, Subscriber)] -> Map Text AccountCalls -> (Map Text AccountCalls -> IO (Result ())) -> IO (Result ())
 withAccounts _ _ _ _ _ _ _ [] prepared action = action prepared
 withAccounts mail database rules calling smsGate current output ((ident, sub) : rest) prepared action =
   withNotifications smsGate store (accountCall calling account) output handlers
@@ -162,7 +162,7 @@ findSubscriber :: Text -> Map Text Subscriber -> Result AccountConfig
 findSubscriber ident accounts = maybe rejected (Right . subscriberConfig) (Map.lookup ident accounts)
   where rejected = Left (failure "account_call_not_permitted")
 
-startAccounts :: ServerRules -> FilePath -> ServiceRules -> CallRules -> Subscribers -> Report -> AccountIngress -> OutboundCalls -> Map Text AccountCalls -> IO (Result ())
+startAccounts :: ServerRules -> Database -> ServiceRules -> CallRules -> Subscribers -> Report -> AccountIngress -> OutboundCalls -> Map Text AccountCalls -> IO (Result ())
 startAccounts server database rules calling current output ingress calls accounts = serveReported output configured
   where
     owner ident socket = do

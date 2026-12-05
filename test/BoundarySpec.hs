@@ -5,7 +5,7 @@ import Baerbel.Core.Error (Result)
 import Baerbel.Core.Events (Event(..), EventRules, parseEvent)
 import Baerbel.Core.HTTP (Response(..))
 import Baerbel.Core.JSON (jsonOptions)
-import Baerbel.Runtime.Ledger (withLedger, durable, lookupExisting)
+import Baerbel.Runtime.Ledger (accountLedger, durable, lookupExisting)
 import Baerbel.Runtime.SMS
 import Baerbel.Core.Speech (splitFrames)
 import Baerbel.Runtime.VAD (withVAD, isSpeech, resetVAD)
@@ -18,9 +18,8 @@ import Data.IORef (newIORef, modifyIORef', readIORef)
 import Data.Text (Text)
 import qualified Data.Text.Encoding as Text
 import GHC.Generics (Generic)
-import System.FilePath ((</>))
-import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
+import TestDatabase (withTestAccount)
 
 data SMSCase = SMSCase {smsCaseInput :: Text, smsCaseOutput :: Maybe Text} deriving (Generic)
 instance FromJSON SMSCase where parseJSON = genericParseJSON (jsonOptions 7)
@@ -81,38 +80,36 @@ withSMSFixture :: Delivery -> (SMS -> Data.IORef.IORef Int -> IO ()) -> IO ()
 withSMSFixture status action = withSettings $ \settings -> expectResult prepare (rule settings "sms" "transport")
   where
   credentials = SMSCredentials "+441234567890" "synthetic" "+447700900123"
-  prepare rules = withSystemTempDirectory "baerbel-sms" $ \directory -> do
+  prepare rules = withTestAccount $ \store _ -> do
     count <- newIORef 0
-    let path = directory </> "sms.sqlite3"
-        response | status == Failed = Response 200 [] "ERR: rejected"
+    let response | status == Failed = Response 200 [] "ERR: rejected"
                  | otherwise = Response 502 [] ""
         sender _ = modifyIORef' count (+ 1) >> pure (Right response)
-    result <- withSMS rules credentials sender path (\sms -> action sms count >> pure (Right ()))
-    result `shouldBe` Right ()
+    action (accountSMS rules credentials sender store) count
 
 unicodeReceipt :: IO ()
-unicodeReceipt = withSystemTempDirectory "baerbel-ledger" $ \directory -> do
-  let path = directory </> "sends.sqlite3"
+unicodeReceipt = withTestAccount $ \store _ -> do
+  let ledger = accountLedger store "gmail"
       arguments = object ["subject" .= ("Bärbel 😀" :: Text)]
       receipt = object ["status" .= ("ok" :: Text), "text" .= ("Grüße 😀" :: Text)]
       duplicate = object ["status" .= ("ok" :: Text), "text" .= ("Grüße 😀" :: Text), "duplicate" .= True]
-  saved <- withLedger path (\ledger -> durable ledger "test-1" "gmail_send" arguments (pure (Right receipt)))
+  saved <- durable ledger "test-1" "gmail_send" arguments (pure (Right receipt))
   saved `shouldBe` Right receipt
-  loaded <- withLedger path (\ledger -> lookupExisting ledger "test-1" "gmail_send" arguments)
+  loaded <- lookupExisting ledger "test-1" "gmail_send" arguments
   loaded `shouldBe` Right (Just duplicate)
 
 interruptedReservation :: IO ()
-interruptedReservation = withSystemTempDirectory "baerbel-interrupted" $ \directory -> do
-  let path = directory </> "sends.sqlite3"
+interruptedReservation = withTestAccount $ \store _ -> do
+  let ledger = accountLedger store "gmail"
       arguments = object []
   started <- newEmptyMVar
   blocked <- newEmptyMVar
   count <- newIORef (0 :: Int)
   let operation = modifyIORef' count (+ 1) >> putMVar started () >> takeMVar blocked
-  task <- async (withLedger path (\ledger -> durable ledger "test-2" "gmail_send" arguments operation))
+  task <- async (durable ledger "test-2" "gmail_send" arguments operation)
   takeMVar started
   cancel task
-  replay <- withLedger path (\ledger -> durable ledger "test-2" "gmail_send" arguments operation)
+  replay <- durable ledger "test-2" "gmail_send" arguments operation
   let expected = object ["status" .= ("unknown" :: Text), "error" .= ("send_in_progress_or_interrupted" :: Text), "retry_safe" .= False, "duplicate" .= True]
   replay `shouldBe` Right expected
   readIORef count `shouldReturn` 1

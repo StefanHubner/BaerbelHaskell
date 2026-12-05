@@ -8,9 +8,9 @@ import Baerbel.Core.OAuth (checkCredentials, validateCredentials)
 import Baerbel.Core.Services (Google(..), googleAccount, googleRequirements)
 import Baerbel.Runtime.Effects (continue)
 import Baerbel.Runtime.HTTP (RawSend)
-import Baerbel.Runtime.PortalStore
-import Baerbel.Runtime.Storage (AccountStore(..))
-import Baerbel.Runtime.UserDatabase (googleClients, googleCredentials, saveGoogleCredentials)
+import Baerbel.Runtime.Store.Portal
+import Baerbel.Runtime.Store.Database (AccountStore(..), Database)
+import Baerbel.Runtime.Store.Accounts (googleClients, googleCredentials, saveGoogleCredentials)
 import Control.Monad.Trans.Except (ExceptT(..), except, runExceptT)
 import Data.Aeson (Value, object, (.=))
 import Data.ByteString (ByteString)
@@ -27,7 +27,7 @@ import qualified Data.Text.Encoding as T
 services :: [Text]
 services = ["gmail", "calendar", "contacts"]
 
-serviceStatuses :: PortalConfig -> FilePath -> WebSession -> IO (Result Value)
+serviceStatuses :: PortalConfig -> Database -> WebSession -> IO (Result Value)
 serviceStatuses conf db session = enterpriseUserFor db session >>= continue render
   where
     render (ident, pin) = runExceptT (statuses (AccountStore db ident) pin)
@@ -46,7 +46,7 @@ serviceStatuses conf db session = enterpriseUserFor db session >>= continue rend
 
 data PortalClient = PortalClient DesktopClient ByteString
 
-portalClient :: PortalConfig -> FilePath -> Text -> IO (Result PortalClient)
+portalClient :: PortalConfig -> Database -> Text -> IO (Result PortalClient)
 portalClient conf db origin
   | T.null ident && T.null secret && loopback origin = do
       stored <- googleClients db
@@ -67,14 +67,14 @@ loopback origin = case T.stripPrefix "http://127.0.0.1:" origin of
   Just port -> not (T.null port) && T.all isDigit port
   Nothing -> False
 
-googleConfigured :: PortalConfig -> FilePath -> Text -> IO Bool
+googleConfigured :: PortalConfig -> Database -> Text -> IO Bool
 googleConfigured conf db origin = either (const False) (const True) <$> portalClient conf db origin
 
 desktopCallback :: Text -> Query -> Bool
 desktopCallback origin query = loopback origin && any ((== "state") . fst) query && any result query
   where result (key, _) = key == "code" || key == "error"
 
-startGoogle :: PortalConfig -> FilePath -> Text -> WebSession -> Int -> Text -> Text -> Text -> IO (Result Text)
+startGoogle :: PortalConfig -> Database -> Text -> WebSession -> Int -> Text -> Text -> Text -> IO (Result Text)
 startGoogle conf db origin session now name state verifier = runExceptT $ do
   (user, _) <- ExceptT (enterpriseUserFor db session)
   PortalClient client path <- ExceptT (portalClient conf db origin)
@@ -89,7 +89,7 @@ startGoogle conf db origin session now name state verifier = runExceptT $ do
     oauth = portalGoogle conf
     authorization = googleAuthorization oauth
 
-finishGoogle :: IO RawSend -> PortalConfig -> FilePath -> Text -> WebSession -> Int -> ByteString -> Query -> IO (Result ())
+finishGoogle :: IO RawSend -> PortalConfig -> Database -> Text -> WebSession -> Int -> ByteString -> Query -> IO (Result ())
 finishGoogle sender conf db origin session now path query = runExceptT $ do
   (user, _) <- ExceptT (enterpriseUserFor db session)
   PortalClient client expectedPath <- ExceptT (portalClient conf db origin)

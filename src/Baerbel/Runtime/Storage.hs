@@ -1,16 +1,12 @@
-module Baerbel.Runtime.Storage (AccountStore(..), databaseResult, withDatabase, withUserDatabase, withAccountDatabase, privateFile, atomicWrite) where
+module Baerbel.Runtime.Storage (privateFile, atomicWrite) where
 
 import Baerbel.Runtime.Error
     ( Failure(..), Result, failure, ioResult )
-import Control.Exception ( bracket, finally, try )
+import Control.Exception ( bracket, finally )
 import Control.Monad ( unless )
-import Data.Text ( Text )
-import Database.SQLite.Simple
-    ( Connection, SQLError, open, close, execute_ )
 import System.Directory
     ( createDirectoryIfMissing,
       doesDirectoryExist,
-      doesFileExist,
       renameFile,
       removeFile )
 import System.FilePath ( takeDirectory )
@@ -33,38 +29,7 @@ import System.Posix.Unistd ( fileSynchronise )
 import System.Posix.User ( getEffectiveUserID )
 import qualified Data.ByteString as Bytes ( ByteString, hPut )
 import qualified Baerbel.Runtime.Effects as Effects
-    ( continue, mapResult, attempt )
-
-data AccountStore = AccountStore {accountStorePath :: FilePath, accountStoreId :: Text}
-
-withUserDatabase :: Text -> FilePath -> (Connection -> IO (Result a)) -> IO (Result a)
-withUserDatabase code path action = do
-  present <- ioResult code (doesFileExist path)
-  Effects.continue openExisting present
-  where
-    openExisting False = pure (Left (failure code))
-    openExisting True = withDatabase code path (\connection -> do
-      execute_ connection "PRAGMA foreign_keys=ON"
-      execute_ connection "PRAGMA synchronous=FULL"
-      action connection)
-
-withAccountDatabase :: Text -> AccountStore -> (Connection -> IO (Result a)) -> IO (Result a)
-withAccountDatabase code = withUserDatabase code . accountStorePath
-
--- Filesystem and SQL exceptions end at this boundary; cancellation passes through.
-databaseResult :: Text -> IO a -> IO (Result a)
-databaseResult code operation = Effects.mapResult convert (ioResult code (try operation))
-  where
-  convert :: Either SQLError a -> Result a
-  convert = either (const (Left (failure code))) Right
-
-withDatabase :: Text -> FilePath -> (Connection -> IO (Result a)) -> IO (Result a)
-withDatabase code path action = do
-  checked <- privateFile path
-  Effects.continue (const opened) checked
-  where
-  opened = Effects.mapResult id (databaseResult code (bracket (open path) close run))
-  run connection = execute_ connection "PRAGMA busy_timeout=5000" >> action connection
+    ( continue, attempt )
 
 privateFile :: FilePath -> IO (Result ())
 privateFile path = Effects.attempt "private_file_unavailable" prepare

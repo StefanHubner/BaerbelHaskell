@@ -23,7 +23,7 @@ data PortalConfig = PortalConfig
   , portalVoices :: [LiveVoice], portalLanguages :: [LiveLanguage], portalEmails :: PortalEmails
   , portalCodeText :: Text, portalValidator :: NumberValidator, portalGateway :: Gateway, portalPin :: PinSms
   , portalTelephony :: TelephonyConfig, portalGoogle :: Google, portalOrigin :: Text, portalPort :: Int, portalLimits :: Limits
-  , portalCodeRing :: Int }
+  , portalCodeRing :: Int, portalTrace :: FilePath }
 
 -- A shared layout and one template per occasion.
 data PortalEmails = PortalEmails
@@ -39,7 +39,7 @@ parsePortal settings = PortalConfig (value "PHONE_ASSISTANT_PORTAL_ADMINS") (val
   <*> portal "reserved_email_usernames" <*> voices <*> rule settings "live" "languages" <*> emails
   <*> rule settings "portal_sms" "verification" <*> numberValidator settings <*> gateway settings <*> pinSms settings
   <*> telephonyConfiguration settings <*> google settings <*> pure (value "PHONE_ASSISTANT_PORTAL_ORIGIN")
-  <*> portal "port" <*> portal "limits" <*> portal "codeRingSeconds"
+  <*> portal "port" <*> portal "limits" <*> portal "codeRingSeconds" <*> portal "trace"
   where
     value = setting settings
     portal, email :: FromJSON a => Text -> Result a

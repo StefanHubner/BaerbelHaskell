@@ -7,10 +7,9 @@ import Baerbel.Runtime.Accounts (issuePin, connectGoogle, loadInstallation)
 import Baerbel.Runtime.Application (checkAccounts, runAccounts)
 import Baerbel.Runtime.CLI (runProgram, rejected)
 import Baerbel.Runtime.Config (mergeConfig, portalPort)
-import Baerbel.Runtime.Effects (continue)
 import Baerbel.Runtime.Portal (activatePro, preparePro, runPortal)
-import Baerbel.Runtime.Storage (AccountStore(..))
-import Baerbel.Runtime.UserDatabase (enableEnterprise, saveOutboundSip)
+import Baerbel.Runtime.Store.Accounts (enableEnterprise, saveOutboundSip)
+import Baerbel.Runtime.Store.Database (AccountStore(..), Database)
 import Control.Exception (bracket)
 import Data.Map.Strict (Map)
 import Data.Text (Text, pack)
@@ -38,11 +37,11 @@ run ["--portal-port", path] = portalPort path >>= either rejected print
 run [path] = start path
 run _ = putStrLn "Usage: phone-assistant-server [--check] CONFIG | --portal CONFIG FRONTEND | --stage-pro CONFIG REGISTRATION DID SIP_FILE | --activate-pro CONFIG REGISTRATION | --enable-enterprise CONFIG ACCOUNT | --set-outbound-sip CONFIG ACCOUNT | --issue-pin CONFIG ACCOUNT | --connect-google CONFIG ACCOUNT SERVICE TOKEN_FILE | --merge-config RELEASE INSTALLED TARGET | --portal-port CONFIG" >> exitFailure
 
-configureOutboundSip :: FilePath -> Text -> IO (Result ())
-configureOutboundSip path ident = do
+configureOutboundSip :: Database -> Text -> IO (Result ())
+configureOutboundSip database ident = do
   password <- bracket (hGetEcho stdin) (hSetEcho stdin) (const hidden)
   hPutStrLn stderr ""
-  saveOutboundSip (AccountStore path ident) password
+  saveOutboundSip (AccountStore database ident) password
   where
     hidden = do
       hSetEcho stdin False
@@ -50,7 +49,7 @@ configureOutboundSip path ident = do
       hFlush stderr
       Text.getLine
 
-portalAction :: FilePath -> (Settings -> FilePath -> IO (Result ())) -> String -> IO ()
+portalAction :: FilePath -> (Settings -> Database -> IO (Result ())) -> String -> IO ()
 portalAction path action message = configure path (\(settings, database, _) -> action settings database) >>= report message
 
 check :: FilePath -> IO ()
@@ -60,8 +59,8 @@ check path = configure path (\(settings, database, accounts) -> checkAccounts se
 start :: FilePath -> IO ()
 start path = configure path (\(settings, database, accounts) -> runAccounts settings database accounts) >>= report ""
 
-configure :: FilePath -> ((Settings, FilePath, Map Text Subscriber) -> IO (Result ())) -> IO (Result ())
-configure path action = loadInstallation path >>= continue action
+configure :: FilePath -> ((Settings, Database, Map Text Subscriber) -> IO (Result ())) -> IO (Result ())
+configure = loadInstallation
 
 report :: String -> Result () -> IO ()
 report "" = either rejected pure

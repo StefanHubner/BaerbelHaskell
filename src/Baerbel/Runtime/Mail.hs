@@ -12,10 +12,11 @@ import Baerbel.Runtime.InboundMime (TextPart(PlainText), withMimeReader)
 import Baerbel.Runtime.Logging (Report)
 import Baerbel.Runtime.MailAWS
 import Baerbel.Runtime.MailTasks (AccountCall, ContactLookup, PhoneTask(..), emailCommand, messageText, phoneCommand)
-import Baerbel.Runtime.MailStore
+import Baerbel.Runtime.Store.Mail
+import Baerbel.Runtime.Store.Portal (initializePortal)
 import Baerbel.Runtime.OutboundCall (PlaceCall)
 import Baerbel.Runtime.Provider (Execute)
-import Baerbel.Runtime.Storage (AccountStore(..))
+import Baerbel.Runtime.Store.Database (AccountStore(..), Database)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (atomically, modifyTVar', newTQueueIO, newTVarIO, readTQueue, stateTVar, writeTQueue)
@@ -33,13 +34,13 @@ data Mail = Mail
   , mailDelegate :: PhoneTask -> IO ()
   }
 
-withMail :: Maybe MailConfig -> FilePath -> Report -> PlaceCall -> AccountCall -> ContactLookup -> (Maybe Mail -> IO a) -> IO a
+withMail :: Maybe MailConfig -> Database -> Report -> PlaceCall -> AccountCall -> ContactLookup -> (Maybe Mail -> IO a) -> IO a
 withMail Nothing _ _ _ _ _ action = action Nothing
-withMail (Just conf) path report place callFor contacts action = withMimeReader (either stopped initialize)
+withMail (Just conf) database report place callFor contacts action = withMimeReader (either stopped initialize)
   where
     MailConfig domain bucket region queue limit keys target names taskLimit phoneLimit = conf
     initialize parse = do
-      initialized <- initializeMail path
+      initialized <- initializePortal database
       either stopped (const start) initialized
       where
         start = do
@@ -58,15 +59,15 @@ withMail (Just conf) path report place callFor contacts action = withMimeReader 
       either (\err -> report "phone_task_failed" ["error" .= failureCode err]) (const (report "phone_task_finished" [])) result
     pruneAndPoll aws send parse = do
       now <- getCurrentTime
-      pruned <- pruneMail path now
+      pruned <- pruneMail database now
       let index time message = do
-            indexed <- indexMail path domain time message
+            indexed <- indexMail database domain time message
             dispatched <- continue (dispatch time message) indexed
             continue (\count -> fmap (fmap (const count)) (forwardMail aws parse message)) dispatched
           dispatch time message count
             | count == 0 = pure (Right count)
             | otherwise = do
-                let command = emailCommand callFor contacts path domain limit report send aws place parse time message
+                let command = emailCommand callFor contacts database domain limit report send aws place parse time message
                     deadline = failure "mail_task_deadline"
                 fmap (fmap (const count)) (within deadline (secondsToMicros taskLimit) command)
       continue (const (pollMail aws bucket index report)) pruned

@@ -11,7 +11,7 @@ The core receives immutable values: decoded events, state snapshots, settings, t
 | Telephony and public screening | AudioSocket/AMI values, canonical number validation, routing, ownership decisions, call transitions and restricted session configuration. | Listeners, native channel checks, dialing, media pause/reattachment and restricted session execution. |
 | Personal integrations | Typed requests, provider result parsing, pagination, reference selection and profile transitions. | Authenticated requests, call-local caches and durable side effects. |
 | Notes, messages and call completion | Transcript selection, delivery/result interpretation, note/PIN/end-call decisions and event cursors. | Archive reads, encoding, delivery workers, PIN input, farewell playback and hangup. |
-| Persistence, authorization and shared support | Failure values, JSON codecs, request/receipt types, timestamps and metrics calculations. | Private files, SQLite transactions, token refresh, consent, logging, deadlines and cleanup. |
+| Persistence, authorization and shared support | Failure values, JSON codecs, request/receipt types, timestamps and metrics calculations. | Private files, PostgreSQL transactions, token refresh, consent, logging, deadlines and cleanup. |
 
 These are feature modules, not one large core module. For example, `Core.Live` owns `ToolState` and `stepTools`; `Runtime.Live` owns `Media`, connections and queues. `Core.Profile` owns `ProfileState` and `transition`; `Runtime.Profile` owns the `ProfileStore` capability and invokes it. `Core.HTTP` defines request/response values, while `Runtime.HTTP` sends requests. `Core.AMI` defines messages and channels, allowing pure call-state logic to avoid importing the AMI connection implementation.
 
@@ -25,7 +25,7 @@ Production speech uses Live only. The unused STT/chat/TTS pipeline is removed; s
 
 The deployed configuration selects backend `gpt-6.2-sol`, reasoning effort `low` and service tier `priority` (Fast) in `session.delegation.responses`; the Live speech model remains unchanged. Restricted sessions use the same backend settings with their existing restricted tools. Announcements retain client delegation. A focused target Live check verified two completed backend responses and an exact synthetic tool round trip; the provider reported `fast` for the requested `priority` tier. This is functionality evidence, not a latency benchmark.
 
-Account routing resolves a registered phone to one user and its Standard or Pro type. The production configuration puts shared policy and credentials in `/etc/phone-assistant/global.yaml`. One private SQLite database holds users, preferences and PIN hashes, normalized OAuth clients and account grants, individual memory entries, delivery receipts and event cursors. User-scoped keys and foreign keys separate these resources. Google tools are instantiated only for services the selected user has connected; each connection owns its in-memory refresh cache.
+Account routing resolves a registered phone to one user and its Standard or Pro type. The production configuration puts shared policy and credentials in `/etc/phone-assistant/global.yaml`. One PostgreSQL database holds users, preferences and PIN hashes, normalized OAuth clients and account grants, individual memory entries, delivery receipts and event cursors. User-scoped keys and foreign keys separate these resources. Google tools are instantiated only for services the selected user has connected; each connection owns its in-memory refresh cache.
 
 The shared telephone number serves Standard accounts after matching the registered caller number. Asterisk asks Bärbel to look up the phone through local FastAGI and marks the accepted channel with its account ID. The existing per-call PIN gate still applies to protected Gmail tools. A dedicated number routes its Pro owner through the same check and other calls into restricted screening. Asterisk authenticates the shared number and Bristol on separate SIP endpoints. Bristol is selected by the called To number and restricted to A&A source addresses. Asterisk supplies an account ID for screening, handoff announcements and the optional trusted handset. The runtime verifies the account against the matched AMI channel before picking the account's services, storage or managed audio registry. Telematica remains an Asterisk carrier binding. The running dialplan supports one dedicated number and the existing optional handset. See [configuration reference](configuration.md) for file locations and ownership.
 
@@ -61,7 +61,7 @@ The shared `phone.tool` log projection includes the tool failure code alongside 
 
 ## Persistence
 
-The production SQLite database holds each account's Google connections,
+The production PostgreSQL database holds each account's Google connections,
 memory entries, Gmail and Calendar receipts, SMS receipts and PBX event
 cursor. Every row for these resources is scoped by account ID. A
 reservation is written before a side effect. A duplicate returns the
@@ -76,7 +76,7 @@ The VAD remainder and bounded transcript history are retained in memory.
 
 Windguru forecast parsing uses timestamps to address readings. A forecast array must cover every timestamp; trailing readings with no timestamp are ignored, while short arrays remain invalid. Saved-set results retain each member's independent provider failure, so one failed member does not hide available forecasts. The target checks and corrective release activation are recorded in [live-checks.md](live-checks.md#production-incidents-under-investigation).
 
-The `asteriskconfig` installer joins SIP accounts in SQLite with the
+The `asteriskconfig` installer joins SIP accounts in PostgreSQL with the
 private site YAML and reusable PBX templates to render the files in
 `/etc/asterisk/phone-assistant/`. It attaches the relevant stock module
 includes, preserving existing administrator settings. Each Pro account
@@ -103,7 +103,7 @@ The shared HTTP manager disables automatic request replay and environment proxie
 - `Runtime.Effects` centralizes failure dispatch, pure result mapping, short-circuit action folds, operational exception boundaries, resource cleanup and deadline failures. Its execution functions retain explicit `IO` types. `Core.Concurrent` supplies pure elapsed-time/frame-delay calculations; `Runtime.Concurrent` owns waits and commits pure MVar transitions.
 - `Core.JSON` centralizes typed codecs, strict argument parsing and optional event-field extraction. `Core.Protocol` builds protocol envelopes. Runtime transport modules serialize and send those values.
 - Core cache rules and projections are distinct from `Runtime.Cache` memoization. Credentials are cached at account scope; provider references and owner addresses are cached at call scope. Contacts warm-up retains serialized initialization and retry-after-failure behavior.
-- Core profile, ledger and SMS functions compute values and reservation decisions. `Runtime.Storage` owns private-file and atomic-write mechanics; runtime ledger/SMS modules retain their existing SQLite transaction boundaries and distinct receipt schemas.
+- Core profile, ledger and SMS functions compute values and reservation decisions. `Runtime.Storage` owns private-file and atomic-write mechanics. Only `Runtime.Store.*` touches the database: one pool, one serializable transaction helper and Beam queries per area.
 - Core MIME, mail-content and encoder preparation handle immutable message data. Runtime charset conversion and encoding own native resources and the ffmpeg process. Valid UTF-8 and literal header text need no converter; stateful legacy codecs and malformed Unicode replacement retain their boundary behavior.
 
 Tool payloads are decoded at their input boundary into typed commands and prepared requests. Calendar dates, Maps requests, Windguru windows and recording intervals are prepared once and reused by the effectful steps. Help is a pure value computed when the call's available tools are assembled; it has no internal tool-name or unused-argument checks. Internal direct-call modes, hangup reasons and end-call reasons are algebraic data types.

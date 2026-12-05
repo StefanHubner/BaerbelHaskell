@@ -13,8 +13,8 @@ import Baerbel.Runtime.HTTP (newRawSender)
 import Baerbel.Core.Protocol (applyInstructions)
 import Baerbel.Core.SMS (Delivery(Sent, Uncertain), Gateway(..), PinSms(..), addressed, classify, pinSms, smsRequest)
 import Baerbel.Runtime.OAuth (loadCredentials)
-import Baerbel.Runtime.Storage (AccountStore(..))
-import Baerbel.Runtime.UserDatabase (initializeAccounts, readAccounts, saveGoogleCredentials, updatePin)
+import Baerbel.Runtime.Store.Accounts (readAccounts, saveGoogleCredentials, updatePin)
+import Baerbel.Runtime.Store.Database (AccountStore(..), Database, withDatabase)
 import Baerbel.Core.Services (google, googleAccount, googleRequirements)
 
 import Baerbel.Runtime.Telephony (agiCommand, agiSession, routeHome)
@@ -30,23 +30,27 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text.Encoding as Text
 import Network.Socket (Socket)
+import System.FilePath (replaceFileName)
 
-loadInstallation :: FilePath -> IO (Result (Settings, FilePath, Map Text Subscriber))
-loadInstallation path = loadGlobal path >>= continue configure
+type Installed = (Settings, Database, Map Text Subscriber)
+
+loadInstallation :: FilePath -> (Installed -> IO (Result a)) -> IO (Result a)
+loadInstallation path action = loadGlobal path >>= continue configure
   where
-    configure global = maybe missing (installedAccounts path (global {globalInstallation = Nothing})) (globalInstallation global)
+    configure global = maybe missing (\installation -> installedAccounts path (global {globalInstallation = Nothing}) installation action) (globalInstallation global)
     missing = pure (Left (failure "installation_required"))
 
--- The shared settings, the user database and every account's validated settings.
-installedAccounts :: FilePath -> Global -> Installation -> IO (Result (Settings, FilePath, Map Text Subscriber))
-installedAccounts path global installation = runExceptT $ do
-  ExceptT (initializeAccounts database)
-  accounts <- ExceptT (readAccounts database)
-  subscribers <- except (accountSettings global values accounts)
-  ready <- ExceptT (fmap sequenceA (traverse prepare subscribers))
-  pure (resolveSettings global (User values), database, ready)
+-- The shared settings, the user database and every account's validated settings. The schema ships next to the
+-- configuration.
+installedAccounts :: FilePath -> Global -> Installation -> (Installed -> IO (Result a)) -> IO (Result a)
+installedAccounts path global installation action = withDatabase (installationDatabase installation) schema load
   where
-    database = installationDatabase installation
+    schema = replaceFileName path "schema.sql"
+    load database = runExceptT $ do
+      accounts <- ExceptT (readAccounts database)
+      subscribers <- except (accountSettings global values accounts)
+      ready <- ExceptT (fmap sequenceA (traverse prepare subscribers))
+      ExceptT (action (resolveSettings global (User values), database, ready))
     values = installationEnvironment installation
     validate settings = continue (validatePaths path path) (validateSettings settings)
     prepare sub = fmap (>>= subscriber (subscriberAccount sub)) (validate (subscriberSettings sub))
@@ -112,9 +116,7 @@ denied :: Result a
 denied = Left (failure "account_authentication_failed")
 
 withAccount :: FilePath -> Text -> (AccountStore -> Subscriber -> IO (Result ())) -> IO (Result ())
-withAccount globalPath ident action = do
-  loaded <- loadInstallation globalPath
-  continue (uncurry action) (loaded >>= selected)
+withAccount globalPath ident action = loadInstallation globalPath (continue (uncurry action) . selected)
   where
     selected (_, database, subscribers) = case Map.lookup ident subscribers of
       Just sub -> Right (AccountStore database ident, sub)

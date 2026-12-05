@@ -1,6 +1,6 @@
 # Architecture source
 
-The diagram shows the live Asterisk YAML and SQLite-backed SIP layout
+The diagram shows the live Asterisk YAML and PostgreSQL-backed SIP layout
 activated at 2026-11-25T22:58:48Z. The loaded FastAGI listener matched both
 users. A repeat `make config` left Asterisk and Bärbel on the same
 processes while archiving the superseded inputs. See the [migration
@@ -26,4 +26,4 @@ The account deployment adds a shared Standard entry number and a dedicated Pro r
 
 The Bristol correction gives the shared number and dedicated Pro number separate Asterisk SIP credentials. The routing trace records only the selected route and outcome.
 
-The `asteriskconfig` installer combines the private site YAML, checked-in Asterisk templates and SIP account rows in SQLite. It applies generated files and module includes to an existing or stock Asterisk installation. The site YAML, shared instructions and tool catalogue are installed beside `global.yaml` under `/etc/phone-assistant/`.
+The `asteriskconfig` installer combines the private site YAML, checked-in Asterisk templates and SIP account rows in PostgreSQL. It applies generated files and module includes to an existing or stock Asterisk installation. The site YAML, shared instructions and tool catalogue are installed beside `global.yaml` under `/etc/phone-assistant/`.

@@ -14,20 +14,21 @@ import Baerbel.Core.PortalConfig
 import Baerbel.Core.Protocol (applyInstructions)
 import Baerbel.Core.SMS (Delivery(..), Gateway(..), addressed, classify, deliveryText, smsRequest)
 import Baerbel.Runtime.Accounts (issueAccountPin, randomDigits)
-import Baerbel.Runtime.AddressBook (deleteContact, listContacts, saveContacts)
+import Baerbel.Runtime.Store.AddressBook (deleteContact, listContacts, saveContacts)
 import Baerbel.Runtime.Effects (continue)
 import Baerbel.Runtime.Error (ioResult)
 import Baerbel.Runtime.HTTP (RawSend, newRawSender)
 import Baerbel.Runtime.Logging (Report, withLogging)
 import Baerbel.Runtime.Payments (closeAccount, paymentProgress, settleSubscription, startCheckout)
 import Baerbel.Runtime.PortalGoogle
-import Baerbel.Runtime.PortalStore
+import Baerbel.Runtime.Store.Portal
 import Baerbel.Runtime.SES (sendEmail)
-import Baerbel.Runtime.Storage (AccountStore(..), privateFile)
+import Baerbel.Runtime.Storage (privateFile)
+import Baerbel.Runtime.Store.Database (AccountStore(..), Database)
 import Baerbel.Runtime.CodeCall (callCode)
-import Baerbel.Runtime.Usage (accountLog, apiReport, toolCounts, usageReport)
+import Baerbel.Runtime.Store.Usage (accountLog, apiReport, toolCounts, usageReport)
 import Baerbel.Core.Usage (isAdmin)
-import Baerbel.Runtime.UserDatabase (removeGoogleConnection, googleCredentials)
+import Baerbel.Runtime.Store.Accounts (removeGoogleConnection, googleCredentials)
 import Baerbel.Core.Services (googleAccount, googleRequirements)
 import Baerbel.Core.OAuth (checkCredentials)
 import Control.Concurrent (threadDelay)
@@ -52,10 +53,10 @@ import Network.HTTP.Types
 import qualified Network.Wai as W
 import qualified Network.Wai.Handler.Warp as Warp
 import System.Directory (doesFileExist)
-import System.FilePath ((</>), takeDirectory, takeExtension)
+import System.FilePath ((</>), takeExtension)
 
 data Portal = Portal
-  { setup :: PortalConfig, database :: FilePath, frontend :: FilePath
+  { setup :: PortalConfig, database :: Database, frontend :: FilePath
   , portalReport :: Report, portalEmail :: Draft -> IO (Result ()) }
 
 origin :: Portal -> Text
@@ -80,7 +81,7 @@ newtype DefaultLanguageChoice = DefaultLanguageChoice Text
 instance FromJSON DefaultLanguageChoice where
   parseJSON = withObject "default language" (fmap DefaultLanguageChoice . (.: "defaultLanguage"))
 
-preparePro :: FilePath -> Text -> Text -> FilePath -> IO (Result ())
+preparePro :: Database -> Text -> Text -> FilePath -> IO (Result ())
 preparePro db ident number file = runExceptT $ do
   did <- except (normalizeDestination number)
   raw <- ExceptT (ioResult "sip_credentials_unavailable" (B.readFile file))
@@ -89,13 +90,12 @@ preparePro db ident number file = runExceptT $ do
       valid = all singleLine [username, password]
   ExceptT (if valid then stagePro db ident did username password else pure (Left (failure "invalid_sip_assignment")))
 
-runPortal :: Settings -> FilePath -> FilePath -> IO (Result ())
+runPortal :: Settings -> Database -> FilePath -> IO (Result ())
 runPortal config db files = continue serve (parsePortal config)
   where
-    traceFile = takeDirectory db </> "portal-trace.jsonl"
     serve parsed = do
-      opened <- privateFile traceFile
-      continue (const (withLogging (Just traceFile) (start parsed))) opened
+      opened <- privateFile (portalTrace parsed)
+      continue (const (withLogging (Just (portalTrace parsed)) (start parsed))) opened
     start parsed report = do
       result <- initializePortal db >>= continue (const (withAsync (mailWorker portal) (const http)))
       either (\err -> report "portal_stopped" ["outcome" .= failureCode err]) (const (pure ())) result
