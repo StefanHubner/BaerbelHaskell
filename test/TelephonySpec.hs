@@ -6,14 +6,13 @@ import Baerbel.Runtime.AudioSocket
 import Baerbel.Core.CallState
 import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Core.Incoming
-import Baerbel.Core.Call (settingsCall)
 import Baerbel.Core.IncomingSession (restrictedSettings)
 import Baerbel.Core.Config (Global, User(..), Settings(..), resolveSettings, rule, languageIds)
 import Baerbel.Runtime.Live (LiveConfig(..), Media(receiveAudio))
 import Baerbel.Runtime.ManagedMedia (ManagedCall(..), newRegistry, withManaged)
 import Baerbel.Runtime.Server (socketMedia)
 import Baerbel.Core.PhoneNumber (PhoneMetadata, validateNumber)
-import TestSupport (withRule)
+import TestSupport (settingsCall, withRule)
 import Baerbel.Runtime.Recording
 import qualified Baerbel.Runtime.Telephony as Native
 import Baerbel.Core.Routing

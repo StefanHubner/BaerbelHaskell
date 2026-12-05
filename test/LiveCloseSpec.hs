@@ -4,7 +4,6 @@ import Baerbel.Core.Config (Global, User(..), resolveSettings)
 import Baerbel.Core.Error (failure)
 import Baerbel.Core.Live (LiveConfig(..), closedStatus)
 import Baerbel.Core.Protocol (closeCommand)
-import Baerbel.Core.Call (settingsCall)
 import Baerbel.Core.Session (announcementConfig)
 import Baerbel.Runtime.Live (closeSession)
 import Baerbel.Runtime.Config (loadGlobal)
@@ -22,6 +21,7 @@ import Test.Hspec
 import qualified Data.ByteString as Bytes
 import qualified Data.Map.Strict as Map
 import qualified Network.WebSockets as WS
+import TestSupport (settingsCall)
 
 spec :: Spec
 spec = describe "Live provider finalization" $ do

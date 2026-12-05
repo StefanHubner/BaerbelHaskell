@@ -1,5 +1,7 @@
-module TestSupport (withRule, withRules, withMailDomain, withSettings, withGlobal, required) where
+module TestSupport (withRule, withRules, withMailDomain, withSettings, withGlobal, required, settingsCall) where
 
+import Baerbel.Core.Accounts (accountConfig)
+import Baerbel.Core.Call (Call, accountCall, parseCallRules)
 import Baerbel.Core.Config (Global, Settings, User(..), resolveSettings, rule, setting)
 import Baerbel.Core.Error (Result)
 import Data.Aeson (FromJSON)
@@ -27,3 +29,8 @@ withRules = withRule "providers"
 -- A parse the test relies on; evaluated lazily, so a test that never reaches it needs none.
 required :: Result a -> a
 required = either (error . show) id
+
+-- One account's call from its complete settings: the rules and the account record
+-- that production parses from the installation and the database.
+settingsCall :: Settings -> Result Call
+settingsCall settings = accountCall <$> parseCallRules settings <*> accountConfig settings

@@ -1,8 +1,8 @@
 module Baerbel.Core.Call
   ( CallRules(..), Models(..), IncomingRules(..), CallTools(..), Call(..)
-  , parseCallRules, accountCall, settingsCall, forParty, callTelephony, partyLanguage ) where
+  , parseCallRules, accountCall, forParty, callTelephony, partyLanguage ) where
 
-import Baerbel.Core.Accounts (AccountConfig(..), accountConfig)
+import Baerbel.Core.Accounts (AccountConfig(..))
 import Baerbel.Core.AudioSocket (SocketRules)
 import Baerbel.Core.Config (Settings(..), booleanSetting, integerSetting, numericSetting, rule, setting, toolDefinitions)
 import Baerbel.Core.Error (Result, failure)
@@ -107,10 +107,6 @@ live settings = do
 -- A call in the account's own language.
 accountCall :: CallRules -> AccountConfig -> Call
 accountCall rules account = Call rules account (wordingFor (callWordings rules) (language account) (assistant account))
-
--- One account's call from its complete settings, as the checks load them.
-settingsCall :: Settings -> Result Call
-settingsCall settings = accountCall <$> parseCallRules settings <*> accountConfig settings
 
 -- The call in the language of the other party's number, when one has a language.
 forParty :: [Text] -> Call -> Call

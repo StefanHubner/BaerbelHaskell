@@ -1,5 +1,6 @@
 module LiveCheck.Conversation.Soak (soakCheck) where
 
+import Baerbel.Core.Call (Call)
 import Baerbel.Core.Config (Settings)
 import Baerbel.Core.Error (Result)
 import Baerbel.Core.JSON (field, jsonOptions, numberField)
@@ -16,13 +17,13 @@ import LiveCheck.Conversation.Audio (Speech, speechPair)
 import LiveCheck.Conversation.Model
 import LiveCheck.Conversation.Session
 
-soakCheck :: Settings -> Speech -> IO (Result Value)
-soakCheck settings sender = speechPair settings sender firstText nextText >>= continue run
+soakCheck :: Settings -> Call -> Speech -> IO (Result Value)
+soakCheck settings call sender = speechPair settings sender firstText nextText >>= continue run
   where
     firstText = "What is two plus two? Please answer in one short sentence."
     nextText = "I have another question. What is three plus three? Please answer in one short sentence."
     run clips = do
-      result <- withConversation settings [] (const (dispatch [])) (soakAction clips)
+      result <- withConversation call [] (const (dispatch [])) (soakAction clips)
       pure (result >>= boundedOutput)
 
 soakAction :: (ByteString, ByteString) -> Running -> IO (Result Value)

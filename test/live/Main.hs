@@ -1,5 +1,7 @@
 module Main (main) where
 
+import Baerbel.Core.Accounts (accountConfig)
+import Baerbel.Core.Call (Call, accountCall, parseCallRules)
 import Baerbel.Core.Config (Settings)
 import Baerbel.Core.Error (Failure(..))
 import Baerbel.Core.Validation (validateSettings)
@@ -21,29 +23,31 @@ main = hSetBuffering stdout LineBuffering >> getArgs >>= run
 
 run :: [String] -> IO ()
 run [globalPath, userPath, developmentPath] = configure globalPath userPath developmentPath runSuite
-run ["delivery", globalPath, userPath, developmentPath] = configure globalPath userPath developmentPath deliveryChecks
+run ["delivery", globalPath, userPath, developmentPath] = configure globalPath userPath developmentPath (\development settings _ -> deliveryChecks development settings)
 run _ = putStrLn "Usage: baerbel-live-check [delivery] GLOBAL_CONFIG USER_CONFIG DEVELOPMENT_CONFIG" >> exitFailure
 
-configure :: FilePath -> FilePath -> FilePath -> (Development -> Settings -> Send -> IO [CheckResult]) -> IO ()
+configure :: FilePath -> FilePath -> FilePath -> (Development -> Settings -> Call -> Send -> IO [CheckResult]) -> IO ()
 configure globalPath userPath developmentPath action = do
   loaded <- loadSettings globalPath userPath
   development <- readConfig "development_config" developmentPath
-  either rejected execute ((,) <$> development <*> (loaded >>= validateSettings))
+  either rejected execute ((,) <$> development <*> (loaded >>= validateSettings >>= withCall))
   where
-    execute (development, settings) = do
+    -- The call is parsed once, as the server parses its rules and each account.
+    withCall settings = (,) settings <$> (accountCall <$> parseCallRules settings <*> accountConfig settings)
+    execute (development, (settings, call)) = do
       sender <- newSender
-      results <- action development settings sender
+      results <- action development settings call sender
       finish results
 
 rejected :: Failure -> IO ()
 rejected issue = emit detail >> exitFailure
   where detail = object ["configuration_error" .= failureCode issue]
 
-runSuite :: Development -> Settings -> Send -> IO [CheckResult]
-runSuite development settings sender = do
+runSuite :: Development -> Settings -> Call -> Send -> IO [CheckResult]
+runSuite development settings call sender = do
   providers <- providerChecks settings sender
   audio <- nativeChecks development settings
-  conversations <- conversationChecks development settings sender
+  conversations <- conversationChecks development settings call sender
   pure (providers ++ audio ++ conversations)
 
 finish :: [CheckResult] -> IO ()

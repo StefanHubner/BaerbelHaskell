@@ -27,8 +27,8 @@ import Data.Either (fromRight, isLeft)
 import Control.Monad (forM_, when)
 import Baerbel.Core.Config (languageIds, baseLanguage)
 import Baerbel.Core.Accounts (AccountConfig(greetingText))
-import Baerbel.Core.Call (Call(..), partyLanguage, settingsCall)
-import Baerbel.Core.Session (buildSession, buildSessionWithProfile, ownText, salutation)
+import Baerbel.Core.Call (Call(..), partyLanguage)
+import Baerbel.Core.Session (buildSessionWithProfile, ownText, salutation)
 import Baerbel.Core.Wording (Wording(greetingDefault, identity))
 import Data.Text (Text)
 import Data.Time (UTCTime(..), fromGregorian, secondsToDiffTime)
@@ -36,6 +36,7 @@ import Test.Hspec
 import qualified LiveCloseSpec
 import qualified PacingSpec
 import qualified PinVerificationSpec
+import TestSupport (settingsCall)
 
 limits :: ToolLimits
 limits = ToolLimits 8 16 128 16000
@@ -289,7 +290,7 @@ spec = do
               day = fromGregorian 2026 11 19
               time = secondsToDiffTime 43200
               now = UTCTime day time
-          fmap (\call -> sessionConfig (buildSession call now tools)) (settingsCall settings) `shouldBe` Right expected
+          fmap (\call -> sessionConfig (buildSessionWithProfile call now "" tools)) (settingsCall settings) `shouldBe` Right expected
         _ -> expectationFailure "Could not load preserved session fixture or global configuration"
 
     it "matches every enabled owner policy and tool at the UK DST transition" $ do

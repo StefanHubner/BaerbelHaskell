@@ -1,10 +1,10 @@
 module LiveCheck.Conversation.Session where
 
-import Baerbel.Core.Config (Settings(..))
+import Baerbel.Core.Accounts (AccountConfig(pinHash))
+import Baerbel.Core.Call (Call(..), CallRules(webSearch))
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.Live (LiveConfig(..))
-import Baerbel.Core.Call (settingsCall)
-import Baerbel.Core.Session (buildSession, liveConfiguration)
+import Baerbel.Core.Session (buildSessionWithProfile, liveConfiguration)
 import Baerbel.Core.Speech (audiblePCM, splitFrames)
 import Baerbel.Runtime.Concurrent (paceStream)
 import Baerbel.Runtime.Effects (continue, within)
@@ -25,7 +25,6 @@ import GHC.Clock (getMonotonicTimeNSec)
 import LiveCheck.Check (ensure, emit)
 import LiveCheck.Conversation.Model
 import qualified Data.ByteString as Bytes
-import qualified Data.Map.Strict as Map
 
 -- The harness implements only telephone I/O; all Live orchestration stays production code.
 data Harness = Harness
@@ -36,20 +35,18 @@ data Harness = Harness
 data Running = Running {runningHarness :: Harness, runningTask :: Async (Result ())}
 
 -- The owner session exactly as production builds it.
-ownerLive :: Settings -> UTCTime -> [Value] -> Text -> Result LiveConfig
-ownerLive settings now schemas greeting = configured <$> settingsCall settings
-  where configured call = liveConfiguration call (buildSession call now schemas) greeting
+ownerLive :: Call -> UTCTime -> [Value] -> Text -> LiveConfig
+ownerLive call now schemas = liveConfiguration call (buildSessionWithProfile call now "" schemas)
 
-ownerConfiguration :: Settings -> UTCTime -> [Value] -> Result LiveConfig
-ownerConfiguration settings now schemas = ownerLive selected now schemas ""
-  where
-    selected = settings {settingsValues = Map.union overrides (settingsValues settings)}
-    overrides = Map.fromList [("PHONE_ASSISTANT_PRIVATE_PIN_HASH", ""), ("PHONE_ASSISTANT_WEB_SEARCH", "false")]
+-- Without the PIN and hosted web search, which their own checks cover.
+ownerConfiguration :: Call -> UTCTime -> [Value] -> LiveConfig
+ownerConfiguration call now schemas = ownerLive selected now schemas ""
+  where selected = call {callRules = (callRules call) {webSearch = False}, callAccount = (callAccount call) {pinHash = ""}}
 
-withConversation :: Settings -> [Value] -> (Harness -> Execute) -> (Running -> IO (Result Value)) -> IO (Result Value)
-withConversation settings schemas execute action = do
+withConversation :: Call -> [Value] -> (Harness -> Execute) -> (Running -> IO (Result Value)) -> IO (Result Value)
+withConversation call schemas execute action = do
   now <- getCurrentTime
-  continue (\cfg -> withConfigured cfg execute action) (ownerConfiguration settings now schemas)
+  withConfigured (ownerConfiguration call now schemas) execute action
 
 withConfigured :: LiveConfig -> (Harness -> Execute) -> (Running -> IO (Result Value)) -> IO (Result Value)
 withConfigured cfg = withConfiguredMedia cfg id

@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Baerbel.Core.Session
   ( CallPurpose(..), sessionFor, liveConfiguration, announcementConfig, handoffAnnouncement, pinConfiguration
-  , endConfiguration, outboundConversation, hostedTools, buildSession, buildSessionWithProfile, ownText
+  , endConfiguration, outboundConversation, hostedTools, buildSessionWithProfile, ownText
   , salutation, timeContext, lastWords ) where
 
 import Baerbel.Core.Accounts ( AccountConfig(..) )
@@ -77,9 +77,6 @@ hostedTools call
   | webSearch rules = webTools (callTools rules)
   | otherwise = []
   where rules = callRules call
-
-buildSession :: Call -> UTCTime -> [Value] -> SessionSettings
-buildSession call now = buildSessionWithProfile call now ""
 
 -- The voice model reads the identity, the conversation policy and the voice part
 -- of each prompt block that applies; the backend reads the backend parts. Facts

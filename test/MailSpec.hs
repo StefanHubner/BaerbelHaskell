@@ -1,7 +1,7 @@
 module MailSpec (spec) where
 
 import Baerbel.Core.Config (Settings(..), User(..), resolveSettings, rule, setting, toolDefinitions)
-import Baerbel.Core.Call (Call(..), forParty, settingsCall)
+import Baerbel.Core.Call (Call(..), forParty)
 import Baerbel.Core.Wording (Wording(identity))
 import Baerbel.Core.Accounts (Plan(..), planFeatures)
 import Baerbel.Core.AddressBook (Contact(..), contactDestination)
@@ -20,7 +20,7 @@ import qualified Data.Set as Set
 import Baerbel.Core.Protocol (SessionRole(Restricted), allowedTools, functionOutput)
 import Baerbel.Core.PhoneNumber (numberValidator)
 import Baerbel.Core.SES (Credentials(..), awsCredentials, sendEmailRequest)
-import Baerbel.Core.Session (CallPurpose(..), buildSession, outboundConversation)
+import Baerbel.Core.Session (CallPurpose(..), buildSessionWithProfile, outboundConversation)
 import Baerbel.Core.Telephony (CallReport(..))
 import qualified Baerbel.Runtime.AMI as AMI
 import Baerbel.Runtime.Config (loadGlobal, loadSettings, readGlobal)
@@ -56,7 +56,7 @@ import Database.SQLite.Simple (Only(..), execute_, withConnection)
 import qualified Database.SQLite.Simple as SQLite (execute)
 import PortalSpec (withPortal)
 import Test.Hspec
-import TestSupport (required, withMailDomain, withRule, withSettings)
+import TestSupport (required, settingsCall, withMailDomain, withRule, withSettings)
 
 spec :: Spec
 spec = describe "Bärbel SES mail" $ do
@@ -178,7 +178,7 @@ spec = describe "Bärbel SES mail" $ do
       fmap isNothing (mailConfig settings) `shouldBe` Right True
       map (textField "name") schemas `shouldBe` map Just ["mail_address", "mail_list", "mail_read", "mail_send", "task_delegate"]
       allowedTools Restricted schemas `shouldBe` []
-      fmap (\call -> buildSession call received schemas) (settingsCall settings) `shouldSatisfy` isRight
+      fmap (\call -> buildSessionWithProfile call received "" schemas) (settingsCall settings) `shouldSatisfy` isRight
 
   it "uses a new authenticated spoken instruction once and sends as Bärbel without a second turn" $ withMailDomain $ \domain -> withMailFixture $ \_ a b -> do
     sends <- newIORef []
