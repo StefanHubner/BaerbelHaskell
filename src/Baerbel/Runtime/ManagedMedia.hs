@@ -3,6 +3,7 @@ module Baerbel.Runtime.ManagedMedia
   ( Registry, ManagedCall(..), newRegistry, withManaged
   ) where
 
+import Baerbel.Core.Concurrent (microsToNanos, secondsToMicros)
 import Baerbel.Core.AudioMetrics ( AudioDelivery(..) )
 import Baerbel.Core.Error ( Failure, Result, failure )
 import Baerbel.Core.ManagedMedia
@@ -165,7 +166,7 @@ pauseState :: Int -> Word64 -> Bool -> MediaState -> MediaState
 pauseState duration now paused state = state
   {statePaused = paused, stateEpoch = stateEpoch state + 1, stateDeadline = deadline}
   where
-    deadline | paused = Just (now + fromIntegral duration * 1000)
+    deadline | paused = Just (now + microsToNanos duration)
              | otherwise = Nothing
 
 watchPause :: Entry -> IO ()
@@ -206,7 +207,7 @@ waitResume :: Entry -> Int -> IO (Result ())
 waitResume entry seconds = Effects.within (failure "call_resume_timeout") micros (atomically ready)
   where
     micros :: Int
-    micros = seconds * 1000000
+    micros = secondsToMicros seconds
     ready :: STM (Result ())
     ready = do
       state <- readTVar (entryState entry)

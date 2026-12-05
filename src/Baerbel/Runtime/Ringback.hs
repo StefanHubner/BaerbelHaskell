@@ -1,5 +1,6 @@
 module Baerbel.Runtime.Ringback (RingRules(..), ringFrame, withRingback) where
 
+import Baerbel.Core.Concurrent (microsToNanos)
 import Baerbel.Core.AudioMetrics ( AudioDelivery(..) )
 import Baerbel.Core.Error ( Result )
 import Baerbel.Core.Ringback ( RingRules(..), ringFrame )
@@ -58,7 +59,7 @@ writeTone rules media ring index = do
       let frame = ringFrame rules index
       result <- sendAudio media frame
       now <- getMonotonicTimeNSec
-      let deadline = now + fromIntegral (ringFrameMicros rules) * 1000
+      let deadline = now + microsToNanos (ringFrameMicros rules)
       atomically (writeTVar (ringUntil ring) deadline)
       pure (void result)
 

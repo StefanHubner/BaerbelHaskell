@@ -5,6 +5,7 @@ module Baerbel.Runtime.Telephony
   , Handoffs, newHandoffs, claimHandoff, openOwner, openIncoming, agiSession, routeHome, agiCommand, freshUUID
   ) where
 
+import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.CallState
     ( Effect,
       CallState(callChannel, callResults, callId, callControlLost,
@@ -237,7 +238,7 @@ redirect ami channel context = fmap void action
 awaitDial :: OwnerRuntime -> MVar (Maybe CallState) -> DialRequest -> IO (Result Value)
 awaitDial runtime pending request = do
   events <- atomically (dupTChan (ownerEvents runtime))
-  let micros = (dialTimeoutSeconds (ownerConfig runtime) + nativeDialGraceSeconds (telephonyRules (ownerConfig runtime))) * 1000000
+  let micros = secondsToMicros (dialTimeoutSeconds (ownerConfig runtime) + nativeDialGraceSeconds (telephonyRules (ownerConfig runtime)))
   result <- timeout micros (waitResult runtime pending events (dialRequestId request))
   case result of
     Nothing -> recoverOwner runtime pending >> pure (Right (resultValue "failed"))

@@ -3,6 +3,7 @@ module Baerbel.Runtime.IncomingSession
   ( IncomingServices(..), incomingSession
   ) where
 
+import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.Accounts ( AccountConfig(..) )
 import Baerbel.Core.Call ( Call(..), CallRules(..), IncomingRules(..), callTelephony, forParty )
 import Baerbel.Core.Error ( Result, failure )
@@ -95,7 +96,7 @@ eventIdentifier = channelUniqueId . incomingNativeChannel
 
 boundedWorkflow :: IncomingScope -> IO (Result ())
 boundedWorkflow scope = do
-  let micros = floor (min 60 (incomingSeconds (scopeNative scope)) * 1000000)
+  let micros = secondsToMicros (min 60 (incomingSeconds (scopeNative scope)))
   result <- timeout micros (workflow scope)
   maybe (terminateIncoming (scopeNative scope) ScreeningTimeout) pure result
 

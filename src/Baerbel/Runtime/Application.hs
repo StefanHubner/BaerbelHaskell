@@ -1,5 +1,6 @@
 module Baerbel.Runtime.Application (checkAccounts, runAccounts) where
 
+import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.Accounts (AccountConfig(pinHash, ownerNotes, incomingSms, eventsFile, mobile, screening), Subscriber(..), accountSettings, infrastructure)
 import Baerbel.Core.Call (Call(..), CallRules(..), accountCall, parseCallRules)
 import Baerbel.Core.Config (Settings(..))
@@ -99,7 +100,7 @@ type OwnerHandler = Call -> Services -> CallHandler
 withHandlers :: CallRules -> (Text -> Report) -> (IncomingHandler -> OwnerHandler -> IO (Result ())) -> IO (Result ())
 withHandlers calling output action = do
   let native = telephonyTemplate calling
-      pauseMicros = (dialTimeoutSeconds native + pauseSeconds calling) * 1000000
+      pauseMicros = secondsToMicros (dialTimeoutSeconds native + pauseSeconds calling)
   ownerRegistry <- newRegistry (socketRules calling) pauseMicros
   publicRegistry <- newRegistry (socketRules calling) pauseMicros
   handoffs <- newHandoffs (telephonyRules native)

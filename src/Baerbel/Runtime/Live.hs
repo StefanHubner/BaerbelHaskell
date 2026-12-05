@@ -5,6 +5,7 @@ module Baerbel.Runtime.Live
   , runLiveSession, closeSession, audioCommand, toolOutputCommand, decodeAudio, abandonUncommitted, recoverable, appendTranscript, observeStarted
   ) where
 
+import Baerbel.Core.Concurrent (microsToNanos)
 import Baerbel.Core.AudioMetrics
     ( AudioDelivery(..),
       AudioMetrics,
@@ -431,7 +432,7 @@ finishPlayback runtime deadline frame delivery = do
   now <- getMonotonicTimeNSec
   let audible = audiblePCM frame
   notices <- atomically (recordPlayed runtime now audible delivery)
-  let period = fromIntegral (liveFrameMicros (config runtime)) * 1000
+  let period = microsToNanos (liveFrameMicros (config runtime))
       next = case notices of
         AudioStarted _ : _ -> now + period
         _ -> deadline
@@ -443,7 +444,7 @@ recordPlayed runtime now audible delivery = do
   writeTVar (playing runtime) False
   metrics <- readTVar (audioMetrics runtime)
   let (updated, notices) = recordDelivery now delivery audible metrics
-      speechEnd = now + fromIntegral (liveFrameMicros (config runtime)) * 1000
+      speechEnd = now + microsToNanos (liveFrameMicros (config runtime))
   writeTVar (audioMetrics runtime) updated
   when (delivery == Delivered && audible) (writeTVar (playedSpeech runtime) (Just speechEnd))
   pure notices

@@ -2,6 +2,7 @@
 module Baerbel.Runtime.Authorize
   ( module Core, AuthorizationEffects(..), readClient, authorize, prepareTokenPath ) where
 
+import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.Error ( Result, failure )
 import Baerbel.Core.JSON ( decodeBytes, encodeBytes )
 import Baerbel.Runtime.Effects
@@ -207,7 +208,7 @@ awaitConsent rules options state connection = do
   let settings = Warp.setMaxTotalHeaderLength (authHeaderBytes rules) (Warp.setTimeout 1 (Warp.setOnException (\_ _ -> pure ()) Warp.defaultSettings))
       server = Warp.runSettingsSocket settings connection (callbackApplication rules state selected)
       waitCode = atomically (takeTMVar selected)
-      micros = floor (authTimeout options * 1000000)
+      micros = secondsToMicros (authTimeout options)
       deadline = failure "authorization_timeout"
   within deadline micros (consentResult <$> race server waitCode)
 

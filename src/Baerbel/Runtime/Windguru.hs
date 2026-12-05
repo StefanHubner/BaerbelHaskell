@@ -1,6 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Baerbel.Runtime.Windguru (module Baerbel.Core.Windguru, windguru) where
 
+import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.Error ( Result, failure )
 import Baerbel.Core.HTTP ( Request(requestQuery, requestUrl) )
 import Baerbel.Core.ProviderConfig ( WindguruRules(..) )
@@ -46,7 +47,7 @@ beforeDeadline :: Deadline -> IO a -> IO (Maybe a)
 beforeDeadline (Deadline end) action = do
   now <- monotonicSeconds
   let remaining = max 0 (end - now)
-      micros = floor (remaining * 1000000)
+      micros = secondsToMicros remaining
   timeout micros action
 
 forecastSet :: WindguruRules -> TimedSend -> IO UTCTime -> LocalZone -> IO (Result Text) -> Window -> IO (Result Value)
@@ -116,4 +117,4 @@ execute rules send clock local readSet name arguments _ = continue run (parseReq
       pure (Right (toJSON (metadata rules local models value)))
     bounded = within deadline micros
     deadline = failure "windguru_timeout"
-    micros = windguruHttpTimeout rules * 1000000
+    micros = secondsToMicros (windguruHttpTimeout rules)

@@ -2,6 +2,7 @@ module Baerbel.Core.Call
   ( CallRules(..), Models(..), IncomingRules(..), CallTools(..), Call(..)
   , parseCallRules, accountCall, forParty, callTelephony, partyLanguage ) where
 
+import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.Accounts (AccountConfig(..))
 import Baerbel.Core.AudioSocket (SocketRules)
 import Baerbel.Core.Config (Settings(..), booleanSetting, integerSetting, numericSetting, rule, setting, toolDefinitions)
@@ -88,13 +89,13 @@ live settings = do
   directSeconds <- integerSetting settings "PHONE_ASSISTANT_DIRECT_CALL_TIMEOUT"
   toolMicros <- runtime "tool_micros"
   extra <- runtime "direct_extra_micros"
-  let timeoutMicros = ceiling (seconds * 1000000)
+  let timeoutMicros = secondsToMicros seconds
       bounded key = min timeoutMicros <$> runtime key
   LiveConfig (setting settings "OPENAI_API_KEY") <$> runtime "live_host" <*> runtime "live_port" <*> runtime "live_path"
     <*> pure Null <*> pure Nothing <*> runtime "setup_micros" <*> runtime "write_micros"
     <*> bounded "close_micros" <*> bounded "startup_close_micros" <*> runtime "frame_bytes" <*> runtime "frame_micros"
     <*> runtime "input_rate" <*> runtime "provider_rate" <*> runtime "queue_frames" <*> runtime "startup_frames"
-    <*> limits <*> pure (min toolMicros timeoutMicros) <*> pure (directSeconds * 1000000 + extra)
+    <*> limits <*> pure (min toolMicros timeoutMicros) <*> pure (secondsToMicros directSeconds + extra)
     <*> rule settings "live" "mutation_errors" <*> rule settings "live" "background"
     <*> runtime "websocket_message_bytes" <*> rule settings "live" "error_fields"
   where

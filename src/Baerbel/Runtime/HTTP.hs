@@ -2,6 +2,7 @@
 module Baerbel.Runtime.HTTP
   ( module Core, Send, RawSend, newSender, newSenderWith, newRawSender, send, rawSend, authenticated, requestJSON ) where
 
+import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.Error ( Failure(..), Result, failure )
 import Baerbel.Runtime.Effects ( continue, mapResult )
 import Control.Exception ( try )
@@ -104,7 +105,7 @@ prepare spec = maybe (Left (failure "connection_failed")) (Right . configure spe
 configure :: Request -> HTTP.Request -> HTTP.Request
 configure spec parsed = withBody (requestBody spec) configured
   where
-  micros = requestTimeout spec * 1000000
+  micros = secondsToMicros (requestTimeout spec)
   configured = HTTP.setQueryString (requestQuery spec) parsed
     { HTTP.method = requestMethod spec
     , HTTP.requestHeaders = map (first CI.mk) (requestHeaders spec)

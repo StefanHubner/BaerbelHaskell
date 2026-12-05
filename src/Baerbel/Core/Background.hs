@@ -1,6 +1,6 @@
 module Baerbel.Core.Background (BackgroundRules(..), Progress(..), progressStep) where
 
-import Baerbel.Core.Concurrent (hasElapsed)
+import Baerbel.Core.Concurrent (hasElapsed, microsToNanos)
 import Baerbel.Core.JSON (jsonOptions)
 import Baerbel.Core.Protocol (appendCommand)
 import Data.Aeson (Value, FromJSON(..), genericParseJSON)
@@ -24,9 +24,9 @@ progressStep rules now lastSpeech active suppressed state
       (state {progressNext = intervalUntil}, [appendCommand "session.commentary.append" (backgroundCommentaryText rules)])
   | otherwise = (state, [])
   where
-    quiet = fromIntegral (backgroundQuietMicros rules) * 1000
+    quiet = microsToNanos (backgroundQuietMicros rules)
     quietUntil = now + quiet
-    intervalUntil = now + fromIntegral (backgroundIntervalMicros rules) * 1000
+    intervalUntil = now + microsToNanos (backgroundIntervalMicros rules)
     content | active = backgroundActiveText rules
             | otherwise = backgroundIdleText rules
     thinking = appendCommand "session.thinking.append" content

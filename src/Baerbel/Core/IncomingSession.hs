@@ -1,6 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Baerbel.Core.IncomingSession where
 
+import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.Accounts ( AccountConfig(..) )
 import Baerbel.Core.Call ( Call(..), CallRules(..), CallTools(..), IncomingRules(..))
 import Baerbel.Core.Incoming (Decision(..), restrictTools, callerDisplayName)
@@ -20,7 +21,7 @@ screenBudget call allowMessages seconds elapsed = max 0 (min (screeningMicros ti
     timing = incomingRules (callRules call)
     reserve | allowMessages = messageWaitMicros timing
             | otherwise = reserveMicros timing
-    remaining = seconds * 1000000 - elapsed - fromIntegral (announcementSeconds timing) * 1000000 - fromIntegral reserve
+    remaining = fromIntegral (secondsToMicros seconds - secondsToMicros (announcementSeconds timing) - reserve) - elapsed
 
 messageCompletion :: Delivery -> (Wording Text -> Text, IncomingEnd)
 messageCompletion Sent = (messageSent, MessageSent)
@@ -32,7 +33,7 @@ announcement call line replacements = (announcementConfig call spoken, lastWords
   where
     rules = callRules call
     spoken = applyInstructions (line (callWording call)) (replacements ++ names call)
-    duration = announcementSeconds (incomingRules rules) * 1000000
+    duration = secondsToMicros (announcementSeconds (incomingRules rules))
 
 names :: Call -> [(Text, Text)]
 names call = [("{owner}", owner), ("{assistant}", spokenName wording)]

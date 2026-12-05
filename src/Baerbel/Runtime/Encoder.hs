@@ -2,6 +2,7 @@
 module Baerbel.Runtime.Encoder
   ( module Core, encodeAudio ) where
 
+import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.Error ( Result, failure )
 import Baerbel.Runtime.Effects ( attempt, mapResult, within )
 import Control.Concurrent.Async ( concurrently )
@@ -21,7 +22,7 @@ import qualified Data.ByteString as Bytes ( hGetContents, hPut )
 encodeAudio :: Encoding -> ByteString -> IO (Result ByteString)
 encodeAudio encoding input = mapResult (checkOutput encoding) (attempt "note_encoding_failed" limited)
   where
-    duration = encodingTimeoutSeconds encoding * 1000000
+    duration = secondsToMicros (encodingTimeoutSeconds encoding)
     process = (proc (encodingExecutable encoding) (encodingArguments encoding))
       {std_in = CreatePipe, std_out = CreatePipe, std_err = NoStream}
     deadline = failure "note_encoding_timed_out"

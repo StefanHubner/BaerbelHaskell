@@ -4,6 +4,7 @@ module Baerbel.Runtime.Session
   , CallExtras(..), summariseMeeting
   ) where
 
+import Baerbel.Core.Concurrent (microsToNanos)
 import Baerbel.Core.AudioMetrics ( AudioDelivery(..) )
 import Baerbel.Core.Accounts ( AccountConfig(..) )
 import Baerbel.Core.Call ( Call(..), CallRules(..), CallTools(..), callTelephony )
@@ -96,7 +97,7 @@ observeAudio :: Int -> Media -> TVar (Maybe Word64) -> BS.ByteString -> IO (Resu
 observeAudio frameMicros transport lastAudio bytes = do
   sent <- sendAudio transport bytes
   now <- getMonotonicTimeNSec
-  let speechEnd = now + fromIntegral frameMicros * 1000
+  let speechEnd = now + microsToNanos frameMicros
   when (sent == Right Delivered && audiblePCM bytes) (atomically (writeTVar lastAudio (Just speechEnd)))
   pure sent
 

@@ -1,6 +1,7 @@
 module Baerbel.Runtime.Mail
   ( Mail(..), withMail, ownerMailTools, runMailWorker, pollMail, sendFromOwner ) where
 
+import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Core.JSON (decodeValue)
 import Baerbel.Core.Mail
@@ -46,7 +47,7 @@ withMail (Just conf) path report place callFor contacts action = withMimeReader 
           tasks <- newTQueueIO
           let aws = mailAWS send region keys bucket queue
               mail = Mail domain bucket limit aws (parse PlainText) (atomically . writeTQueue tasks)
-              worker = runMailWorker (pruneAndPoll aws send parse) (threadDelay . (* 1000000)) logFailure
+              worker = runMailWorker (pruneAndPoll aws send parse) (threadDelay . secondsToMicros) logFailure
               taskWorker = forever (atomically (readTQueue tasks) >>= runPhoneTask aws send)
           report "mail_worker_started" []
           withAsync worker (\_ -> withAsync taskWorker (const (action (Just mail))))

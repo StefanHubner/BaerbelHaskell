@@ -2,6 +2,7 @@
 module Baerbel.Runtime.Contacts
   (module Baerbel.Core.Contacts, ContactSearch, contacts, googleContactSearch, preferLocal, contactTool) where
 
+import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.AddressBook (Contact(..), closeSearch, contactMatches, localSearch)
 import Baerbel.Core.Contacts
 import Baerbel.Core.Error ( Result, failure )
@@ -24,7 +25,7 @@ warm rules send = do
   response <- requestJSON send request (decodeValue "contacts_invalid_response")
   continue settle response
   where
-    delay = contactsWarmupSeconds rules * 1000000
+    delay = secondsToMicros (contactsWarmupSeconds rules)
     settle :: Matches -> IO (Result ())
     settle _ = threadDelay delay >> pure (Right ())
 

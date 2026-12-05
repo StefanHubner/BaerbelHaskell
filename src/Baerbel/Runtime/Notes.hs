@@ -2,6 +2,7 @@ module Baerbel.Runtime.Notes
   ( Fragment(..), Transcript(..), NoteEffects(..), NoteRules(..)
   , notes, quoteSequence, completionMatches ) where
 
+import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.Error ( Failure(..), Result )
 import Baerbel.Core.Notes
 import Baerbel.Runtime.Concurrent ( stateMVar, updateMVar )
@@ -30,7 +31,7 @@ data Cell = Cell { cellState :: NoteState, cellTask :: Maybe (Async Value) }
 awaitSettled :: NoteRules -> NoteEffects -> IO (Maybe Transcript)
 awaitSettled rules effects = timeout duration loop
   where
-    duration = noteWaitSeconds rules * 1000000
+    duration = secondsToMicros (noteWaitSeconds rules)
     loop = noteSnapshot effects >>= check
     check transcript
       | settled rules transcript = pure transcript
@@ -112,7 +113,7 @@ deliver rules effects prepared = do
   completed <- Effects.within issue duration (ioResult "note_send_outcome_unknown_do_not_retry" operation)
   pure (fromRight unknownOutcome completed)
   where
-    duration = noteDeliverySeconds rules * 1000000
+    duration = secondsToMicros (noteDeliverySeconds rules)
     operation = do
       clip <- Effects.attempt "call_recording_excerpt_unavailable" (noteReadClip effects (preparedBegin prepared) (preparedEnd prepared))
       either (const (pure excerptUnavailable)) deliverClip clip
