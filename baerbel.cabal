@@ -98,6 +98,7 @@ library
       Baerbel.Core.Background
       Baerbel.Core.Cache
       Baerbel.Core.Calendar
+      Baerbel.Core.Call
       Baerbel.Core.CallState
       Baerbel.Core.CallTranscript
       Baerbel.Core.Concurrent
@@ -158,6 +159,7 @@ library
       Baerbel.Core.Usage
       Baerbel.Core.Validation
       Baerbel.Core.Windguru
+      Baerbel.Core.Wording
       Baerbel.Runtime.Accounts
       Baerbel.Runtime.AddressBook
       Baerbel.Runtime.AMI

@@ -1,6 +1,6 @@
 module CoreSpec (spec) where
 
-import Baerbel.Core.Accounts
+import Baerbel.Core.Accounts hiding (accountConfig, noteTaker)
 import Baerbel.Core.Pin (encodePinHash, parsePinHash, verifyPin)
 import Baerbel.Runtime.Accounts (installedAccounts)
 import Baerbel.Runtime.Application (checkAccounts)
@@ -167,8 +167,13 @@ spec = do
   verify item = fingerprint (caseName item) (caseArguments item) `shouldBe` caseFingerprint item
 
 accountGlobal :: Global
-accountGlobal = Global (Map.singleton "OPENAI_CHAT_MODEL" "shared-model") (Map.singleton "plans" plans) Map.empty Nothing
+accountGlobal = Global defaults (Map.singleton "plans" plans) Map.empty Nothing
   where
+    -- The account's own switches are off unless set, as in global.yaml.
+    switches = ["PHONE_ASSISTANT_WINDGURU", "PHONE_ASSISTANT_OWNER_NOTES", "PHONE_ASSISTANT_NOTE_TAKER", "PHONE_ASSISTANT_TASK_CALLS"
+      , "INCOMING_SCREENING_ENABLED", "INCOMING_MESSAGES_ENABLED", "INCOMING_SMS_ENABLED", "PHONE_ASSISTANT_DIRECT_CALLS"
+      , "TELEMATICA_OUTBOUND_ENABLED", "HOME_PHONE_ENABLED", "PHONE_ASSISTANT_CALLS_ABROAD"]
+    defaults = Map.fromList (("OPENAI_CHAT_MODEL", "shared-model") : [(key, "false") | key <- switches])
     plans = Map.fromList [("Standard", object ["INCOMING_SMS_ENABLED" .= ("false" :: Text), "INCOMING_SCREENING_ENABLED" .= False]), ("Pro", object ["PHONE_ASSISTANT_DIRECT_CALLS" .= True])]
 
 accountConfig :: Map.Map Text Account

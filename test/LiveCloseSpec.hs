@@ -4,9 +4,10 @@ import Baerbel.Core.Config (Global, User(..), resolveSettings)
 import Baerbel.Core.Error (failure)
 import Baerbel.Core.Live (LiveConfig(..), closedStatus)
 import Baerbel.Core.Protocol (closeCommand)
+import Baerbel.Core.Call (settingsCall)
 import Baerbel.Core.Session (announcementConfig)
 import Baerbel.Runtime.Live (closeSession)
-import Baerbel.Runtime.Config (readGlobal)
+import Baerbel.Runtime.Config (loadGlobal)
 import Control.Concurrent.Async (AsyncCancelled, cancel, link, waitCatch, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (bracket, fromException)
@@ -27,7 +28,7 @@ spec = describe "Live provider finalization" $ do
   it "uses configured close budgets capped by the provider timeout" $ withGlobal $ \global -> do
     let settings = resolveSettings global (User (Map.singleton "OPENAI_TIMEOUT_SECONDS" "2"))
         budgets cfg = (liveCloseMicros cfg, liveStartupCloseMicros cfg)
-    fmap budgets (announcementConfig settings "") `shouldBe` Right (2000000, 100000)
+    fmap (budgets . (`announcementConfig` "")) (settingsCall settings) `shouldBe` Right (2000000, 100000)
   it "keeps the final input transcript while waiting for final usage" $ withConfig $ \cfg -> do
     received <- newEmptyMVar
     events <- newIORef []
@@ -100,13 +101,13 @@ cancellation cfg = do
 
 withGlobal :: (Global -> Expectation) -> Expectation
 withGlobal action = do
-  loaded <- readGlobal "config/global.yaml"
+  loaded <- loadGlobal "config/global.yaml"
   either (expectationFailure . show) action loaded
 
 withConfig :: (LiveConfig -> Expectation) -> Expectation
 withConfig action = withGlobal $ \global -> do
   let settings = resolveSettings global (User Map.empty)
-      configured = announcementConfig settings ""
+      configured = (`announcementConfig` "") <$> settingsCall settings
       bounded cfg = cfg {liveCloseMicros = 50000, liveStartupCloseMicros = 20000}
   either (expectationFailure . show) (action . bounded) configured
 

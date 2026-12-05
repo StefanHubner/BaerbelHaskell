@@ -2,11 +2,11 @@ module Baerbel.Runtime.OutboundCall
   ( OutboundCalls, PlaceCall, newOutboundCalls, claimOutbound, placeOutboundCall
   , outboundOwnerName, originateFields, callOutcome ) where
 
-import Baerbel.Core.Config (Settings, rule)
+import Baerbel.Core.Call (Call(..), CallRules(..), callTelephony)
 import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Core.JSON (textField)
 import Baerbel.Core.CallTranscript (addDelta, answeredStatus, noTurns, renderTurns)
-import Baerbel.Core.Session (CallPurpose, announcementConfig, outboundConversation, telephonyConfiguration)
+import Baerbel.Core.Session (CallPurpose, announcementConfig, outboundConversation)
 import Baerbel.Core.Telephony (CallReport(..), TelephonyConfig(..))
 import Baerbel.Runtime.AMI (AMI(..), AMIRules(..), Message, connectAMI, field)
 import Baerbel.Runtime.Concurrent (stateMVar, updateMVar)
@@ -16,7 +16,6 @@ import Baerbel.Runtime.Live (LiveConfig, LiveControls(..), Media(..), runLiveSes
 import Baerbel.Runtime.Logging (Report, reportOwnerEvent)
 import Baerbel.Runtime.Usage (meterReport, meteredCall)
 import Baerbel.Runtime.Server (CallHandler, socketMedia)
-import Baerbel.Runtime.AudioSocket (SocketRules)
 import Baerbel.Runtime.Storage (AccountStore(..), withAccountDatabase)
 import Baerbel.Runtime.Telephony (freshUUID)
 import Control.Concurrent (MVar, newMVar)
@@ -31,9 +30,9 @@ import qualified Data.Text as T
 import Database.SQLite.Simple (Only(..), query)
 import Network.Socket (Socket)
 
--- The caller supplies the account's own settings (voice, language, name) and
--- whether this is an errand for the owner or a report call to the owner.
-type PlaceCall = Settings -> CallPurpose -> AccountStore -> Text -> Text -> IO (Result CallReport)
+-- The caller supplies the account's call (voice, language, name) and whether
+-- this is an errand for the owner or a report call to the owner.
+type PlaceCall = Call -> CallPurpose -> AccountStore -> Text -> Text -> IO (Result CallReport)
 
 -- The owner's name for the call greeting. Asterisk's [baerbel-account-line]
 -- chooses the trunk and caller ID from the account alone.
@@ -56,24 +55,23 @@ claimOutbound (OutboundCalls pending) ident = stateMVar pending remove
     remove calls = (Map.delete ident calls, fmap const (Map.lookup ident calls))
 
 placeOutboundCall :: Report -> OutboundCalls -> PlaceCall
-placeOutboundCall report (OutboundCalls pending) settings purpose store number brief = do
+placeOutboundCall report (OutboundCalls pending) call purpose store number brief = do
   owner <- outboundOwnerName store
-  continue (continue prepare . configured) owner
+  continue prepare owner
   where
-    configured name = (,,,) <$> telephonyConfiguration settings <*> rule settings "runtime" "owner_port"
-      <*> rule settings "runtime" "socket" <*> outboundConversation settings purpose name brief
-    prepare (native, port, sockets, (cfg, ending)) = do
+    prepare name = do
+      let (cfg, ending) = outboundConversation call purpose name brief
       ident <- freshUUID
       ended <- newEmptyTMVarIO
       let metered = meterReport store "task" report
           closed event = when (textField "type" event == Just "phone.session_closed") (reportOwnerEvent metered ident event)
           serve = meteredCall store "task" report (\_ client -> do
-            outcome <- conversation settings cfg ending sockets closed client
+            outcome <- conversation call cfg ending closed client
             atomically (putTMVar ended outcome)
             pure (Right ())) ident
           start = updateMVar pending (Map.insert ident serve)
           forget = updateMVar pending (Map.delete ident)
-          launch = originate native (accountStoreId store) port ident number
+          launch = originate (callTelephony call) (accountStoreId store) (ownerPort (callRules call)) ident number
       bracket_ start forget $ do
         report "outbound_call_started" ["call_id" .= ident]
         dialled <- launch
@@ -118,12 +116,12 @@ callOutcome [event]
   | field "Response" event == "Failure" = Right "not_connected"
 callOutcome _ = Left (Failure "outbound_result_unknown" True)
 
-conversation :: Settings -> LiveConfig -> EndConfig -> SocketRules -> (Value -> IO ()) -> Socket -> IO CallReport
-conversation settings cfg ending sockets closed client = do
+conversation :: Call -> LiveConfig -> EndConfig -> (Value -> IO ()) -> Socket -> IO CallReport
+conversation call cfg ending closed client = do
   transcript <- newTVarIO noTurns
   controls <- newTVarIO Nothing
   let observe event = atomically (modifyTVar' transcript (addDelta event)) >> closed event
-      media = (socketMedia sockets client (const (pure ())) observe)
+      media = (socketMedia (socketRules (callRules call)) client (const (pure ())) observe)
         {installControls = atomically . writeTVar controls . Just}
       execute "end_call" args request = do
         installed <- readTVarIO controls
@@ -132,10 +130,8 @@ conversation settings cfg ending sockets closed client = do
             finish current key = executeEndCall ending (snapshot current key) (effects current)
             snapshot current key = EndContext True False False False <$> hasPendingTools current key
             effects current = EndEffects (farewell current) (finishCall media) (stopSession current)
-            farewell current line completion = continue play configured
-              where
-                configured = (,) <$> announcementConfig settings line <*> rule settings "protocol" "ownerAnnouncementQuietMicros"
-                play (announcement, quiet) = playAnnouncement current announcement completion quiet False
+            farewell current line completion =
+              playAnnouncement current (announcementConfig call line) completion (ownerQuietMicros (callRules call)) False
         continue end ready
       execute _ _ _ = pure (Left (failure "tool_unavailable"))
       live = runLiveSession cfg execute media

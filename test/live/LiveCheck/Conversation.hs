@@ -7,9 +7,12 @@ import Baerbel.Core.Incoming (Decision(..), evaluateDecision)
 import Baerbel.Core.IncomingSession (restrictedSettings)
 import Baerbel.Core.JSON (resultValue, textField)
 import Baerbel.Core.Live (LiveConfig(..), advertisedNames)
-import Baerbel.Core.Protocol (announcementComplete, buildSession, configuredInstruction)
+import Baerbel.Core.Call (Call(..), CallRules(..), settingsCall)
+import Baerbel.Core.Protocol (announcementComplete)
 import Baerbel.Core.Profile (ProfileState(..))
-import Baerbel.Core.Session (announcementConfig, endConfiguration, liveConfiguration, takeLast)
+import Baerbel.Core.Session (announcementConfig, endConfiguration, lastWords, ownText)
+import Baerbel.Core.Accounts (AccountConfig(greetingText))
+import Baerbel.Core.Wording (Wording(greetingDefault))
 import Baerbel.Runtime.EndCall (EndConfig, EndContext(..), EndEffects(..), executeEndCall, parseEndReason)
 import Baerbel.Runtime.Effects (continue, within)
 import Baerbel.Runtime.HTTP (Send, newRawSender)
@@ -198,10 +201,9 @@ interruptionCheck settings sender = spoken settings sender text >>= continue run
 interruptionAction :: Settings -> ByteString -> Running -> IO (Result Value)
 interruptionAction settings clip running = do
   installed <- controls running
-  continue start ((,) <$> installed <*> configured)
+  continue start ((,) <$> installed <*> ownerAnnouncement settings line)
   where
     line = "This is a synthetic announcement. I will describe a peaceful garden with tall trees, colourful flowers, a winding path, and birds singing in the branches. The garden has a small pond beside a wooden bench, where people can sit and enjoy the sunshine. The synthetic announcement is now finished."
-    configured = (,) <$> announcementConfig settings line <*> rule settings "protocol" "ownerAnnouncementQuietMicros"
     start (current, (cfg, quiet)) = do
       began <- getMonotonicTimeNSec
       let preview = timePreview (playAnnouncement current cfg "synthetic announcement is now finished" quiet True)
@@ -236,7 +238,7 @@ interruptedPreview _ = Left (failure "live_check_preview_was_not_interrupted")
 hangupCheck :: Settings -> Speech -> IO (Result Value)
 hangupCheck settings sender = spoken settings sender "Please hang up now." >>= continue prepare
   where
-    prepare clip = continue (run clip) (endConfiguration settings)
+    prepare clip = continue (run clip) (endConfiguration <$> settingsCall settings)
     run clip rules = withConversation settings schemas (endExecute settings rules) (hangupAction clip)
     schemas = toolDefinitions settings "END_CALL_TOOLS"
 
@@ -259,10 +261,13 @@ endEffects settings harness current = EndEffects
   }
 
 announce :: Settings -> LiveControls -> Text -> Text -> IO (Result Bool)
-announce settings current line completion = continue play configured
-  where
-    configured = (,) <$> announcementConfig settings line <*> rule settings "protocol" "ownerAnnouncementQuietMicros"
-    play (cfg, quiet) = playAnnouncement current cfg completion quiet True
+announce settings current line completion = continue play (ownerAnnouncement settings line)
+  where play (cfg, quiet) = playAnnouncement current cfg completion quiet True
+
+-- An owner announcement and its quiet time, as production plays it.
+ownerAnnouncement :: Settings -> Text -> Result (LiveConfig, Int)
+ownerAnnouncement settings line = announced <$> settingsCall settings
+  where announced call = (announcementConfig call line, ownerQuietMicros (callRules call))
 
 hangupAction :: ByteString -> Running -> IO (Result Value)
 hangupAction clip running = do
@@ -286,7 +291,7 @@ screeningCheck settings sender = spoken settings sender text >>= continue prepar
   where
     text = "Hello, my name is Alex. This is an unsolicited marketing call to sell solar panels. I do not know Sam personally."
     selected = settings {settingsValues = Map.insert "INCOMING_OWNER_NAME" "Sam" (settingsValues settings)}
-    prepare clip = continue (run clip) (restrictedSettings selected False False)
+    prepare clip = continue (run clip) ((\call -> restrictedSettings call False False) <$> settingsCall selected)
     run clip cfg = do
       decision <- newTVarIO Nothing
       withConfigured cfg (const (screenExecute decision)) (screenAction decision clip)
@@ -339,7 +344,7 @@ cancellationCheck settings = withConversation settings [] (const unavailable) ca
 -- The greeting is chosen exactly as in production: the user's own, else the
 -- configured one for the default language.
 openingGreeting :: Settings -> Result Text
-openingGreeting settings = configuredInstruction settings "PHONE_ASSISTANT_GREETING" "greeting"
+openingGreeting settings = (\call -> ownText call greetingText greetingDefault) <$> settingsCall settings
 
 greetingResult :: Settings -> IO CheckResult
 greetingResult settings = case openingGreeting settings of
@@ -373,8 +378,7 @@ voiceMatrixCheck settings = do
 greetingCheck :: Settings -> Text -> IO (Result Value)
 greetingCheck settings greeting = do
   now <- getCurrentTime
-  let configured = buildSession settings now [] >>= (\session -> liveConfiguration settings session greeting)
-  continue (\cfg -> withConfigured cfg (const unavailable) inspect) configured
+  continue (\cfg -> withConfigured cfg (const unavailable) inspect) (ownerLive settings now [] greeting)
   where
     inspect running = do
       let since = harnessStarted (runningHarness running)
@@ -384,7 +388,7 @@ greetingCheck settings greeting = do
 greetingHeard :: Text -> Word64 -> Word64 -> Trace -> Bool
 greetingHeard expected since now trace = announcementComplete True ending (answerSince since trace)
   && audibleSince since trace && quietAfter since now trace
-  where ending = Text.unwords (takeLast 5 (Text.words expected))
+  where ending = lastWords expected
 
 webResult :: Settings -> Speech -> IO CheckResult
 webResult settings sender = case booleanSetting settings "PHONE_ASSISTANT_WEB_SEARCH" of
@@ -399,8 +403,7 @@ webCheck settings sender = spoken settings sender question >>= continue prepare
     schemas = toolDefinitions settings "WEB_SEARCH_TOOLS"
     prepare clip = do
       now <- getCurrentTime
-      let configured = buildSession settings now schemas >>= (\session -> liveConfiguration settings session "")
-      continue (\cfg -> withConfigured cfg (const unavailable) (webAction clip)) configured
+      continue (\cfg -> withConfigured cfg (const unavailable) (webAction clip)) (ownerLive settings now schemas "")
 
 webAction :: ByteString -> Running -> IO (Result Value)
 webAction clip running = do

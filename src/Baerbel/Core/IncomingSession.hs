@@ -1,99 +1,71 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Baerbel.Core.IncomingSession where
 
-import Baerbel.Core.Config (Settings, setting, rule, toolDefinitions)
-import Baerbel.Core.Error (Result, failure)
+import Baerbel.Core.Accounts ( AccountConfig(..) )
+import Baerbel.Core.Call ( Call(..), CallRules(..), CallTools(..), IncomingRules(..))
 import Baerbel.Core.Incoming (Decision(..), restrictTools, callerDisplayName)
 import Baerbel.Core.Live (LiveConfig)
-import Baerbel.Core.Protocol (SessionRole(Restricted), SessionSettings(..), voiceIdentity, applyInstructions)
-import Baerbel.Core.Session (liveConfiguration, announcementConfig)
+import Baerbel.Core.Protocol (SessionRole(Restricted), applyInstructions)
+import Baerbel.Core.Session (announcementConfig, lastWords, liveConfiguration, sessionFor)
 import Baerbel.Core.SMS (Delivery(..))
 import Baerbel.Core.Telephony (IncomingEnd(..))
+import Baerbel.Core.Wording (Screening(..), Wording(..))
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
-import qualified Data.Map.Strict as Map
 import qualified Data.Text as T
 
-screenBudget :: Settings -> Bool -> Double -> Double -> Result Int
-screenBudget settings allowMessages seconds elapsed = do
-  announcementSeconds <- rule settings "incoming" "ANNOUNCEMENT_TIMEOUT"
-  reserve <- rule settings "incoming" reserveKey
-  maximumMicros <- rule settings "incoming" "screeningMicros"
-  let remaining = seconds * 1000000 - elapsed - announcementSeconds * 1000000 - reserve
-  pure (max 0 (min maximumMicros (floor remaining)))
+screenBudget :: Call -> Bool -> Double -> Double -> Int
+screenBudget call allowMessages seconds elapsed = max 0 (min (screeningMicros timing) (floor remaining))
   where
-    reserveKey :: Text
-    reserveKey | allowMessages = "messageWaitMicros"
-               | otherwise = "reserveMicros"
+    timing = incomingRules (callRules call)
+    reserve | allowMessages = messageWaitMicros timing
+            | otherwise = reserveMicros timing
+    remaining = seconds * 1000000 - elapsed - fromIntegral (announcementSeconds timing) * 1000000 - fromIntegral reserve
 
-messageCompletion :: Delivery -> (Text, IncomingEnd)
-messageCompletion Sent = ("messageSent", MessageSent)
-messageCompletion Failed = ("messageUncertain", MessageFailed)
-messageCompletion _ = ("messageUncertain", MessageUncertain)
+messageCompletion :: Delivery -> (Wording Text -> Text, IncomingEnd)
+messageCompletion Sent = (messageSent, MessageSent)
+messageCompletion Failed = (messageUncertain, MessageFailed)
+messageCompletion _ = (messageUncertain, MessageUncertain)
 
-announcement :: Settings -> Text -> [(Text, Text)] -> Result (LiveConfig, Text, Int, Int)
-announcement settings key replacements = do
-  template <- rule settings "incoming" key
-  fields <- names settings
-  let line = applyInstructions template (replacements ++ fields)
-      wordsInLine = T.words line
-      completion = T.unwords (drop (max 0 (length wordsInLine - 5)) wordsInLine)
-  cfg <- announcementConfig settings line
-  quiet <- rule settings "protocol" "announcementQuietMicros"
-  seconds <- rule settings "incoming" "ANNOUNCEMENT_TIMEOUT"
-  let duration = seconds * 1000000
-  pure (cfg, completion, quiet, duration)
-
-names :: Settings -> Result [(Text, Text)]
-names settings = do
-  assistant <- spokenName settings
-  fallback <- rule settings "settings" "incoming_owner_name"
-  let configured = setting settings "INCOMING_OWNER_NAME"
-      requested | T.null configured = fallback
-                | otherwise = configured
-      owner = fromMaybe fallback (callerDisplayName False requested)
-  pure [("{owner}", owner), ("{assistant}", assistant)]
-
-spokenName :: Settings -> Result Text
-spokenName settings = rule settings "incoming" "spokenName"
-
-restrictedSettings :: Settings -> Bool -> Bool -> Result LiveConfig
-restrictedSettings settings allowMessages messageOnly = do
-  identity <- voiceIdentity settings
-  fields <- names settings
-  template <- screeningInstructions settings allowMessages messageOnly
-  greetingTemplate <- rule settings "incoming" greetingKey
-  tokens <- rule settings "incoming" tokenKey
-  rate <- rule settings "runtime" "provider_rate"
-  let instructions = identity <> "\n\n" <> applyInstructions template fields
-      greeting = applyInstructions greetingTemplate fields
-      schemas = toolDefinitions settings "SCREENING_TOOLS" ++ toolDefinitions settings "MESSAGE_TOOL"
-      tools = restrictTools allowMessages messageOnly schemas
-      session = SessionSettings Restricted (setting settings "OPENAI_LIVE_MODEL")
-        (setting settings "OPENAI_LIVE_VOICE") instructions (setting settings "OPENAI_CHAT_MODEL")
-        instructions (setting settings "OPENAI_CHAT_REASONING_EFFORT")
-        (setting settings "OPENAI_CHAT_SERVICE_TIER") tokens tools rate
-  liveConfiguration settings session greeting
+announcement :: Call -> (Wording Text -> Text) -> [(Text, Text)] -> (LiveConfig, Text, Int, Int)
+announcement call line replacements = (announcementConfig call spoken, lastWords spoken, quietMicros rules, duration)
   where
-    greetingKey :: Text
-    greetingKey | messageOnly = "messageGreeting"
-                | otherwise = "screenGreeting"
-    tokenKey :: Text
-    tokenKey | allowMessages = "messageTokenLimit"
-             | otherwise = "screenTokenLimit"
+    rules = callRules call
+    spoken = applyInstructions (line (callWording call)) (replacements ++ names call)
+    duration = announcementSeconds (incomingRules rules) * 1000000
 
--- The screening prompt (rules.incoming.screening): the role, how this call may
--- end, whether messages can be taken, then the rules every screening shares.
-screeningInstructions :: Settings -> Bool -> Bool -> Result Text
-screeningInstructions settings allowMessages messageOnly = do
-  parts <- rule settings "incoming" "screening" :: Result (Map.Map Text Text)
-  let part key = maybe (Left (failure ("missing_rule:incoming.screening." <> key))) Right (Map.lookup key parts)
-  T.unwords <$> traverse part ["role", mode, messages, "rules"]
+names :: Call -> [(Text, Text)]
+names call = [("{owner}", owner), ("{assistant}", spokenName wording)]
   where
-    mode | messageOnly = "message_only"
-         | otherwise = "forward"
-    messages | allowMessages = "take_message"
-             | otherwise = "no_messages"
+    wording = callWording call
+    configured = ownerName (callAccount call)
+    requested | T.null configured = ownerDefault wording
+              | otherwise = configured
+    owner = fromMaybe (ownerDefault wording) (callerDisplayName False requested)
+
+restrictedSettings :: Call -> Bool -> Bool -> LiveConfig
+restrictedSettings call allowMessages messageOnly = liveConfiguration call session greeting
+  where
+    rules = callRules call
+    wording = callWording call
+    fields = names call
+    instructions = identity wording <> "\n\n" <> applyInstructions (screeningInstructions call allowMessages messageOnly) fields
+    greeting = applyInstructions (if messageOnly then messageGreeting wording else screenGreeting wording) fields
+    tokens | allowMessages = messageTokens (incomingRules rules)
+           | otherwise = screenTokens (incomingRules rules)
+    tools = restrictTools allowMessages messageOnly (screeningTools (callTools rules))
+    session = sessionFor call Restricted instructions instructions tokens tools
+
+-- The screening prompt: the role, how this call may end, whether messages can be
+-- taken, then the rules every screening shares.
+screeningInstructions :: Call -> Bool -> Bool -> Text
+screeningInstructions call allowMessages messageOnly = T.unwords [screenRole parts, mode, taking, sharedRules parts]
+  where
+    parts = screeningParts (callWording call)
+    mode | messageOnly = messageOnlyPart parts
+         | otherwise = forwardPart parts
+    taking | allowMessages = takeMessagePart parts
+           | otherwise = noMessagesPart parts
 
 decisionLabels :: Decision -> (Text, Text)
 decisionLabels (Forward reason _ _) = ("forward", reason)

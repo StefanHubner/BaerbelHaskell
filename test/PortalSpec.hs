@@ -7,6 +7,7 @@ import Baerbel.Core.Config (Global(..), Settings(..), User(..), resolveSettings,
 import Baerbel.Core.Mail (Draft(..))
 import Baerbel.Core.AccountLog (LogEntry(..), ToolCount(..))
 import Baerbel.Runtime.Usage (accountLog, meterReport, toolCounts)
+import Baerbel.Core.Accounts (accountConfig)
 import Baerbel.Runtime.CodeCall (callable, codeCallFields)
 import Control.Monad (forM_, (>=>))
 import Crypto.Hash (SHA256)
@@ -348,7 +349,7 @@ checkAddressBook db = do
       submit importPath upload `shouldReturn` status200
       listContacts store `shouldReturn` Right [astrid, elodie]
       listContacts stranger `shouldReturn` Right []
-      withServices store (required (serviceRules settings)) settings (checkCallLookups store) `shouldReturn` Right ()
+      withServices store (required (serviceRules settings)) (required (accountConfig settings)) (checkCallLookups store) `shouldReturn` Right ()
       let removal = encodeBytes (Contact "Élodie" "+447781123456" "")
       requestStatus app [] "DELETE" base removal `shouldReturn` status403
       requestStatus app headers "DELETE" base removal `shouldReturn` status200

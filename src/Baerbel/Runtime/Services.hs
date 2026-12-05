@@ -15,8 +15,7 @@ import Baerbel.Core.Services
       renderProfileContext )
 import Baerbel.Core.TimeZones ( timeZones )
 import Baerbel.Runtime.Calendar ( calendar, TimeZones(..) )
-import Baerbel.Runtime.Config
-    ( Settings, setting, booleanSetting )
+import Baerbel.Core.Accounts ( AccountConfig(..) )
 import Baerbel.Runtime.AddressBook (namesForNumber)
 import Baerbel.Runtime.Contacts (ContactSearch, Query(..), SearchResult(..), contactTool, googleContactSearch, preferLocal, prepareSearch)
 import Baerbel.Core.ProviderConfig (ContactsRules(..))
@@ -73,19 +72,19 @@ scopedService :: Text -> [Value] -> IO Execute -> Factory
 scopedService name schemas prepare = Scoped (Service name schemas <$> prepare)
 type Accounts = Map Text Send
 
-withServices :: AccountStore -> ServiceRules -> Settings -> (Services -> IO (Result a)) -> IO (Result a)
-withServices store rules settings action = do
+withServices :: AccountStore -> ServiceRules -> AccountConfig -> (Services -> IO (Result a)) -> IO (Result a)
+withServices store rules account action = do
   sender <- newSenderWith (mutationPolicy (httpMutations rules))
-  prepared <- prepareAccounts store rules settings sender
-  Effects.continue (bindGoogle store rules settings sender action) prepared
+  prepared <- prepareAccounts store rules account sender
+  Effects.continue (bindGoogle store rules account sender action) prepared
 
 -- Gmail needs the private PIN; without one it stays unconnected.
-prepareAccounts :: AccountStore -> ServiceRules -> Settings -> Send -> IO (Result Accounts)
-prepareAccounts store rules settings sender = do
+prepareAccounts :: AccountStore -> ServiceRules -> AccountConfig -> Send -> IO (Result Accounts)
+prepareAccounts store rules account sender = do
   results <- traverse (prepareAccount store rules sender) (filter wanted accounts)
   pure (Map.fromList . catMaybes <$> sequence results)
   where
-    locked = Text.null (setting settings "PHONE_ASSISTANT_PRIVATE_PIN_HASH")
+    locked = Text.null (pinHash account)
     wanted (AccountSpec name _ _) = not (locked && name == "gmail")
 
 prepareAccount :: AccountStore -> ServiceRules -> Send -> AccountSpec -> IO (Result (Maybe (Text, Send)))
@@ -99,8 +98,8 @@ prepareAccount store rules sender spec@(AccountSpec name _ _) = do
       let authorized request = prefixErrors name <$> authenticated source sender request
       pure (Right (name, authorized))
 
-bindGoogle :: AccountStore -> ServiceRules -> Settings -> Send -> (Services -> IO (Result a)) -> Accounts -> IO (Result a)
-bindGoogle store rules settings sender action prepared = openLedger "gmail" withMail
+bindGoogle :: AccountStore -> ServiceRules -> AccountConfig -> Send -> (Services -> IO (Result a)) -> Accounts -> IO (Result a)
+bindGoogle store rules account sender action prepared = openLedger "gmail" withMail
   where
     openLedger name next
       | not (Map.member name prepared) = next Nothing
@@ -108,11 +107,11 @@ bindGoogle store rules settings sender action prepared = openLedger "gmail" with
     withMail mailLedger = openLedger "calendar" (withCalendar mailLedger)
     withCalendar mailLedger calendarLedger = do
       stored <- accountProfile store rules
-      Effects.continue (bindDirectory . assembleServices store rules settings sender prepared mailLedger calendarLedger) stored
+      Effects.continue (bindDirectory . assembleServices store rules account sender prepared mailLedger calendarLedger) stored
     bindDirectory services = withDirectory directory directorySender (action . services . screeningLookup directory store)
     directory = callerDirectory rules
     directorySender
-      | booleanSetting settings "INCOMING_SCREENING_ENABLED" == Right True = Map.lookup "contacts" prepared
+      | screening account = Map.lookup "contacts" prepared
       | otherwise = Nothing
 
 screeningLookup :: DirectoryRules -> AccountStore -> LookupCaller -> LookupCaller
@@ -123,12 +122,12 @@ screeningLookup rules store cloud number = do
     Right [name] -> pure (listToMaybe (Text.words name) >>= greetingName rules)
     _ -> pure Nothing
 
-assembleServices :: AccountStore -> ServiceRules -> Settings -> Send -> Accounts -> Maybe Ledger -> Maybe Ledger -> ProfileStore -> LookupCaller -> Services
-assembleServices book rules settings sender prepared mailLedger calendarLedger store lookupCaller =
+assembleServices :: AccountStore -> ServiceRules -> AccountConfig -> Send -> Accounts -> Maybe Ledger -> Maybe Ledger -> ProfileStore -> LookupCaller -> Services
+assembleServices book rules account sender prepared mailLedger calendarLedger store lookupCaller =
   Services (primary ++ extras) (Just (profileContext rules store)) lookupCaller (noteDelivery rules prepared mailLedger) Nothing
   where
     primary = googleServices rules prepared mailLedger calendarLedger
-    extras = otherServices book rules settings sender prepared store
+    extras = otherServices book rules account sender prepared store
 
 noteDelivery :: ServiceRules -> Accounts -> Maybe Ledger -> Maybe (IO NoteDelivery)
 noteDelivery rules prepared mailLedger = deliver <$> Map.lookup "gmail" prepared <*> mailLedger
@@ -147,12 +146,12 @@ googleServices rules prepared mailLedger calendarLedger = mail ++ agenda
     (Just sender, Just state) -> [build sender state]
     _ -> []
 
-otherServices :: AccountStore -> ServiceRules -> Settings -> Send -> Accounts -> ProfileStore -> Factories
-otherServices book rules settings sender prepared store = concat
+otherServices :: AccountStore -> ServiceRules -> AccountConfig -> Send -> Accounts -> ProfileStore -> Factories
+otherServices book rules account sender prepared store = concat
   [ storedProfile rules store
   , contactServices rules book (Map.lookup "contacts" prepared)
-  , mapServices rules settings sender
-  , windServices rules settings sender store
+  , mapServices rules sender
+  , windServices rules account sender store
   ]
 
 storedProfile :: ServiceRules -> ProfileStore -> Factories
@@ -186,15 +185,15 @@ emailContactSearch rules store name = Effects.continue (preferLocal contacts sto
       lookupContact <- googleContactSearch contacts sender
       lookupContact search
 
-mapServices :: ServiceRules -> Settings -> Send -> Factories
-mapServices rules settings sender
+mapServices :: ServiceRules -> Send -> Factories
+mapServices rules sender
   | Text.null key = []
   | otherwise = [scopedService "maps" schemas (maps mapsRules (mapsRoute rules) (Text.replace key "[redacted]") authorized elevation getCurrentTime)]
   where
   Toolset mapsRules schemas = mapsToolset rules
-  key = setting settings "GOOGLE_MAPS_API_KEY"
+  key = mapsKey rules
   authorized request = sender (mapsAuthorization key request)
-  elevation = booleanSetting settings "PHONE_ASSISTANT_MAPS_ELEVATION" == Right True
+  elevation = mapsElevation rules
 
 withCallServices :: Services -> ([Service] -> IO (Result a)) -> IO (Result a)
 withCallServices services action = traverse open (serviceFactories services) >>= scopeServices action
@@ -219,15 +218,14 @@ dispatch services name arguments ident = case filter matches services of
   where
   matches service = (servicePrefix service <> "_") `Text.isPrefixOf` name
 
-windServices :: ServiceRules -> Settings -> Send -> ProfileStore -> Factories
-windServices rules settings sender store
-  | not enabled = []
+windServices :: ServiceRules -> AccountConfig -> Send -> ProfileStore -> Factories
+windServices rules account sender store
+  | not (useWindguru account) = []
   | otherwise = [scopedService "windguru" schemas prepare]
   where
     Toolset windRules schemas = windToolset rules
     forecast = readForecastSet . fmap Just <$> profileRead store
     prepare = windguru windRules sender getCurrentTime (zonedInstant timeZones) forecast
-    enabled = booleanSetting settings "PHONE_ASSISTANT_WINDGURU" == Right True
 
 accountProfile :: AccountStore -> ServiceRules -> IO (Result ProfileStore)
 accountProfile scoped rules = fmap (store <$) (profileRead store)
@@ -236,9 +234,9 @@ accountProfile scoped rules = fmap (store <$) (profileRead store)
 profileContext :: ServiceRules -> ProfileStore -> IO (Result Text)
 profileContext rules store = Right . renderProfileContext (toolsetRules (profileToolset rules)) (profilePrefix rules) <$> profileRead store
 
-checkServices :: AccountStore -> ServiceRules -> Settings -> IO (Result ())
-checkServices store rules settings = do
+checkServices :: AccountStore -> ServiceRules -> AccountConfig -> IO (Result ())
+checkServices store rules account = do
   sender <- newSender
-  accountsResult <- prepareAccounts store rules settings sender
+  accountsResult <- prepareAccounts store rules account sender
   profileResult <- accountProfile store rules
   pure (void accountsResult <* profileResult)

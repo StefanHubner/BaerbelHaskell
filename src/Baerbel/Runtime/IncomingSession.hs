@@ -1,9 +1,10 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Baerbel.Runtime.IncomingSession
-  ( IncomingServices(..), incomingSession, restrictedSettings, spokenName
+  ( IncomingServices(..), incomingSession
   ) where
 
-import Baerbel.Core.Config ( Settings, booleanSetting, rule, withPartyLanguage )
+import Baerbel.Core.Accounts ( AccountConfig(..) )
+import Baerbel.Core.Call ( Call(..), CallRules(..), IncomingRules(..), callTelephony, forParty )
 import Baerbel.Core.Error ( Result, failure )
 import Baerbel.Core.Incoming
     ( Decision(LeaveMessage, Forward, Decline),
@@ -21,8 +22,8 @@ import Baerbel.Runtime.ManagedMedia
 import Baerbel.Runtime.Messages ( Messages(..), Context )
 import Baerbel.Runtime.Provider ( Execute )
 import Baerbel.Runtime.SMS ( Receipt(..), Delivery(..) )
-import Baerbel.Runtime.Session
-    ( telephonyConfiguration, runAnnouncement, playHandoff )
+import Baerbel.Core.Wording ( Wording(..) )
+import Baerbel.Runtime.Session ( runAnnouncement, playHandoff )
 import Baerbel.Runtime.Telephony
     ( TelephonyConfig,
       IncomingControl(..),
@@ -55,39 +56,35 @@ data IncomingServices = IncomingServices
   , incomingMessages :: Maybe Messages }
 
 data IncomingScope = IncomingScope
-  { scopeSettings :: Settings, scopeServices :: IncomingServices
+  { scopeCall :: Call, scopeServices :: IncomingServices
   , scopeIdentifier :: Text, scopeNative :: IncomingControl
   , scopeMedia :: Media, scopeContext :: Maybe Context, scopeAllowsMessages :: Bool, scopeReport :: Report
-  -- The owner's own settings: the handoff summary is spoken to the owner.
-  , scopeOwnerSettings :: Settings }
+  -- The owner's own call: the handoff summary is spoken to the owner.
+  , scopeOwnerCall :: Call }
 
 data Selected = Selected Decision (Maybe (Async Receipt))
 
-incomingSession :: Settings -> IncomingServices -> Report -> Registry -> Handoffs -> Text -> Socket -> IO (Result ())
-incomingSession settings services output registry handoffs identifier connection =
-  Effects.continue route (telephonyConfiguration settings)
-  where
-    route :: TelephonyConfig -> IO (Result ())
-    route native = do
-      claimed <- claimHandoff native handoffs identifier
-      let screen = withManaged registry identifier connection (bindSession settings services output native handoffs identifier)
-      Effects.continue (maybe screen (playHandoff settings connection)) claimed
+incomingSession :: Call -> IncomingServices -> Report -> Registry -> Handoffs -> Text -> Socket -> IO (Result ())
+incomingSession call services output registry handoffs identifier connection = do
+  claimed <- claimHandoff native handoffs identifier
+  let screen = withManaged registry identifier connection (bindSession call services output native handoffs identifier)
+  Effects.continue (maybe screen (playHandoff call connection)) claimed
+  where native = callTelephony call
 
-bindSession :: Settings -> IncomingServices -> Report -> TelephonyConfig -> Handoffs -> Text -> ManagedCall -> IO (Result ())
-bindSession settings services output native handoffs identifier managed = do
+bindSession :: Call -> IncomingServices -> Report -> TelephonyConfig -> Handoffs -> Text -> ManagedCall -> IO (Result ())
+bindSession call services output native handoffs identifier managed = do
   opened <- openIncoming native handoffs identifier (pauseManaged managed)
   Effects.continue run opened
   where
     run :: IncomingControl -> IO (Result ())
-    run control = boundSession settings services output identifier control (managedMedia managed) `finally` closeIncoming control
+    run control = boundSession call services output identifier control (managedMedia managed) `finally` closeIncoming control
 
-boundSession :: Settings -> IncomingServices -> Report -> Text -> IncomingControl -> Media -> IO (Result ())
-boundSession settings services output identifier native transport = do
+boundSession :: Call -> IncomingServices -> Report -> Text -> IncomingControl -> Media -> IO (Result ())
+boundSession call services output identifier native transport = do
   context <- maybe (pure Nothing) (\service -> beginContext service (eventIdentifier native)) (incomingMessages services)
-  let allows = isJust (incomingMessages services) && incomingMessagesEnabled native
-        && booleanSetting settings "INCOMING_MESSAGES_ENABLED" == Right True
-      caller = withPartyLanguage (maybeToList (incomingCallback native)) settings
-      scope = IncomingScope caller services identifier native transport context allows output settings
+  let allows = isJust (incomingMessages services) && incomingMessagesEnabled native && messages (callAccount call)
+      caller = forParty (maybeToList (incomingCallback native)) call
+      scope = IncomingScope caller services identifier native transport context allows output call
   boundedWorkflow scope `finally` finishScope scope
 
 finishScope :: IncomingScope -> IO ()
@@ -108,7 +105,7 @@ workflow scope = do
   name <- lookupKnown scope
   let messageOnly = channelMessageOnly (incomingNativeChannel (scopeNative scope))
   case (messageOnly && not (scopeAllowsMessages scope), name) of
-    (True, _) -> speak scope "unavailableMessage" [] >> terminateIncoming (scopeNative scope) MessageFailed
+    (True, _) -> speak scope unavailableMessage [] >> terminateIncoming (scopeNative scope) MessageFailed
     (False, Just known) -> forwardKnown scope known
     (False, Nothing) -> screenUnknown scope started
 
@@ -120,9 +117,8 @@ lookupKnown scope
     native :: IncomingControl
     native = scopeNative scope
     lookupNumber :: Text -> IO (Maybe Text)
-    lookupNumber number = case rule (scopeSettings scope) "incoming" "lookupMicros" of
-      Left _ -> pure Nothing
-      Right micros -> fmap (joinName . fromMaybe Nothing) (timeout micros (lookupIncomingCaller (scopeServices scope) number))
+    lookupNumber number = fmap (joinName . fromMaybe Nothing) (timeout micros (lookupIncomingCaller (scopeServices scope) number))
+    micros = lookupMicros (incomingRules (callRules (scopeCall scope)))
     joinName :: Maybe Text -> Maybe Text
     joinName candidate = candidate >>= callerDisplayName False
 
@@ -131,7 +127,7 @@ forwardKnown scope name = do
   let short = fromMaybe name (callerDisplayName True name)
   observeKnown scope short
   scopeReport scope "incoming_classified" ["call_id" .= scopeIdentifier scope, "caller_class" .= ("known" :: Text)]
-  speak scope "knownGreeting" [("{name}", short)]
+  speak scope knownGreeting [("{name}", short)]
   forwardWithFacts scope name "" True
 
 observeKnown :: IncomingScope -> Text -> IO ()
@@ -144,17 +140,14 @@ screenUnknown scope started = do
                   | otherwise = "unknown"
   scopeReport scope "incoming_classified" ["call_id" .= scopeIdentifier scope, "caller_class" .= (callerClass :: Text)]
   let elapsed = fromIntegral (now - started) / 1000
-  case screenBudget (scopeSettings scope) (scopeAllowsMessages scope) (incomingSeconds (scopeNative scope)) elapsed of
-    Left problem -> pure (Left problem)
-    Right micros | micros <= 0 -> terminateIncoming (scopeNative scope) ScreeningTimeout
-    Right micros -> decideUnknown scope micros
+  case screenBudget (scopeCall scope) (scopeAllowsMessages scope) (incomingSeconds (scopeNative scope)) elapsed of
+    micros | micros <= 0 -> terminateIncoming (scopeNative scope) ScreeningTimeout
+    micros -> decideUnknown scope micros
 
 decideUnknown :: IncomingScope -> Int -> IO (Result ())
-decideUnknown scope micros = case restrictedSettings (scopeSettings scope) (scopeAllowsMessages scope) messageOnly of
-  Left problem -> pure (Left problem)
-  Right cfg -> do
-    selected <- selectDecision scope micros cfg
-    Effects.continue (completeDecision scope) selected
+decideUnknown scope micros = do
+  selected <- selectDecision scope micros (restrictedSettings (scopeCall scope) (scopeAllowsMessages scope) messageOnly)
+  Effects.continue (completeDecision scope) selected
   where
     messageOnly :: Bool
     messageOnly = channelMessageOnly (incomingNativeChannel (scopeNative scope))
@@ -225,9 +218,9 @@ completeDecision scope (Selected decision delivery) = do
   complete decision
   where
     complete :: Decision -> IO (Result ())
-    complete (Forward _ name summary) = speak scope "forwardAnnouncement" [] >> forwardWithFacts scope name summary False
+    complete (Forward _ name summary) = speak scope forwardAnnouncement [] >> forwardWithFacts scope name summary False
     complete (Decline reason _ _) = do
-      speak scope "declineAnnouncement" []
+      speak scope declineAnnouncement []
       let outcome | reason == "timeout" = ScreeningTimeout
                   | otherwise = Declined
       terminateIncoming (scopeNative scope) outcome
@@ -235,25 +228,21 @@ completeDecision scope (Selected decision delivery) = do
 
 finishMessage :: IncomingScope -> Maybe (Async Receipt) -> IO (Result ())
 finishMessage scope delivery = do
-  result <- awaitMessage (scopeSettings scope) delivery
+  result <- awaitMessage (scopeCall scope) delivery
   let status = maybe Uncertain receiptStatus result
-      (announcementKey, reason) = messageCompletion status
+      (closing, reason) = messageCompletion status
   scopeReport scope "incoming_message_result" ["call_id" .= scopeIdentifier scope, "status" .= status]
-  speak scope announcementKey []
+  speak scope closing []
   terminateIncoming (scopeNative scope) reason
 
-awaitMessage :: Settings -> Maybe (Async Receipt) -> IO (Maybe Receipt)
+awaitMessage :: Call -> Maybe (Async Receipt) -> IO (Maybe Receipt)
 awaitMessage _ Nothing = pure (Just (Receipt Failed Nothing Nothing))
-awaitMessage settings (Just task) = case rule settings "incoming" "messageWaitMicros" of
-  Left _ -> pure Nothing
-  Right micros -> timeout micros (wait task)
+awaitMessage call (Just task) = timeout (messageWaitMicros (incomingRules (callRules call))) (wait task)
 
 forwardWithFacts :: IncomingScope -> Text -> Text -> Bool -> IO (Result ())
-forwardWithFacts scope name summary known = case rule (scopeOwnerSettings scope) "incoming" "handoff" of
-  Left problem -> pure (Left problem)
-  Right rules -> forwardIncoming (scopeNative scope) (handoffLine rules name summary known)
+forwardWithFacts scope name summary known =
+  forwardIncoming (scopeNative scope) (handoffLine (handoff (callWording (scopeOwnerCall scope))) name summary known)
 
-speak :: IncomingScope -> Text -> [(Text, Text)] -> IO ()
-speak scope key replacements = case announcement (scopeSettings scope) key replacements of
-  Left _ -> pure ()
-  Right (cfg, completion, quiet, duration) -> void (timeout duration (runAnnouncement cfg (scopeMedia scope) completion quiet))
+speak :: IncomingScope -> (Wording Text -> Text) -> [(Text, Text)] -> IO ()
+speak scope line replacements = void (timeout duration (runAnnouncement cfg (scopeMedia scope) completion quiet))
+  where (cfg, completion, quiet, duration) = announcement (scopeCall scope) line replacements

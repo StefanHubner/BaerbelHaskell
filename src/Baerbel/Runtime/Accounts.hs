@@ -18,8 +18,8 @@ import Baerbel.Runtime.UserDatabase (initializeAccounts, readAccounts, saveGoogl
 import Baerbel.Core.Services (google, googleAccount, googleRequirements)
 
 import Baerbel.Runtime.Telephony (agiCommand, agiSession, routeHome)
-import Baerbel.Core.Routing (NumberValidator, homeEnabled)
-import Baerbel.Core.Session (telephonyConfiguration)
+import Baerbel.Core.Call (CallRules(..), accountCall, callTelephony)
+import Baerbel.Core.Routing (homeEnabled)
 import Baerbel.Core.Validation (validateSettings)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT(..), except, runExceptT)
@@ -50,18 +50,18 @@ installedAccounts path global installation = runExceptT $ do
     database = installationDatabase installation
     values = installationEnvironment installation
     validate settings = continue (validatePaths path path) (validateSettings settings)
-    prepare sub = fmap (fmap (\settings -> sub {subscriberSettings = settings})) (validate (subscriberSettings sub))
+    prepare sub = fmap (>>= subscriber (subscriberAccount sub)) (validate (subscriberSettings sub))
 
 data AccountIngress = AccountIngress
   { identifyAccount :: Bool -> Text -> IO (Result Text)
   , accountAGI :: Socket -> IO (Result ())
   }
 
-accountIngress :: Settings -> Map Text Subscriber -> IO (Result (Map Text Subscriber)) -> NumberValidator -> Result AccountIngress
-accountIngress shared accounts current validate = prepare <$> config
+accountIngress :: CallRules -> Map Text Subscriber -> IO (Result (Map Text Subscriber)) -> AccountIngress
+accountIngress calls accounts current = prepare (telephonyTemplate calls) (Map.map (callTelephony . accountCall calls . subscriberConfig) accounts)
   where
-    config = (,) <$> telephonyConfiguration shared <*> traverse (telephonyConfiguration . subscriberSettings) accounts
-    prepare (native, natives) = AccountIngress (findAccount native) route
+    validate = validator calls
+    prepare native natives = AccountIngress (findAccount native) route
       where
       rules = telephonyRules native
       route socket = agiSession rules (nativeAGIMicros rules) socket (dispatch natives rules socket)

@@ -3,8 +3,8 @@ module LiveCheck.Conversation.Session where
 import Baerbel.Core.Config (Settings(..))
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.Live (LiveConfig(..))
-import Baerbel.Core.Protocol (buildSession)
-import Baerbel.Core.Session (liveConfiguration)
+import Baerbel.Core.Call (settingsCall)
+import Baerbel.Core.Session (buildSession, liveConfiguration)
 import Baerbel.Core.Speech (audiblePCM, splitFrames)
 import Baerbel.Runtime.Concurrent (paceStream)
 import Baerbel.Runtime.Effects (continue, within)
@@ -35,10 +35,13 @@ data Harness = Harness
 
 data Running = Running {runningHarness :: Harness, runningTask :: Async (Result ())}
 
+-- The owner session exactly as production builds it.
+ownerLive :: Settings -> UTCTime -> [Value] -> Text -> Result LiveConfig
+ownerLive settings now schemas greeting = configured <$> settingsCall settings
+  where configured call = liveConfiguration call (buildSession call now schemas) greeting
+
 ownerConfiguration :: Settings -> UTCTime -> [Value] -> Result LiveConfig
-ownerConfiguration settings now schemas = do
-  session <- buildSession selected now schemas
-  liveConfiguration selected session ""
+ownerConfiguration settings now schemas = ownerLive selected now schemas ""
   where
     selected = settings {settingsValues = Map.union overrides (settingsValues settings)}
     overrides = Map.fromList [("PHONE_ASSISTANT_PRIVATE_PIN_HASH", ""), ("PHONE_ASSISTANT_WEB_SEARCH", "false")]

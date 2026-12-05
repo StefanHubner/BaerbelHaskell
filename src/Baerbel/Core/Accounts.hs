@@ -1,9 +1,9 @@
 module Baerbel.Core.Accounts where
 
-import Baerbel.Core.Config (Global(..), Settings, User(..), booleanSetting, resolveSettings, setting)
+import Baerbel.Core.Config (Global(..), Settings(..), User(..), booleanSetting, resolveSettings, setting)
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.Pin (parsePinHash)
-import Baerbel.Core.Routing (normalizeDestination)
+import Baerbel.Core.Routing (RouteSettings(..), normalizeDestination)
 import Control.Monad (unless, void)
 import Data.Aeson (Value(..))
 import qualified Data.Aeson.KeyMap as KeyMap
@@ -20,16 +20,27 @@ data Account = Account
   -- Enterprise is a Pro account with rules.plans.Enterprise applied on top.
   , accountEnterprise :: Bool }
 
-data Subscriber = Subscriber { subscriberAccount :: Account, subscriberSettings :: Settings }
+-- The account's own settings from the database, with its plan's switches.
+data AccountConfig = AccountConfig
+  { liveVoice :: Text, assistant :: Text, language :: Text, ownerName :: Text, mobile :: Text
+  , greetingText :: Text, instructionsText :: Text, pinHash :: Text, putThrough :: Text, eventsFile :: Text
+  , useWindguru :: Bool, ownerNotes :: Bool, noteTaker :: Bool, taskCalls :: Bool, screening :: Bool
+  , messages :: Bool, incomingSms :: Bool, directCalls :: Bool, routes :: RouteSettings }
+
+-- An account with its settings and the call configuration parsed from them.
+data Subscriber = Subscriber { subscriberAccount :: Account, subscriberSettings :: Settings, subscriberConfig :: AccountConfig }
+
+subscriber :: Account -> Settings -> Result Subscriber
+subscriber account settings = Subscriber account settings <$> accountConfig settings
 
 accountSettings :: Global -> Map Text Text -> Map Text Account -> Result (Map Text Subscriber)
 accountSettings global shared accounts = do
   unless separatePhones invalid
   checkKeys "shared" infrastructure shared
   subscribers <- Map.traverseWithKey prepare accounts
-  let active key = filter (enabled key) (Map.elems subscribers)
+  let active switch = filter (switch . subscriberConfig) (Map.elems subscribers)
       sharedResource key = length (active key) <= 1
-  unless (all sharedResource ["HOME_PHONE_ENABLED", "INCOMING_SMS_ENABLED"]) overlap
+  unless (all sharedResource [homeEnabled . routes, incomingSms]) overlap
   Right subscribers
   where
     entries = Map.elems accounts
@@ -48,10 +59,23 @@ accountSettings global shared accounts = do
           settings = resolveSettings global (User (Map.union features scoped))
       let pin = setting settings "PHONE_ASSISTANT_PRIVATE_PIN_HASH"
       unless (T.null pin) (void (parsePinHash pin))
-      Right (Subscriber account settings)
-    enabled key sub = booleanSetting (subscriberSettings sub) key == Right True
+      subscriber account settings
     overlap = Left (failure "account_resources_overlap")
     invalid = Left (failure "invalid_accounts")
+
+accountConfig :: Settings -> Result AccountConfig
+accountConfig settings = AccountConfig (value "OPENAI_LIVE_VOICE") (settingsAssistantName settings)
+    (settingsDefaultLanguage settings) (value "INCOMING_OWNER_NAME") (value "OWNER_MOBILE_E164")
+    (value "PHONE_ASSISTANT_GREETING") (value "PHONE_ASSISTANT_LIVE_INSTRUCTIONS") (value "PHONE_ASSISTANT_PRIVATE_PIN_HASH")
+    (value "PHONE_ASSISTANT_PUT_THROUGH") (value "INCOMING_EVENTS_FILE")
+  <$> switch "PHONE_ASSISTANT_WINDGURU" <*> switch "PHONE_ASSISTANT_OWNER_NOTES" <*> switch "PHONE_ASSISTANT_NOTE_TAKER"
+  <*> switch "PHONE_ASSISTANT_TASK_CALLS" <*> switch "INCOMING_SCREENING_ENABLED" <*> switch "INCOMING_MESSAGES_ENABLED"
+  <*> switch "INCOMING_SMS_ENABLED" <*> switch "PHONE_ASSISTANT_DIRECT_CALLS" <*> routing
+  where
+    value = setting settings
+    switch = booleanSetting settings
+    routing = RouteSettings <$> switch "TELEMATICA_OUTBOUND_ENABLED" <*> pure True
+      <*> switch "HOME_PHONE_ENABLED" <*> switch "PHONE_ASSISTANT_CALLS_ABROAD"
 
 checkKeys :: Text -> [Text] -> Map Text Text -> Result ()
 checkKeys scope allowed values = case filter (`notElem` allowed) (Map.keys values) of

@@ -1,6 +1,6 @@
 module Baerbel.Core.Services where
 
-import Baerbel.Core.Config (Settings, rule, toolDefinitions)
+import Baerbel.Core.Config (Settings, booleanSetting, rule, setting, toolDefinitions)
 import Baerbel.Core.Authorize (AuthorizationRules)
 import Baerbel.Core.OAuth (OAuthRules)
 import Baerbel.Core.Error ( Failure(..), Result, failure )
@@ -56,13 +56,13 @@ googleRequirements oauth (AccountSpec name _ _) =
 data Toolset r = Toolset { toolsetRules :: r, toolsetSchemas :: [Value] }
 
 -- The phone services' rules, read once at startup. None is translated or names the
--- assistant; the account's own switches stay with its settings.
+-- assistant; the account's own switches come with its call.
 data ServiceRules = ServiceRules
   { httpMutations :: [Mutation], serviceGoogle :: Google
   , gmailToolset :: Toolset GmailRules, calendarToolset :: Toolset CalendarRules, profileToolset :: Toolset ProfileRules
   , contactsToolset :: Toolset ContactsRules, mapsToolset :: Toolset MapsRules, mapsRoute :: RouteRules
   , windToolset :: Toolset WindguruRules, noteMail :: NoteMailRules, callerDirectory :: DirectoryRules
-  , memoryRules :: StoreRules, profilePrefix :: Text }
+  , memoryRules :: StoreRules, profilePrefix :: Text, mapsKey :: Text, mapsElevation :: Bool }
 
 serviceRules :: Settings -> Result ServiceRules
 serviceRules settings = ServiceRules <$> rule settings "http" "mutations" <*> google settings
@@ -70,6 +70,7 @@ serviceRules settings = ServiceRules <$> rule settings "http" "mutations" <*> go
   <*> provider "contacts" ["CONTACTS_TOOLS"] <*> provider "maps" ["MAPS_TOOLS"] <*> rule settings "providers" "route"
   <*> provider "windguru" ["WINDGURU_TOOLS", "WINDGURU_SET_TOOL"] <*> rule settings "notes" "mail"
   <*> rule settings "incoming_contacts" "directory" <*> rule settings "profile" "store" <*> rule settings "profile" "contextPrefix"
+  <*> pure (setting settings "GOOGLE_MAPS_API_KEY") <*> booleanSetting settings "PHONE_ASSISTANT_MAPS_ELEVATION"
   where
     provider :: FromJSON r => Text -> [Text] -> Result (Toolset r)
     provider key groups = (`Toolset` concatMap (toolDefinitions settings) groups) <$> rule settings "providers" key

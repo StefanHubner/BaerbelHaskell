@@ -3,8 +3,8 @@ module LiveCheck.Conversation.Pin (pinCheck) where
 import Baerbel.Core.Config (Settings(..), toolDefinitions)
 import Baerbel.Core.Error (Result)
 import Baerbel.Core.JSON (jsonOptions, textField)
-import Baerbel.Core.Protocol (buildSession)
-import Baerbel.Core.Session (liveConfiguration, pinConfiguration)
+import Baerbel.Core.Call (settingsCall)
+import Baerbel.Core.Session (pinConfiguration)
 import Baerbel.Runtime.Effects (continue)
 import Baerbel.Runtime.Live (Media(..))
 import Baerbel.Runtime.Pin (PinConfig(..), PinGate)
@@ -42,7 +42,7 @@ syntheticHash = "pbkdf2_sha256:600000:" <> hex salt <> ":" <> hex digest
     hex = Text.decodeUtf8 . convertToBase Base16
 
 pinCheck :: Settings -> Speech -> IO (Result Value)
-pinCheck settings sender = continue open (pinConfiguration selected)
+pinCheck settings sender = continue open (pinConfiguration <$> settingsCall selected)
   where
     selected = settings {settingsValues = Map.insert "PHONE_ASSISTANT_PRIVATE_PIN_HASH" syntheticHash (settingsValues settings)}
     open cfg = Pin.newPinGate cfg >>= continue (scoped cfg)
@@ -57,8 +57,7 @@ prepare settings sender cfg gate = speechPair settings sender request spokenPin 
     execute = dispatch [Service "gmail" schemas syntheticMailbox]
     start clips = do
       now <- getCurrentTime
-      let configured = buildSession settings now schemas >>= (\session -> liveConfiguration settings session "")
-      continue (\live -> withConfiguredMedia live (pinMedia cfg gate) (const execute) (pinAction gate clips)) configured
+      continue (\live -> withConfiguredMedia live (pinMedia cfg gate) (const execute) (pinAction gate clips)) (ownerLive settings now schemas "")
 
 pinMedia :: PinConfig -> PinGate -> Media -> Media
 pinMedia cfg gate transport = transport

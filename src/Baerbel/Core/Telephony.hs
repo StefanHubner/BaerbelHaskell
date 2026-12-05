@@ -2,6 +2,7 @@
 module Baerbel.Core.Telephony where
 
 import Baerbel.Core.AMI (AMIRules, Channel(..), Message, field, variable)
+import Baerbel.Core.Config (Settings, booleanSetting, integerSetting, rule, setting)
 import Baerbel.Core.CallState
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.JSON (jsonOptions, resultValue, textField)
@@ -22,6 +23,21 @@ data TelephonyConfig = TelephonyConfig
   { amiUsername :: Text, amiPassword :: Text, directEnabled :: Bool
   , routeSettings :: RouteSettings, dialTimeoutSeconds :: Int, recordingDirectory :: FilePath, telephonyRules :: TelephonyRules, amiRules :: AMIRules
   , routePhrases :: RoutePhrases }
+
+-- Telephony from configuration: the portal reads it for its code calls, and calls
+-- start from it before filling in the account and language (Core.Call).
+telephonyConfiguration :: Settings -> Result TelephonyConfig
+telephonyConfiguration settings = TelephonyConfig
+  (setting settings "PHONE_ASSISTANT_AMI_USERNAME") (setting settings "PHONE_ASSISTANT_AMI_PASSWORD")
+  <$> booleanSetting settings "PHONE_ASSISTANT_DIRECT_CALLS" <*> routes
+  <*> integerSetting settings "PHONE_ASSISTANT_DIRECT_CALL_TIMEOUT"
+  <*> rule settings "runtime" "recording_directory"
+  <*> rule settings "telephony" "service"
+  <*> rule settings "ami" "transport"
+  <*> rule settings "telephony" "speech"
+  where
+    routes = RouteSettings <$> booleanSetting settings "TELEMATICA_OUTBOUND_ENABLED"
+      <*> pure True <*> booleanSetting settings "HOME_PHONE_ENABLED" <*> booleanSetting settings "PHONE_ASSISTANT_CALLS_ABROAD"
 
 data CallReport = CallReport {callStatus :: Text, callTranscript :: Text} deriving (Generic, Eq, Show)
 instance ToJSON CallReport where toJSON = genericToJSON (jsonOptions 4)

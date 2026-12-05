@@ -1,20 +1,21 @@
 module Baerbel.Runtime.MailTasks
-  ( emailCommand, phoneCommand, messageText, PhoneTask(..), AccountSettings, ContactLookup, TaskPorts(..), runMailTurn, taskNumber ) where
+  ( emailCommand, phoneCommand, messageText, PhoneTask(..), AccountCall, ContactLookup, TaskPorts(..), runMailTurn, taskNumber ) where
 
 import Baerbel.Core.AddressBook (contactDestination)
 import Baerbel.Core.Contacts (SearchResult)
-import Baerbel.Core.Config (Settings(..), booleanSetting, rule, setting, toolDefinitions, withPartyLanguage)
+import Baerbel.Core.Accounts ( AccountConfig(..) )
+import Baerbel.Core.Call ( Call(..), CallRules(..), CallTools(..), Models(..), forParty)
 import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Core.HTTP (Body(..), Request(..), Response(..), decodeBody, responseStatusResult)
 import Baerbel.Core.JSON (field, textField)
 import Baerbel.Core.Ledger (failureValue)
 import Baerbel.Core.Mail
-import Baerbel.Core.PhoneNumber (numberValidator)
-import Baerbel.Core.Protocol (chatOptions, functionOutput, timeContext)
-import Baerbel.Core.Session (CallPurpose(..), hostedTools, telephonyConfiguration)
+import Baerbel.Core.Protocol (chatOptions, functionOutput)
+import Baerbel.Core.Session (CallPurpose(..), hostedTools, timeContext)
+import Baerbel.Core.Wording (Wording(..))
 import Baerbel.Core.Routing (NumberValidator, Permission(Owner), selectRoute)
 import Control.Monad (void)
-import Baerbel.Core.Telephony (CallReport(..), TelephonyConfig(routeSettings))
+import Baerbel.Core.Telephony (CallReport(..))
 import Baerbel.Runtime.Effects (continue)
 import Baerbel.Runtime.HTTP (RawSend)
 import Baerbel.Runtime.InboundMime (Reader, TextPart(..))
@@ -36,9 +37,9 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import Data.Time (UTCTime)
 
--- A task's environment: the account's own settings, the delivery ports and the contact search.
+-- A task's environment: the account's call, the delivery ports and the contact search.
 data TaskContext = TaskContext
-  { contextSettings :: Settings, contextDomain :: Text, contextLimit :: Int, contextReport :: Report
+  { contextCall :: Call, contextDomain :: Text, contextLimit :: Int, contextReport :: Report
   , contextSend :: RawSend, contextAWS :: MailAWS, contextPlace :: PlaceCall, contextNow :: UTCTime
   , contextContacts :: ContactLookup }
 
@@ -54,14 +55,14 @@ data TaskRequest = TaskRequest
 data PhoneTask = PhoneTask
   { phoneTaskStore :: AccountStore, phoneTaskId :: Text, phoneTaskText :: Text, phoneTaskReport :: Maybe ReportChannel }
 
-type AccountSettings = Text -> IO (Result Settings)
+type AccountCall = Text -> IO (Result Call)
 
 -- Finds a contact by name in an account's address book, then its Google contacts.
 type ContactLookup = AccountStore -> Text -> IO (Result SearchResult)
 
-emailCommand :: AccountSettings -> ContactLookup -> FilePath -> Text -> Int -> Report -> RawSend -> MailAWS
+emailCommand :: AccountCall -> ContactLookup -> FilePath -> Text -> Int -> Report -> RawSend -> MailAWS
   -> PlaceCall -> Reader -> UTCTime -> Notification -> IO (Result ())
-emailCommand settingsFor contacts path domain limit report send aws place parse now mail =
+emailCommand callFor contacts path domain limit report send aws place parse now mail =
   taskOwner path domain mail >>= continue readCommand
   where
     action = "mail-task:" <> mailId mail
@@ -70,13 +71,13 @@ emailCommand settingsFor contacts path domain limit report send aws place parse 
     readCommand (Just (account, owner, phone)) = do
       let store = AccountStore path account
       seen <- mailReserved store action
-      settings <- settingsFor account
-      continue (\configured -> continue (handle configured (TaskOwner store (Just owner) phone)) seen) settings
+      call <- callFor account
+      continue (\configured -> continue (handle configured (TaskOwner store (Just owner) phone)) seen) call
     handle _ _ True = ignored "mail_already_submitted"
-    handle settings owner False = do
+    handle call owner False = do
       decoded <- decodeWords (mailSubject mail)
       let subject = metadata (fromRight (mailSubject mail) decoded)
-          context = TaskContext settings domain limit report send aws place now contacts
+          context = TaskContext call domain limit report send aws place now contacts
           run body = runTask context owner (TaskRequest action subject (mailInput subject body) ReportByEmail)
       readBody >>= continue run
     readBody = fetchMail aws (mailKey mail) >>= either unavailable readText
@@ -96,9 +97,9 @@ messageText parse bytes = do
 
 -- The phone front door: same agent, same steps; reports by phone unless the
 -- owner asked for email.
-phoneCommand :: AccountSettings -> ContactLookup -> Text -> Int -> Report -> RawSend -> MailAWS -> PlaceCall -> UTCTime
+phoneCommand :: AccountCall -> ContactLookup -> Text -> Int -> Report -> RawSend -> MailAWS -> PlaceCall -> UTCTime
   -> PhoneTask -> IO (Result ())
-phoneCommand settingsFor contacts domain limit report send aws place now task =
+phoneCommand callFor contacts domain limit report send aws place now task =
   mailReserved store action >>= continue (prepare . not)
   where
     store = phoneTaskStore task
@@ -106,32 +107,31 @@ phoneCommand settingsFor contacts domain limit report send aws place now task =
     prepare False = report "mail_task_ignored" ["reason" .= ("mail_already_submitted" :: Text)] >> pure (Right ())
     prepare True = do
       contact <- taskContact store
-      settings <- settingsFor (accountStoreId store)
-      continue (\configured -> continue (start configured) contact) settings
-    start settings (email, phone) = runTask (TaskContext settings domain limit report send aws place now contacts)
+      call <- callFor (accountStoreId store)
+      continue (\configured -> continue (start configured) contact) call
+    start call (email, phone) = runTask (TaskContext call domain limit report send aws place now contacts)
       (TaskOwner store email phone) request
     request = TaskRequest action "" (mailInput "" (Just (phoneTaskText task)))
       (reportChannel ReportByPhone (phoneTaskReport task))
 
 -- Instruction -> agent (answer, or an errand call) -> report by the chosen channel.
 runTask :: TaskContext -> TaskOwner -> TaskRequest -> IO (Result ())
-runTask context owner request = continue converse wording
+runTask context owner request = converse (callOutcomes wording) (replySubject wording)
   where
+    call = contextCall context
+    wording = callWording call
     -- Bärbel placing phone calls for a task (errands, report calls) is a plan feature.
-    calls = booleanSetting settings "PHONE_ASSISTANT_TASK_CALLS" == Right True
+    calls = taskCalls (callAccount call)
     noCalls = pure (Left (failure "task_calls_not_in_plan"))
-    settings = contextSettings context
     store = ownerStore owner
     -- Task events also go to the account's own log.
     report = meterReport store "task" (contextReport context)
-    wording = (,) <$> rule settings "integrations.mail" "call_outcomes"
-      <*> rule settings "integrations.mail" "REPLY_DEFAULT_SUBJECT"
-    converse (outcomes, untitled) = do
+    converse outcomes untitled = do
       let initial = [requestInput request]
-          tools = hostedTools settings <> filter permitted (toolDefinitions settings "MAIL_TASK_TOOLS")
+          tools = hostedTools call <> filter permitted (taskTools (callTools (callRules call)))
           permitted tool = calls || textField "name" tool /= Just "mail_call"
           tokens usage = report "api_usage" ["service" .= ("openai_task" :: Text), "input_tokens" .= field "input_tokens" usage, "output_tokens" .= field "output_tokens" usage]
-          chat = respondToMail settings (contextSend context) (contextNow context) tokens
+          chat = respondToMail call (contextSend context) (contextNow context) tokens
           ports = TaskPorts
             { portReserve = reserveMail store (contextLimit context) (contextNow context) (requestAction request)
             , portEmail = emailOwner untitled
@@ -144,19 +144,17 @@ runTask context owner request = continue converse wording
         Left err -> report "mail_task_model_failed" ["error" .= failureCode err] >> pure (Left err)
         Right turn -> runMailTurn report outcomes (requestChannel request) ports turn
     dial brief = do
-      number <- destination settings (contextContacts context store) (ownerPhone owner) brief
+      number <- destination call (contextContacts context store) (ownerPhone owner) brief
       let text = T.take 2000 (briefText brief)
-          place target = contextPlace context (withPartyLanguage [target] settings) ErrandCall store target text
+          place target = contextPlace context (forParty [target] call) ErrandCall store target text
       continue (\target -> continue (const (place target)) (permittedRoute target)) number
     -- The same rule as for putting the owner through: no calls abroad unless the plan allows them.
-    permittedRoute target = do
-      native <- telephonyConfiguration settings
-      void (selectRoute Right (routeSettings native) Owner target)
+    permittedRoute target = void (selectRoute Right (routes (callAccount call)) Owner target)
     emailOwner untitled prefix message = case ownerEmail owner of
       Nothing -> pure (Left (failure "task_owner_email_unavailable"))
       Just address -> submitMail (contextAWS context) (baerbelSender (contextDomain context) prefix)
-        (taskReply (settingsDefaultLanguage settings) untitled address (requestSubject request) message)
-    callOwner message = contextPlace context settings ReportCall store (ownerPhone owner) (T.take 2000 message)
+        (taskReply (language (callAccount call)) untitled address (requestSubject request) message)
+    callOwner message = contextPlace context call ReportCall store (ownerPhone owner) (T.take 2000 message)
 
 -- How a task reaches the outside world; tests substitute each port.
 data TaskPorts = TaskPorts
@@ -233,37 +231,27 @@ callNotice outcomes (CallReport status transcript) = outcomeText outcomes outcom
 outcomeText :: Map Text Text -> Text -> Text
 outcomeText outcomes outcome = Map.findWithDefault "" outcome outcomes
 
-destination :: Settings -> (Text -> IO (Result SearchResult)) -> Text -> CallBrief -> IO (Result Text)
-destination settings search phone brief = case briefContact brief of
-  Nothing -> pure (taskNumber validator phone requested)
-  Just name -> continue (lookupName name) validator
+destination :: Call -> (Text -> IO (Result SearchResult)) -> Text -> CallBrief -> IO (Result Text)
+destination call search phone brief = case briefContact brief of
+  Nothing -> pure (taskNumber validate phone requested)
+  Just name -> lookupName name
   where
-    validator = numberValidator settings
+    validate = validator (callRules call)
     requested = briefNumber brief
-    lookupName name validate = do
+    lookupName name = do
       matches <- search name
       pure $ do
         explicit <- traverse validate requested
         contact <- matches >>= contactDestination name explicit
-        taskNumber validator contact Nothing
+        taskNumber validate contact Nothing
 
-taskNumber :: Result NumberValidator -> Text -> Maybe Text -> Result Text
-taskNumber validator phone requested = do
-  validate <- validator
-  let candidate = fromMaybe phone requested
-  validate candidate
+taskNumber :: NumberValidator -> Text -> Maybe Text -> Result Text
+taskNumber validate phone requested = validate (fromMaybe phone requested)
 
-respondToMail :: Settings -> RawSend -> UTCTime -> (Value -> IO ()) -> [Value] -> Int -> [Value] -> IO (Result ([Value], MailTurn))
-respondToMail settings send now tokens tools timeout input = continue exchange instructions
+respondToMail :: Call -> RawSend -> UTCTime -> (Value -> IO ()) -> [Value] -> Int -> [Value] -> IO (Result ([Value], MailTurn))
+respondToMail call send now tokens tools timeout input = exchange (mailInstructions (callWording call) <> "\n\n" <> timeContext call now)
   where
-    instructions = do
-      prompt <- rule settings "integrations.mail" "EMAIL_AGENT_INSTRUCTIONS"
-      clock <- timeContext settings now
-      pure (prompt <> "\n\n" <> clock)
-    token = setting settings "OPENAI_API_KEY"
-    model = setting settings "OPENAI_CHAT_MODEL"
-    effort = setting settings "OPENAI_CHAT_REASONING_EFFORT"
-    tier = setting settings "OPENAI_CHAT_SERVICE_TIER"
+    Models token _ model effort tier _ _ = models (callRules call)
     choice :: Text
     choice | null tools = "none"
            | otherwise = "auto"

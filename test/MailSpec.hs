@@ -1,6 +1,8 @@
 module MailSpec (spec) where
 
-import Baerbel.Core.Config (Settings(..), User(..), resolveSettings, rule, setting, toolDefinitions, withPartyLanguage)
+import Baerbel.Core.Config (Settings(..), User(..), resolveSettings, rule, setting, toolDefinitions)
+import Baerbel.Core.Call (Call(..), forParty, settingsCall)
+import Baerbel.Core.Wording (Wording(identity))
 import Baerbel.Core.Accounts (Plan(..), planFeatures)
 import Baerbel.Core.AddressBook (Contact(..), contactDestination)
 import Baerbel.Core.Error (Result, failure)
@@ -15,13 +17,13 @@ import Baerbel.Core.CallTranscript (addDelta, addHeard, answeredStatus, noTurns,
 import Baerbel.Runtime.Session (CallExtras(..), summariseMeeting)
 import Control.Concurrent.STM (newTVarIO)
 import qualified Data.Set as Set
-import Baerbel.Core.Protocol (SessionRole(Restricted), allowedTools, buildSession, functionOutput)
+import Baerbel.Core.Protocol (SessionRole(Restricted), allowedTools, functionOutput)
 import Baerbel.Core.PhoneNumber (numberValidator)
 import Baerbel.Core.SES (Credentials(..), awsCredentials, sendEmailRequest)
-import Baerbel.Core.Session (CallPurpose(..), outboundConversation)
+import Baerbel.Core.Session (CallPurpose(..), buildSession, outboundConversation)
 import Baerbel.Core.Telephony (CallReport(..))
 import qualified Baerbel.Runtime.AMI as AMI
-import Baerbel.Runtime.Config (loadSettings, readGlobal)
+import Baerbel.Runtime.Config (loadGlobal, loadSettings, readGlobal)
 import Baerbel.Runtime.AddressBook (saveContacts)
 import Baerbel.Runtime.InboundMime (Reader, TextPart(PlainText), withMimeReader)
 import Baerbel.Runtime.Mail
@@ -169,14 +171,14 @@ spec = describe "Bärbel SES mail" $ do
     readIORef delays `shouldReturn` [1, 2, 1]
 
   it "makes no AWS or database calls when disabled and excludes mail tools from screening" $ do
-    loaded <- readGlobal "config/global.yaml"
+    loaded <- loadGlobal "config/global.yaml"
     check loaded $ \global -> do
       let settings = resolveSettings global (User (Map.singleton "BAERBEL_MAIL_ENABLED" "false"))
           schemas = toolDefinitions settings "MAIL_TOOLS"
       fmap isNothing (mailConfig settings) `shouldBe` Right True
       map (textField "name") schemas `shouldBe` map Just ["mail_address", "mail_list", "mail_read", "mail_send", "task_delegate"]
       allowedTools Restricted schemas `shouldBe` []
-      buildSession settings received schemas `shouldSatisfy` isRight
+      fmap (\call -> buildSession call received schemas) (settingsCall settings) `shouldSatisfy` isRight
 
   it "uses a new authenticated spoken instruction once and sends as Bärbel without a second turn" $ withMailDomain $ \domain -> withMailFixture $ \_ a b -> do
     sends <- newIORef []
@@ -211,7 +213,7 @@ spec = describe "Bärbel SES mail" $ do
     now <- getCurrentTime
     sent <- newIORef []
     searched <- newIORef (0 :: Int)
-    loaded <- readGlobal "config/global.yaml"
+    loaded <- loadGlobal "config/global.yaml"
     check loaded $ \global -> do
       let settings = withPlan Pro (resolveSettings global (User Map.empty))
           weather = encodeBytes forecast
@@ -233,7 +235,7 @@ spec = describe "Bärbel SES mail" $ do
           parse _ _ = pure (Right "Hello Bärbel,\n\nI'm taking the bike out tomorrow around Bristol. Should I bring waterproofs?")
           message owner = Notification "ses-123" bucket "ses-123" now ["stefan.hubner@" <> domain]
             "owner@example.test" "Fwd: A message" owner Nothing Nothing
-          runWith source = emailCommand (const (pure (Right settings))) (contactsFor settings) db domain 10 (\_ _ -> pure ()) search source noCall parse now
+          runWith source = emailCommand (const (pure (settingsCall settings))) (contactsFor settings) db domain 10 (\_ _ -> pure ()) search source noCall parse now
           run = runWith aws
       taskOwner db domain (message Nothing) `shouldReturn` Right Nothing
       run (message Nothing) `shouldReturn` Right ()
@@ -271,7 +273,7 @@ spec = describe "Bärbel SES mail" $ do
     called <- newIORef []
     replies <- newIORef []
     loaded <- loadSettings "config/global.yaml" "test/fixtures/local-user.json"
-    let number = taskNumber (Right Right) phone
+    let number = taskNumber Right phone
         busyEvent = AMI.parseMessage "Response: Failure\r\nEvent: OriginateResponse\r\nReason: 5\r\n\r\n"
         answered = AMI.parseMessage "Response: Success\r\nEvent: OriginateResponse\r\n\r\n"
         brief = "Ask whether Stefan is working Saturday."
@@ -318,7 +320,7 @@ spec = describe "Bärbel SES mail" $ do
     fields `shouldContain` [("Variable", "__PA_ACCOUNT=second")]
     outboundOwnerName standard `shouldReturn` Right "Test"
     check (fmap (withPlan Pro) loaded) $ \settings -> do
-      check (outboundConversation settings ErrandCall "Stefan" brief) $ \(cfg, ending) -> do
+      check (fmap (\errandCall -> outboundConversation errandCall ErrandCall "Stefan" brief) (settingsCall settings)) $ \(cfg, ending) -> do
         let greeting = liveGreeting cfg >>= textField "content"
             opening = "Hello, I'm Bärbel, calling on behalf of Stefan. Is now a good time?"
             tools = toolDefinitions settings "OUTBOUND_END_CALL_TOOLS"
@@ -332,11 +334,11 @@ spec = describe "Bärbel SES mail" $ do
         endFarewellText ending `shouldBe` "Thank you for your time. Goodbye!"
         endCompletionText ending `shouldBe` "Goodbye"
       let parse _ _ = pure (Right body)
-          run = emailCommand (const (pure (Right settings))) (contactsFor settings) db domain 10 (\_ _ -> pure ()) chat aws dial parse now
+          run = emailCommand (const (pure (settingsCall settings))) (contactsFor settings) db domain 10 (\_ _ -> pure ()) chat aws dial parse now
       run mail `shouldReturn` Right ()
       run mail `shouldReturn` Right ()
       let international = "+43664123456"
-      taskNumber (numberValidator settings) phone (Just international) `shouldBe` Right international
+      (numberValidator settings >>= \validate -> taskNumber validate phone (Just international)) `shouldBe` Right international
       duplicate <- saveContacts enterprise 0 [Contact "Astrid North" phone "Mobile"]
       duplicate `shouldSatisfy` isRight
       matches <- contactsFor settings enterprise "Astrid"
@@ -394,6 +396,7 @@ spec = describe "Bärbel SES mail" $ do
     -- Pro with the Austrian line switched on, as on the pre-production account.
     check (fmap (withSetting "TELEMATICA_OUTBOUND_ENABLED" "true" . withPlan Pro) loaded) $ \settings -> do
       let instruction = "Please ring +4313750466, ask whether the shop opens on Sunday and call me back."
+          spoken = identity . callWording
           errand = object ["type" .= ("function_call" :: Text), "name" .= ("mail_call" :: Text), "call_id" .= ("call_1" :: Text),
             "arguments" .= ("{\"number\":\"+4313750466\",\"contact\":null,\"brief\":\"Ask whether the shop opens on Sunday.\",\"report\":null}" :: Text)]
           chat request = do
@@ -404,17 +407,19 @@ spec = describe "Bärbel SES mail" $ do
           respond value = pure (Right (Response 200 [] (encodeBytes value)))
           aws = mockMail {submitMail = \_ _ -> expectationFailure "No email report expected." >> pure (Left (failure "unexpected_email"))}
           place used purpose store target brief = do
-            modifyIORef' placed (<> [(purpose, accountStoreId store, target, brief, settingsDefaultLanguage used)])
+            modifyIORef' placed (<> [(purpose, accountStoreId store, target, brief, spoken used)])
             pure (Right (CallReport "answered" "Yes, from ten."))
-          run = phoneCommand (const (pure (Right settings))) (contactsFor settings) domain 10 (\_ _ -> pure ()) chat aws place now
+          run = phoneCommand (const (pure (settingsCall settings))) (contactsFor settings) domain 10 (\_ _ -> pure ()) chat aws place now
             (PhoneTask standard "call_9" instruction Nothing)
-      let errandLanguage = settingsDefaultLanguage (withPartyLanguage ["+4313750466"] settings)
-      errandLanguage `shouldNotBe` settingsDefaultLanguage settings
+      -- Each language has its own identity instruction: it shows which wording a call speaks.
+      let owner = required (settingsCall settings)
+          errandLanguage = spoken (forParty ["+4313750466"] owner)
+      errandLanguage `shouldNotBe` spoken owner
       run `shouldReturn` Right ()
       run `shouldReturn` Right ()
       readIORef placed `shouldReturn`
         [ (ErrandCall, "first", "+4313750466", "Ask whether the shop opens on Sunday.", errandLanguage)
-        , (ReportCall, "first", "+447700900101", "The shop opens on Sunday from ten.", settingsDefaultLanguage settings) ]
+        , (ReportCall, "first", "+447700900101", "The shop opens on Sunday from ten.", spoken owner) ]
       readIORef chats `shouldReturn` 2
 
   it "runs a Standard task by email only: no errand or report call" $ withMailDomain $ \domain -> withMailFixture $ \db standard _ -> do
@@ -437,7 +442,7 @@ spec = describe "Bärbel SES mail" $ do
           respond value = pure (Right (Response 200 [] (encodeBytes value)))
           aws = mockMail {submitMail = \_ message -> modifyIORef' sends (message :) >> pure (Right "ses-accepted")}
           place _ _ _ _ _ = expectationFailure "Standard plans place no task calls." >> pure (Left (failure "unexpected_call"))
-      phoneCommand (const (pure (Right settings))) (contactsFor settings) domain 10 (\_ _ -> pure ()) chat aws place now
+      phoneCommand (const (pure (settingsCall settings))) (contactsFor settings) domain 10 (\_ _ -> pure ()) chat aws place now
         (PhoneTask standard "call_10" instruction Nothing) `shouldReturn` Right ()
       fmap length (readIORef sends) `shouldReturn` 1
 
@@ -465,9 +470,9 @@ spec = describe "Bärbel SES mail" $ do
           turns = foldl (flip addHeard) noTurns [heard "We agree to ship on Friday. ", spoken, heard "Anna writes the notes."]
           queue ident text = modifyIORef' queued (<> [(ident, text)])
           extras quiet = CallExtras <$> newTVarIO Set.empty <*> newTVarIO quiet <*> newTVarIO turns <*> pure (Just queue)
-      extras False >>= summariseMeeting settings
+      extras False >>= summariseMeeting (required (settingsCall settings))
       readIORef queued `shouldReturn` []
-      extras True >>= summariseMeeting settings
+      extras True >>= summariseMeeting (required (settingsCall settings))
       [(ident, text)] <- readIORef queued
       ident `shouldSatisfy` T.isPrefixOf "meeting-"
       text `shouldSatisfy` T.isPrefixOf "Summarise the meeting I added you to"
@@ -544,7 +549,7 @@ mimeSpec = do
         `shouldReturn` Right (T.replicate 8000 "x")
   it "takes an SES weather request through SQS, MIME, web search and the SES reply" $ \ready -> withMailFixture $ \db _ _ -> do
     withConnection db (`execute_` "UPDATE web_email_accounts SET email='owner@example.test',prefix='bristol-owner' WHERE user_id='first'")
-    loaded <- readGlobal "config/global.yaml"
+    loaded <- loadGlobal "config/global.yaml"
     check loaded $ \global -> check ready $ \parse -> do
       now <- getCurrentTime
       events <- newIORef []
@@ -565,7 +570,7 @@ mimeSpec = do
                 index time mail = do
                   indexed <- indexMail db domain time mail
                   check indexed (`shouldBe` 1)
-                  result <- emailCommand (const (pure (Right settings))) (contactsFor settings) db domain 10 report transport aws noCall parse time mail
+                  result <- emailCommand (const (pure (settingsCall settings))) (contactsFor settings) db domain 10 report transport aws noCall parse time mail
                   pure (indexed <* result)
             pollMail aws bucket index report
           markup = T.encodeUtf8 "<blockquote>Weather in London</blockquote><div>Hi, Bärbel.</div><div>Will I need a raincoat in <b>Bristol</b> tomorrow?</div>"

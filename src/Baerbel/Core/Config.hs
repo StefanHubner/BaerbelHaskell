@@ -5,15 +5,13 @@ import Baerbel.Core.JSON ( camelOptions, decodeValue )
 import Data.Either ( fromRight )
 import Data.Aeson ( FromJSON(..), ToJSON(..), Options(rejectUnknownFields), Value(..), genericParseJSON, genericToJSON )
 import qualified Data.Aeson.KeyMap as KeyMap
-import Data.List ( sortOn )
 import Data.Map.Strict ( Map )
-import Data.Maybe ( listToMaybe, mapMaybe )
 import Data.Text ( Text )
 import GHC.Generics ( Generic )
 import Text.Read ( readMaybe )
 import qualified Data.Map.Strict as Map
-    ( empty, insert, lookup, union, unions, unionWith, findWithDefault, adjust, mapKeys, toList, difference )
-import qualified Data.Text as Text ( toLower, unpack, replace, null, isPrefixOf, length )
+    ( empty, insert, lookup, union, unions, unionWith, findWithDefault, adjust, mapKeys, difference )
+import qualified Data.Text as Text ( toLower, unpack, replace, null )
 
 data Global = Global
   { globalDefaults :: Map Text Text
@@ -117,19 +115,6 @@ assistantName global voice = case [name row | row <- liveCatalogue "voices" glob
 languageIds :: Global -> [Text]
 languageIds global = filter (not . Text.null) (map (Map.findWithDefault "" "id") (liveCatalogue "languages" global))
 
--- A conversation with someone other than the owner starts in the language
--- configured for the first of its numbers that matches rules.live.number_languages
--- (longest prefix wins); without a match the owner's default language stays.
-withPartyLanguage :: [Text] -> Settings -> Settings
-withPartyLanguage numbers settings = case mapMaybe languageOf numbers of
-  (language : _) -> settings {settingsDefaultLanguage = language}
-  [] -> settings
-  where
-    entry = Map.lookup "number_languages" =<< Map.lookup "live" (globalRules (settingsGlobal settings))
-    table = fromRight Map.empty (maybe (Right Map.empty) (decodeValue "number_languages") entry) :: Map Text Text
-    languageOf number = fmap snd (listToMaybe (sortOn (negate . Text.length . fst)
-      (filter ((`Text.isPrefixOf` number) . fst) (Map.toList table))))
-
 -- An id/name catalogue under rules.live.
 liveCatalogue :: Text -> Global -> [Map Text Text]
 liveCatalogue key global = fromRight [] (maybe (Right []) (decodeValue "live_catalogue") entry)
@@ -159,9 +144,11 @@ withLanguageInstructions lang global content =
   where localized = Map.mapKeys (\section -> section <> "@" <> lang) (instructionsRules content)
 
 renderOwnerName :: Settings -> Text -> Text
-renderOwnerName settings = Text.replace "{{owner_name}}" name
+renderOwnerName settings = withOwnerName (setting settings "INCOMING_OWNER_NAME")
+
+withOwnerName :: Text -> Text -> Text
+withOwnerName configured = Text.replace "{{owner_name}}" name
   where
-    configured = setting settings "INCOMING_OWNER_NAME"
     name | Text.null configured = "there"
          | otherwise = configured
 

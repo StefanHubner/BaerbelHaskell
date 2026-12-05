@@ -6,6 +6,7 @@ import Baerbel.Runtime.AudioSocket
 import Baerbel.Core.CallState
 import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Core.Incoming
+import Baerbel.Core.Call (settingsCall)
 import Baerbel.Core.IncomingSession (restrictedSettings)
 import Baerbel.Core.Config (Global, User(..), Settings(..), resolveSettings, rule, languageIds)
 import Baerbel.Runtime.Live (LiveConfig(..), Media(receiveAudio))
@@ -16,7 +17,7 @@ import TestSupport (withRule)
 import Baerbel.Runtime.Recording
 import qualified Baerbel.Runtime.Telephony as Native
 import Baerbel.Core.Routing
-import Baerbel.Runtime.Config (readGlobal)
+import Baerbel.Runtime.Config (loadGlobal, readGlobal)
 import Control.Concurrent (MVar, newMVar, readMVar, modifyMVar_, newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.Async (withAsync)
 import Control.Monad (forM_, forever, unless, void)
@@ -545,7 +546,7 @@ readFakeMessage connection = collect B.empty
 
 withPublicSettings :: (Settings -> Expectation) -> Expectation
 withPublicSettings check = do
-  loaded <- readGlobal "config/global.yaml"
+  loaded <- loadGlobal "config/global.yaml"
   case loaded of
     Left problem -> expectationFailure (show problem)
     Right global -> check (resolveSettings (global :: Global) (User M.empty))
@@ -554,7 +555,7 @@ publicSpec :: Spec
 publicSpec = do
   it "builds a public session from restricted instructions and tools only" $ withPublicSettings $ \settings -> do
     let poisoned = settings {settingsValues = M.insert "PHONE_ASSISTANT_LIVE_INSTRUCTIONS" "PRIVATE OWNER SENTINEL" (settingsValues settings)}
-    case restrictedSettings poisoned False False of
+    case (\call -> restrictedSettings call False False) <$> settingsCall poisoned of
       Left problem -> expectationFailure (show problem)
       Right cfg -> do
         let session = liveSession cfg
@@ -564,7 +565,7 @@ publicSpec = do
         toolsNamed (objectField "tools" backend) `shouldBe` ["screen_call"]
         B.isInfixOf "PRIVATE OWNER SENTINEL" (BL.toStrict (encode session)) `shouldBe` False
   it "permits messages but removes forwarding in a message-only session" $ withPublicSettings $ \settings ->
-    case restrictedSettings settings True True of
+    case (\call -> restrictedSettings call True True) <$> settingsCall settings of
       Left problem -> expectationFailure (show problem)
       Right cfg -> do
         let backend = objectField "responses" (objectField "delegation" (liveSession cfg))

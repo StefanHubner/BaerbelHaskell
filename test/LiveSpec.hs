@@ -9,7 +9,7 @@ import qualified Baerbel.Runtime.Ringback as Ring
 import qualified Data.Map.Strict as Map
 import qualified Baerbel.Runtime.Pin as Pin
 import qualified Baerbel.Runtime.EndCall as End
-import Baerbel.Runtime.Config (readGlobal)
+import Baerbel.Runtime.Config (loadGlobal)
 import Control.Concurrent.Async (withAsync, wait)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (finally)
@@ -25,7 +25,11 @@ import Data.Aeson (Value(..), object, (.=), toJSON, eitherDecodeFileStrict')
 import qualified Data.ByteString as BS
 import Data.Either (fromRight, isLeft)
 import Control.Monad (forM_, when)
-import Baerbel.Core.Config (languageIds, baseLanguage, withPartyLanguage)
+import Baerbel.Core.Config (languageIds, baseLanguage)
+import Baerbel.Core.Accounts (AccountConfig(greetingText))
+import Baerbel.Core.Call (Call(..), partyLanguage, settingsCall)
+import Baerbel.Core.Session (buildSession, buildSessionWithProfile, ownText, salutation)
+import Baerbel.Core.Wording (Wording(greetingDefault, identity))
 import Data.Text (Text)
 import Data.Time (UTCTime(..), fromGregorian, secondsToDiffTime)
 import Test.Hspec
@@ -257,26 +261,26 @@ spec = do
 
   describe "configured voices and default languages" $
     it "names every portal voice in its opening and opens each language in that language" $ do
-      loaded <- readGlobal "config/global.yaml"
+      loaded <- loadGlobal "config/global.yaml"
       either (expectationFailure . show) checkVoiceLanguages loaded
 
   describe "configured salutations" $
     it "greets by the hour in the configured time zone" $ do
-      loaded <- readGlobal "config/global.yaml"
+      loaded <- loadGlobal "config/global.yaml"
       let owner global = Config.resolveSettings global (Config.User Map.empty)
           at hour = UTCTime (fromGregorian 2026 11 29) (secondsToDiffTime (hour * 3600))
-          greet global hour = salutation (owner global) (at hour)
+          greet global hour = (`salutation` at hour) <$> settingsCall (owner global)
       either (expectationFailure . show)
         (\global -> map (greet global) [3, 13, 19] `shouldBe` map Right ["Good morning", "Good afternoon", "Good evening"]) loaded
 
   describe "configured number languages" $
     it "starts calls with others in their number's language and keeps the owner's default otherwise" $ do
-      loaded <- readGlobal "config/global.yaml"
+      loaded <- loadGlobal "config/global.yaml"
       either (expectationFailure . show) checkNumberLanguages loaded
 
   describe "configured session payloads" $ do
     it "matches the complete default session at a fixed clock" $ do
-      global <- readGlobal "config/global.yaml"
+      global <- loadGlobal "config/global.yaml"
       original <- eitherDecodeFileStrict' "test/fixtures/live-session.json" :: IO (Either String Value)
       case (global, original) of
         (Right values, Right expected) -> do
@@ -285,11 +289,11 @@ spec = do
               day = fromGregorian 2026 11 19
               time = secondsToDiffTime 43200
               now = UTCTime day time
-          fmap sessionConfig (buildSession settings now tools) `shouldBe` Right expected
+          fmap (\call -> sessionConfig (buildSession call now tools)) (settingsCall settings) `shouldBe` Right expected
         _ -> expectationFailure "Could not load preserved session fixture or global configuration"
 
     it "matches every enabled owner policy and tool at the UK DST transition" $ do
-      global <- readGlobal "config/global.yaml"
+      global <- loadGlobal "config/global.yaml"
       original <- eitherDecodeFileStrict' "test/fixtures/live-integrated-session.json" :: IO (Either String Value)
       case (global, original) of
         (Right values, Right expected) -> integratedSession values `shouldBe` Right expected
@@ -302,11 +306,11 @@ checkVoiceLanguages global = do
   length named `shouldBe` length shortlist
   forM_ named $ \(voice, name) -> forM_ (languageIds global) $ \language ->
     case (opening voice language, opening voice base) of
-      (Right (identity, greeting), Right baseline) -> do
-        identity `shouldSatisfy` T.isInfixOf name
+      (Right (introduction, greeting), Right baseline) -> do
+        introduction `shouldSatisfy` T.isInfixOf name
         greeting `shouldSatisfy` T.isInfixOf name
         when (language /= base) $ do
-          identity `shouldNotBe` fst baseline
+          introduction `shouldNotBe` fst baseline
           greeting `shouldNotBe` snd baseline
       failed -> expectationFailure (T.unpack (voice <> "/" <> language) <> ": " <> show failed)
   where
@@ -315,7 +319,7 @@ checkVoiceLanguages global = do
     catalogue = fromRight [] (Config.rule defaults "live" "voices") :: [Map.Map Text Text]
     named = [(voice, name) | row <- catalogue, Just voice <- [Map.lookup "id" row], voice `elem` shortlist, Just name <- [Map.lookup "name" row]]
     base = fromRight "" (baseLanguage global)
-    opening voice language = (,) <$> voiceIdentity chosen <*> configuredInstruction chosen "PHONE_ASSISTANT_GREETING" "greeting"
+    opening voice language = (\call -> (identity (callWording call), ownText call greetingText greetingDefault)) <$> settingsCall chosen
       where chosen = Config.resolveSettings global (Config.User (Map.fromList [("OPENAI_LIVE_VOICE", voice), ("PHONE_ASSISTANT_DEFAULT_LANGUAGE", language)]))
 
 -- The prefixes and languages come from configuration; the digits appended to a
@@ -324,16 +328,14 @@ checkNumberLanguages :: Config.Global -> Expectation
 checkNumberLanguages global = do
   table `shouldNotBe` Map.empty
   forM_ (Map.toList table) $ \(prefix, language) ->
-    Config.settingsDefaultLanguage (withPartyLanguage [prefix <> "0000000"] owner) `shouldBe` language
-  map (\numbers -> Config.settingsDefaultLanguage (withPartyLanguage numbers owner)) [[], ["+0000000000"]]
-    `shouldBe` [ownerDefault, ownerDefault]
+    partyLanguage table [prefix <> "0000000"] `shouldBe` Just language
+  map (partyLanguage table) [[], ["+0000000000"]] `shouldBe` [Nothing, Nothing]
   where
-    ownerDefault = Config.settingsDefaultLanguage owner
     owner = Config.resolveSettings global (Config.User Map.empty)
     table = fromRight Map.empty (Config.rule owner "live" "number_languages") :: Map.Map Text Text
 
 integratedSession :: Config.Global -> Either Failure Value
-integratedSession global = sessionConfig <$> buildSessionWithProfile settings now "PROFILE CONTEXT" tools
+integratedSession global = (\call -> sessionConfig (buildSessionWithProfile call now "PROFILE CONTEXT" tools)) <$> settingsCall settings
   where
     tools = concatMap (Config.toolDefinitions settings) ["WEB_SEARCH_TOOLS", "PROFILE_TOOLS", "WINDGURU_TOOLS",
       "WINDGURU_SET_TOOL", "GMAIL_TOOLS", "OWNER_NOTE_TOOLS", "CALENDAR_TOOLS", "MAPS_TOOLS", "CONTACTS_TOOLS",
