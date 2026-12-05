@@ -313,7 +313,7 @@ spec = describe "Bärbel SES mail" $ do
       AMI.actionResponse rules complete [] busyEvent `shouldBe` Right (Just [busyEvent])
     callOutcome [busyEvent] `shouldBe` Right "busy"
     callOutcome [answered] `shouldBe` Right "answered"
-    let fields = originateFields "second" "9092" "test-id" phone
+    let fields = originateFields 27 "second" "127.0.0.1:9092" "test-id" phone
     lookup "Channel" fields `shouldBe` Just "Local/s@phone-assistant-mail-dial/n"
     lookup "Application" fields `shouldBe` Just "AudioSocket"
     -- Asterisk chooses the trunk and caller ID from the account ([baerbel-account-line]).

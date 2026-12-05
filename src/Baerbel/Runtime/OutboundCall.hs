@@ -2,7 +2,8 @@ module Baerbel.Runtime.OutboundCall
   ( OutboundCalls, PlaceCall, newOutboundCalls, claimOutbound, placeOutboundCall
   , outboundOwnerName, originateFields, callOutcome ) where
 
-import Baerbel.Core.Call (Call(..), CallRules(..), callTelephony)
+import Baerbel.Core.Concurrent (secondsToMicros)
+import Baerbel.Core.Call (Call(..), CallRules(..), OutboundRules(..), callTelephony)
 import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Core.JSON (textField)
 import Baerbel.Core.CallTranscript (addDelta, answeredStatus, noTurns, renderTurns)
@@ -54,9 +55,9 @@ claimOutbound (OutboundCalls pending) ident = stateMVar pending remove
   where
     remove calls = (Map.delete ident calls, fmap const (Map.lookup ident calls))
 
--- Answered calls come back to the owner port.
-placeOutboundCall :: Report -> OutboundCalls -> String -> PlaceCall
-placeOutboundCall report (OutboundCalls pending) port call purpose store number brief = do
+-- Answered calls come back to the owner socket (host:port).
+placeOutboundCall :: Report -> OutboundCalls -> Text -> PlaceCall
+placeOutboundCall report (OutboundCalls pending) socket call purpose store number brief = do
   owner <- outboundOwnerName store
   continue prepare owner
   where
@@ -72,7 +73,7 @@ placeOutboundCall report (OutboundCalls pending) port call purpose store number 
             pure (Right ())) ident
           start = updateMVar pending (Map.insert ident serve)
           forget = updateMVar pending (Map.delete ident)
-          launch = originate (callTelephony call) (accountStoreId store) (T.pack port) ident number
+          launch = originate timing (callTelephony call) (accountStoreId store) socket ident number
       bracket_ start forget $ do
         report "outbound_call_started" ["call_id" .= ident]
         dialled <- launch
@@ -83,29 +84,31 @@ placeOutboundCall report (OutboundCalls pending) port call purpose store number 
         pure result
     completed ended "answered" = do
       let missing = CallReport "audio_unavailable" ""
-      outcome <- within (failure "outbound_audio_unavailable") 97000000 (Right <$> atomically (takeTMVar ended))
+      outcome <- within (failure "outbound_audio_unavailable") (secondsToMicros (audioSeconds timing)) (Right <$> atomically (takeTMVar ended))
       pure (Right (fromRight missing outcome))
     completed _ status = pure (Right (CallReport status ""))
+    timing = outboundRules (callRules call)
 
-originate :: TelephonyConfig -> Text -> Text -> Text -> Text -> IO (Result Text)
-originate cfg account port ident number = withResult connect amiClose initiate
+originate :: OutboundRules -> TelephonyConfig -> Text -> Text -> Text -> Text -> IO (Result Text)
+originate timing cfg account socket ident number = withResult connect amiClose initiate
   where
-    rules = (amiRules cfg) {amiActionMicros = 35000000}
+    rules = (amiRules cfg) {amiActionMicros = secondsToMicros (originateSeconds timing)}
     connect = connectAMI rules (amiUsername cfg) (amiPassword cfg) (const (pure ()))
-    fields = originateFields account port ident number
+    fields = originateFields (ringSeconds timing) account socket ident number
     initiate client = do
       result <- amiAction client "Originate" fields (Just "OriginateResponse")
       pure $ case result of
         Left err | failureCode err /= "ami_action_rejected" -> Left err {failureUncertain = True}
         _ -> result >>= callOutcome
 
-originateFields :: Text -> Text -> Text -> Text -> [(Text, Text)]
-originateFields account port ident number =
+-- Asterisk takes the ring time in milliseconds.
+originateFields :: Int -> Text -> Text -> Text -> Text -> [(Text, Text)]
+originateFields ring account socket ident number =
   [("Channel", "Local/s@phone-assistant-mail-dial/n"), ("Application", "AudioSocket"), ("Data", address)
-  , ("Timeout", "27000"), ("Async", "true"), ("Variable", destination), ("Variable", attempt)
+  , ("Timeout", T.pack (show (ring * 1000))), ("Async", "true"), ("Variable", destination), ("Variable", attempt)
   , ("Variable", "__PA_ACCOUNT=" <> account)]
   where
-    address = ident <> ",127.0.0.1:" <> port
+    address = ident <> "," <> socket
     destination = "__PA_DIRECT_NUMBER=" <> number
     attempt = "__PA_DIRECT_ATTEMPT=" <> ident
 
@@ -136,6 +139,6 @@ conversation call cfg ending closed client = do
         continue end ready
       execute _ _ _ = pure (Left (failure "tool_unavailable"))
       live = runLiveSession cfg execute media
-  result <- within (failure "outbound_conversation_timeout") 90000000 live
+  result <- within (failure "outbound_conversation_timeout") (secondsToMicros (conversationSeconds (outboundRules (callRules call)))) live
   spoken <- readTVarIO transcript
   pure (CallReport (answeredStatus (either (Left . failureCode) Right result) spoken) (renderTurns 12000 spoken))

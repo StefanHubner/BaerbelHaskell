@@ -264,7 +264,7 @@ spec = describe "registration portal" $ do
     landline "+447700900123" `shouldBe` False
     landline "+33123456789" `shouldBe` False
     map callable [landlineNumber, "+447700900123", "+448001234567", "+33123456789"] `shouldBe` [True, True, False, False]
-    let fields = codeCallFields landlineNumber "123456"
+    let fields = codeCallFields 35 landlineNumber "123456"
     mapM_ (\field -> fields `shouldContain` [field]) [("Channel", "Local/s@baerbel-code-dial/n"), ("Context", "baerbel-code-say"), ("Variable", "__PA_CODE=123456"), ("Variable", "__PA_CODE_NUMBER=" <> landlineNumber)]
   it "asks for a call only for a code this browser requested" $ withPortal $ \db -> do
     configured <- loadSettings "config/global.yaml" "test/fixtures/local-user.json"

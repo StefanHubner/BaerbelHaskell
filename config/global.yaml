@@ -71,6 +71,8 @@ rules:
     reserveMicros: 5000000
     messageTokenLimit: 1024
     screenTokenLimit: 256
+    # The longest a whole screening may take.
+    workflowSeconds: 60
   incoming_contacts:
     directory:
       endpoint: https://people.googleapis.com/v1/people/me/connections
@@ -318,6 +320,8 @@ rules:
         saved: Google integration authorization saved privately to {path}
   portal:
     port: 8080
+    # How long a sign-in code call rings.
+    codeRingSeconds: 35
     # Signup countries: the UK and the EU/EEA zone in which calls between countries are capped at 19 cents a minute.
     # The UK pays in pounds, every other signup country in euros.
     countries:
@@ -387,6 +391,17 @@ rules:
     to: baerbel@wechselspiel.org
     usernames: [hello, hallo, servus, servas, griasdi, info, contact, support, help, abuse, postmaster, hostmaster,
       webmaster, security, privacy, legal, press, billing]
+  # How long one mailed or phoned task may take.
+  mail:
+    taskSeconds: 220
+    phoneTaskSeconds: 420
+  # An errand or report call: how long it rings, how long Asterisk may take to place
+  # it, the wait for its audio once answered, and how long the conversation may run.
+  outbound:
+    ringSeconds: 27
+    originateSeconds: 35
+    audioSeconds: 97
+    conversationSeconds: 90
   runtime:
     host: 127.0.0.1
     owner_port: '9092'

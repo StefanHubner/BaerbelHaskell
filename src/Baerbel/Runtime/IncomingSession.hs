@@ -96,7 +96,8 @@ eventIdentifier = channelUniqueId . incomingNativeChannel
 
 boundedWorkflow :: IncomingScope -> IO (Result ())
 boundedWorkflow scope = do
-  let micros = secondsToMicros (min 60 (incomingSeconds (scopeNative scope)))
+  let longest = fromIntegral (workflowSeconds (incomingRules (callRules (scopeCall scope))))
+      micros = secondsToMicros (min longest (incomingSeconds (scopeNative scope)))
   result <- timeout micros (workflow scope)
   maybe (terminateIncoming (scopeNative scope) ScreeningTimeout) pure result
 

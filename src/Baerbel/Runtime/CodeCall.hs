@@ -19,17 +19,18 @@ callable phone = case T.stripPrefix "+44" phone of
   Just national -> T.length national `elem` [9, 10] && T.all isDigit national && T.take 1 national `elem` ["1", "2", "3", "7"]
   Nothing -> False
 
-callCode :: TelephonyConfig -> Text -> Text -> IO (Result Delivery)
-callCode cfg phone code
+callCode :: TelephonyConfig -> Int -> Text -> Text -> IO (Result Delivery)
+callCode cfg ring phone code
   | not (callable phone) = pure (Left (failure "code_call_unavailable"))
   | otherwise = originate
   where
     originate = withResult (connectAMI (amiRules cfg) (amiUsername cfg) (amiPassword cfg) (const (pure ()))) amiClose $ \client -> do
       -- Async: Asterisk accepts the call and dials on; whether it is answered is not known here.
-      accepted <- amiAction client "Originate" (codeCallFields phone code) Nothing
+      accepted <- amiAction client "Originate" (codeCallFields ring phone code) Nothing
       pure (Right (either (const Uncertain) (const Sent) accepted))
 
-codeCallFields :: Text -> Text -> [(Text, Text)]
-codeCallFields phone code =
+-- Asterisk takes the ring time in milliseconds.
+codeCallFields :: Int -> Text -> Text -> [(Text, Text)]
+codeCallFields ring phone code =
   [ ("Channel", "Local/s@baerbel-code-dial/n"), ("Context", "baerbel-code-say"), ("Exten", "s"), ("Priority", "1")
-  , ("Timeout", "35000"), ("Async", "true"), ("Variable", "__PA_CODE_NUMBER=" <> phone), ("Variable", "__PA_CODE=" <> code) ]
+  , ("Timeout", T.pack (show (ring * 1000))), ("Async", "true"), ("Variable", "__PA_CODE_NUMBER=" <> phone), ("Variable", "__PA_CODE=" <> code) ]

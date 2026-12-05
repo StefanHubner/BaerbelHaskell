@@ -270,7 +270,7 @@ requestCode portal browser channel kind ident phone signup payload = do
     medium | byCall = "call"
            | otherwise = "text"
     notify code = do
-      delivered <- if byCall then callCode (portalTelephony (setup portal)) phone code else deliverCode (setup portal) phone code
+      delivered <- if byCall then callCode (portalTelephony (setup portal)) (portalCodeRing (setup portal)) phone code else deliverCode (setup portal) phone code
       let outcome = either failureCode deliveryText delivered
       portalReport portal (if byCall then "portal_code_call" else "portal_sms") ["request_id" .= browserTrace browser, "flow" .= kind, "outcome" .= outcome]
       pure (if kind == "signin" then Right () else delivered >>= accepted)

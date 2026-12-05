@@ -1,5 +1,5 @@
 module Baerbel.Core.Call
-  ( CallRules(..), Models(..), IncomingRules(..), CallTools(..), Call(..)
+  ( CallRules(..), Models(..), IncomingRules(..), OutboundRules(..), CallTools(..), Call(..)
   , parseCallRules, accountCall, forParty, callTelephony, partyLanguage ) where
 
 import Baerbel.Core.Concurrent (secondsToMicros)
@@ -34,7 +34,8 @@ data CallRules = CallRules
   , socketRules :: SocketRules, ringRules :: RingRules, observer :: NoteObserverConfig
   , quietMicros :: Int, announceMicros :: Int, ownerQuietMicros :: Int, ownerAnnounceMicros :: Int, farewellMicros :: Int
   , integrationOrder :: [Text], callZone :: TZ, helpTexts :: Map Text Text, pauseSeconds :: Int
-  , models :: Models, webSearch :: Bool, incomingRules :: IncomingRules, callTools :: CallTools, validator :: NumberValidator
+  , models :: Models, webSearch :: Bool, incomingRules :: IncomingRules, outboundRules :: OutboundRules, callTools :: CallTools
+  , validator :: NumberValidator
   , numberLanguages :: Map Text Text, callWordings :: Wordings }
 
 data Models = Models
@@ -44,7 +45,11 @@ data Models = Models
 -- Screening timings and token limits.
 data IncomingRules = IncomingRules
   { announcementSeconds :: Int, lookupMicros :: Int, messageWaitMicros :: Int, reserveMicros :: Int
-  , screeningMicros :: Int, messageTokens :: Int, screenTokens :: Int }
+  , screeningMicros :: Int, messageTokens :: Int, screenTokens :: Int, workflowSeconds :: Int }
+
+-- An errand or report call: how long it rings, how long Asterisk may take to place
+-- it, the wait for its audio once answered, and how long the conversation may run.
+data OutboundRules = OutboundRules { ringSeconds :: Int, originateSeconds :: Int, audioSeconds :: Int, conversationSeconds :: Int }
 
 -- The tool schemas each kind of call offers.
 data CallTools = CallTools
@@ -62,12 +67,13 @@ parseCallRules settings = CallRules <$> live settings <*> pin <*> telephonyConfi
   <*> protocol "announcementQuietMicros" <*> protocol "announcementMicros" <*> protocol "ownerAnnouncementQuietMicros"
   <*> protocol "ownerAnnouncementMicros" <*> protocol "farewellMicros" <*> protocol "integrationOrder" <*> zone
   <*> rule settings "providers" "help" <*> rule settings "runtime" "native_pause_extra_seconds" <*> chosen
-  <*> booleanSetting settings "PHONE_ASSISTANT_WEB_SEARCH" <*> incoming <*> pure tools <*> numberValidator settings
+  <*> booleanSetting settings "PHONE_ASSISTANT_WEB_SEARCH" <*> incoming <*> outbound <*> pure tools <*> numberValidator settings
   <*> rule settings "live" "number_languages" <*> wordings (settingsGlobal settings)
   where
-    protocol, screen :: FromJSON a => Text -> Result a
+    protocol, screen, out :: FromJSON a => Text -> Result a
     protocol = rule settings "protocol"
     screen = rule settings "incoming"
+    out = rule settings "outbound"
     pin = PinConfig "" <$> rule settings "pin" "PROTECTED_PREFIXES" <*> rule settings "pin" "windowMicros"
       <*> rule settings "pin" "minimumDigits" <*> rule settings "pin" "maximumDigits"
       <*> pure Null <*> pure Null <*> pure Null
@@ -77,6 +83,8 @@ parseCallRules settings = CallRules <$> live settings <*> pin <*> telephonyConfi
       <$> integerSetting settings "OPENAI_LIVE_MAX_OUTPUT_TOKENS" <*> integerSetting settings "OPENAI_CHAT_MAX_OUTPUT_TOKENS"
     incoming = IncomingRules <$> screen "ANNOUNCEMENT_TIMEOUT" <*> screen "lookupMicros" <*> screen "messageWaitMicros"
       <*> screen "reserveMicros" <*> screen "screeningMicros" <*> screen "messageTokenLimit" <*> screen "screenTokenLimit"
+      <*> screen "workflowSeconds"
+    outbound = OutboundRules <$> out "ringSeconds" <*> out "originateSeconds" <*> out "audioSeconds" <*> out "conversationSeconds"
     tools = CallTools (group "MAIL_TOOLS") (group "NOTE_TAKER_TOOLS") (group "DIRECT_CALL_TOOLS") (group "OWNER_NOTE_TOOLS")
       (group "END_CALL_TOOLS") (group "HELP_TOOLS") (group "WEB_SEARCH_TOOLS") (group "OUTBOUND_END_CALL_TOOLS")
       (group "SCREENING_TOOLS" ++ group "MESSAGE_TOOL") (group "MAIL_TASK_TOOLS")

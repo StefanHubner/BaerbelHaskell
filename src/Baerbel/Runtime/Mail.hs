@@ -37,7 +37,7 @@ withMail :: Maybe MailConfig -> FilePath -> Report -> PlaceCall -> AccountCall -
 withMail Nothing _ _ _ _ _ action = action Nothing
 withMail (Just conf) path report place callFor contacts action = withMimeReader (either stopped initialize)
   where
-    MailConfig domain bucket region queue limit keys target names = conf
+    MailConfig domain bucket region queue limit keys target names taskLimit phoneLimit = conf
     initialize parse = do
       initialized <- initializeMail path
       either stopped (const start) initialized
@@ -54,7 +54,7 @@ withMail (Just conf) path report place callFor contacts action = withMimeReader 
     runPhoneTask aws send task = do
       now <- getCurrentTime
       let command = phoneCommand callFor contacts domain limit report send aws place now task
-      result <- within (failure "phone_task_deadline") 420000000 command
+      result <- within (failure "phone_task_deadline") (secondsToMicros phoneLimit) command
       either (\err -> report "phone_task_failed" ["error" .= failureCode err]) (const (report "phone_task_finished" [])) result
     pruneAndPoll aws send parse = do
       now <- getCurrentTime
@@ -68,7 +68,7 @@ withMail (Just conf) path report place callFor contacts action = withMimeReader 
             | otherwise = do
                 let command = emailCommand callFor contacts path domain limit report send aws place parse time message
                     deadline = failure "mail_task_deadline"
-                fmap (fmap (const count)) (within deadline 220000000 command)
+                fmap (fmap (const count)) (within deadline (secondsToMicros taskLimit) command)
       continue (const (pollMail aws bucket index report)) pruned
     -- Mail to a forwarded username goes on as text to the forwarding address,
     -- sent from the first forwarded address it was written to.

@@ -84,9 +84,13 @@ observe descriptor previous = do
       | B.length bytes /= 4 = Left (failure "recording_read_failed")
       | otherwise = Right (sampleState (realToFrac (modificationTimeHiRes stat)) (fromIntegral (fileSize stat)) (littleWord bytes) previous)
 
+-- How often the growing recording file is checked, in microseconds.
+pollInterval :: Int
+pollInterval = 100000
+
 poll :: Fd -> MVar (Result ArchiveState) -> IO ()
 poll descriptor current = do
-  threadDelay 100000
+  threadDelay pollInterval
   outcome <- modifyMVar current sample
   case outcome of
     Left _ -> pure ()
@@ -135,7 +139,7 @@ retryOpen path deadline = do
   where
     retry now
       | now >= deadline = pure (Left (failure "recording_unavailable"))
-      | otherwise = threadDelay 100000 >> waitOpen path deadline
+      | otherwise = threadDelay pollInterval >> waitOpen path deadline
 
 waitHeader :: Fd -> Word64 -> IO (Result Archive)
 waitHeader descriptor deadline = do
@@ -152,7 +156,7 @@ retryHeader descriptor deadline = do
   where
     retry now
       | now >= deadline = closeFd descriptor >> pure (Left (failure "recording_unavailable"))
-      | otherwise = threadDelay 100000 >> waitHeader descriptor deadline
+      | otherwise = threadDelay pollInterval >> waitHeader descriptor deadline
 
 startArchive :: Fd -> ByteString -> IO (Result Archive)
 startArchive descriptor header = case validateWav header of
@@ -187,7 +191,7 @@ waitSamples archive end deadline = do
     Left problem -> pure (Left problem)
     Right state | ready state -> pure (Right state)
     Right _ | now >= deadline -> pure (Left (failure "recording_audio_not_flushed"))
-    Right _ -> threadDelay 100000 >> waitSamples archive end deadline
+    Right _ -> threadDelay pollInterval >> waitSamples archive end deadline
   where
     ready :: ArchiveState -> Bool
     ready state = archiveFinalized state || case S.viewr (archiveAnchors state) of

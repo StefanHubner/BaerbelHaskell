@@ -52,7 +52,7 @@ import System.Posix.Signals
     ( Handler(..), installHandler, sigINT, sigTERM )
 import qualified Data.ByteString as Bytes ( replicate )
 import qualified Baerbel.Runtime.Effects as Effects ( continue, mapResult, runAll )
-import qualified Data.Text as Text ( null, unpack )
+import qualified Data.Text as Text ( null, pack, unpack )
 
 checkConfigured :: AccountStore -> ServiceRules -> AccountConfig -> IO (Result ())
 checkConfigured store rules account = do
@@ -125,7 +125,7 @@ runAccounts shared database accounts = Effects.continue start configured
     open (server, calling, mailing, rules, smsGate) output = do
       calls <- newOutboundCalls
       let entry = accountIngress calling accounts current
-          place = placeOutboundCall output calls (ownerListen server)
+          place = placeOutboundCall output calls (Text.pack (listenHost server <> ":" <> ownerListen server))
           serveAccounts = startAccounts server database rules calling current output entry calls
           callFor ident = (>>= fmap (accountCall calling) . findSubscriber ident) <$> current
       withMail mailing database output place callFor (emailContactSearch rules) $ \mail ->
