@@ -1,5 +1,5 @@
 module Baerbel.Core.JSON
-  ( field, textField, numberField, eventDelta, jsonOptions, camelOptions, argumentOptions, resultValue, decodeValue, decodeBytes, encodeBytes, encodeReference, decodeUnique, decodeUniqueIntegers ) where
+  ( field, textField, numberField, eventDelta, jsonOptions, camelOptions, argumentOptions, resultValue, decodeValue, decodeBytes, encodeBytes, encodeReference, decodeUnique ) where
 
 import Baerbel.Core.Error ( Result, failure )
 import Data.Aeson
@@ -14,7 +14,7 @@ import Data.Aeson
       camelTo2 )
 import Data.Aeson.Decoding.ByteString ( bsToTokens )
 import Data.Aeson.Decoding.Tokens
-    ( Tokens(..), Number(NumInteger), TkArray(..), TkRecord(..) )
+    ( Tokens(..), TkArray(..), TkRecord(..) )
 import Data.Aeson.Types ( parseEither, parseJSON )
 import Data.ByteString ( ByteString )
 import Data.Char ( toLower, ord )
@@ -72,41 +72,27 @@ encodeReference = Text.concatMap escape . Text.decodeUtf8 . encodeBytes
   unicode code = "\\u" <> Text.justifyRight 4 '0' (Text.pack (showHex code ""))
 
 decodeUnique :: FromJSON a => Text -> ByteString -> Result a
-decodeUnique = decodeUniqueNumbers (const True)
+decodeUnique code bytes = either (const (Left (failure code))) (const (decodeBytes code bytes)) (uniqueTokens (bsToTokens bytes))
 
-decodeUniqueIntegers :: FromJSON a => Text -> ByteString -> Result a
-decodeUniqueIntegers = decodeUniqueNumbers integer
-  where
-    integer :: Number -> Bool
-    integer (NumInteger _) = True
-    integer _ = False
+uniqueTokens :: Tokens k e -> Either () k
+uniqueTokens (TkLit _ rest) = Right rest
+uniqueTokens (TkText _ rest) = Right rest
+uniqueTokens (TkNumber _ rest) = Right rest
+uniqueTokens (TkArrayOpen items) = uniqueArray items
+uniqueTokens (TkRecordOpen fields) = uniqueRecord Set.empty fields
+uniqueTokens (TkErr _) = Left ()
 
-decodeUniqueNumbers :: FromJSON a => (Number -> Bool) -> Text -> ByteString -> Result a
-decodeUniqueNumbers accepted code bytes = either (const (Left (failure code))) (const (decodeBytes code bytes)) checked
-  where
-    checked = uniqueTokens accepted (bsToTokens bytes)
+uniqueArray :: TkArray k e -> Either () k
+uniqueArray (TkArrayEnd rest) = Right rest
+uniqueArray (TkItem item) = uniqueTokens item >>= uniqueArray
+uniqueArray (TkArrayErr _) = Left ()
 
-uniqueTokens :: (Number -> Bool) -> Tokens k e -> Either () k
-uniqueTokens _ (TkLit _ rest) = Right rest
-uniqueTokens _ (TkText _ rest) = Right rest
-uniqueTokens accepted (TkNumber number rest)
-  | accepted number = Right rest
-  | otherwise = Left ()
-uniqueTokens accepted (TkArrayOpen items) = uniqueArray accepted items
-uniqueTokens accepted (TkRecordOpen fields) = uniqueRecord accepted Set.empty fields
-uniqueTokens _ (TkErr _) = Left ()
-
-uniqueArray :: (Number -> Bool) -> TkArray k e -> Either () k
-uniqueArray _ (TkArrayEnd rest) = Right rest
-uniqueArray accepted (TkItem item) = uniqueTokens accepted item >>= uniqueArray accepted
-uniqueArray _ (TkArrayErr _) = Left ()
-
-uniqueRecord :: (Number -> Bool) -> Set.Set Data.Aeson.Key.Key -> TkRecord k e -> Either () k
-uniqueRecord _ _ (TkRecordEnd rest) = Right rest
-uniqueRecord accepted seen (TkPair key value)
+uniqueRecord :: Set.Set Data.Aeson.Key.Key -> TkRecord k e -> Either () k
+uniqueRecord _ (TkRecordEnd rest) = Right rest
+uniqueRecord seen (TkPair key value)
   | Set.member key seen = Left ()
-  | otherwise = uniqueTokens accepted value >>= uniqueRecord accepted (Set.insert key seen)
-uniqueRecord _ _ (TkRecordErr _) = Left ()
+  | otherwise = uniqueTokens value >>= uniqueRecord (Set.insert key seen)
+uniqueRecord _ (TkRecordErr _) = Left ()
 
 field :: Text -> Value -> Maybe Value
 field key (Object fields) = KM.lookup (Data.Aeson.Key.fromText key) fields

@@ -25,14 +25,14 @@ counts, timings and fixed statuses rather than their contents or credentials.
 | Calendar | Actual OAuth and complete single-calendar date-range read. |
 | Contacts | Actual OAuth, cold warm-up, subsequent search and a bounded directory page. |
 | Maps | Public place lookup, reference reuse, details, walking directions and configured elevation. |
-| Windguru | Public spot/model discovery, forecast data and cache reuse without changing its retrieval time; saved forecast-set members are checked separately. |
+| Windguru | Public spot/model discovery, forecast data and cache reuse without changing its retrieval time; the members of the saved forecast set `WINDGURU_FORECAST_SET` (the number after `?set=` in its link, in the private settings) are checked separately. |
 | Audio | Real TTS, resampling, native VAD, MP3 encoding and decoding, audible content and duration. |
 | Greeting | Configured greeting with measured startup-to-audible output. |
 | Tool schemas | Actual provider acceptance of the owner tool catalogue. |
 | Conversation | Spoken question and contextual follow-up on one connection. |
 | Sustained audio | At least 210 seconds of continuous telephone input, PCM-duration/wall-clock comparison and a spoken follow-up after 190 seconds; simulated telephone transport. |
 | Hosted web search | Completed provider web-search item and a spoken answer. |
-| Profile tools | Spoken write/read requests through the real dispatcher and a temporary profile file. |
+| Profile tools | Spoken write/read requests through the real dispatcher and a temporary account in a throwaway database. |
 | Background work | A deliberately delayed profile read, an audible reply while it is pending, then its result. |
 | Interruption | Caller speech interrupts an actual announcement and the original conversation resumes. |
 | Owner hangup | Real model tool delegation, farewell playback, finish-call invocation and session closure. |

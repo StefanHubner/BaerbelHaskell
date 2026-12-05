@@ -217,7 +217,6 @@ library
       Baerbel.Runtime.SMS
       Baerbel.Runtime.Speech
       Baerbel.Runtime.Storage
-      Baerbel.Runtime.Store
       Baerbel.Runtime.Store.Accounts
       Baerbel.Runtime.Store.AddressBook
       Baerbel.Runtime.Store.Database

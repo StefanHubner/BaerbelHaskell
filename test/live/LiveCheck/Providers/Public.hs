@@ -1,17 +1,15 @@
 module LiveCheck.Providers.Public (mapsRead, windguruRead, windguruSavedRead) where
 
 import Baerbel.Core.Calendar (TimeZones(..))
-import Baerbel.Core.Config (Settings, rule, setting, booleanSetting)
+import Baerbel.Core.Config (Settings, rule, setting, requiredSetting, booleanSetting)
 import Baerbel.Core.Error (Failure(..), Result)
 import Baerbel.Core.JSON (field, textField, jsonOptions)
-import Baerbel.Core.Services (mapsAuthorization, readForecastSet)
+import Baerbel.Core.Services (mapsAuthorization)
 import Baerbel.Core.TimeFormat (isoUtc)
 import Baerbel.Core.TimeZones (timeZones)
 import Baerbel.Runtime.HTTP (Send)
 import Baerbel.Runtime.Maps (maps)
 import Baerbel.Runtime.Provider (Execute)
-import Baerbel.Runtime.Profile (ProfileStore(profileRead))
-import Baerbel.Runtime.Store (profileStore)
 import Baerbel.Runtime.Windguru (windguru)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT(..), except, runExceptT)
@@ -148,12 +146,8 @@ windguruSavedRead settings sender = runExceptT $ do
 savedExecutor :: Settings -> Send -> IO (Result Execute)
 savedExecutor settings sender = runExceptT $ do
   rules <- except (rule settings "providers" "windguru")
-  profileRules <- except (rule settings "providers" "profile")
-  storeRules <- except (rule settings "profile" "store")
-  let path = Text.unpack (setting settings "PHONE_ASSISTANT_PROFILE_FILE")
-  store <- ExceptT (profileStore profileRules storeRules path)
-  let saved = readForecastSet . fmap Just <$> profileRead store
-  lift (windguru rules sender getCurrentTime (zonedInstant timeZones) saved)
+  forecastSet <- except (requiredSetting settings "WINDGURU_FORECAST_SET")
+  lift (windguru rules sender getCurrentTime (zonedInstant timeZones) (pure (Right forecastSet)))
 
 savedForecastWorkflow :: Execute -> IO (Result Value)
 savedForecastWorkflow execute = runExceptT $ do

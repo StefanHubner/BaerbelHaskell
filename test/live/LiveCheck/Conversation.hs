@@ -21,7 +21,7 @@ import Baerbel.Runtime.Live (LiveControls(..), finishCall)
 import Baerbel.Runtime.Profile (ProfileStore(..), profile)
 import Baerbel.Runtime.Provider (Execute)
 import Baerbel.Runtime.Services (Service(..), dispatch)
-import Baerbel.Runtime.Store (profileStore)
+import Baerbel.Runtime.Store.Accounts (accountMemory)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (Async, waitCatch, withAsync)
 import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVarIO, writeTVar)
@@ -39,9 +39,7 @@ import LiveCheck.Conversation.Pin (pinCheck)
 import LiveCheck.Conversation.Soak (soakCheck)
 import LiveCheck.Conversation.Model
 import LiveCheck.Conversation.Session
-import System.FilePath ((</>))
-import System.IO.Temp (withSystemTempDirectory)
-import System.Posix.Files (setFileMode)
+import TestDatabase (withCluster, withTestAccount)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 
@@ -107,10 +105,9 @@ withProfile :: Settings -> (ProfileStore -> Execute -> IO (Result Value)) -> IO 
 withProfile settings action = continue open configured
   where
     configured = (,) <$> rule settings "providers" "profile" <*> rule settings "profile" "store"
-    open (profileRules, storeRules) = withSystemTempDirectory "baerbel-live-profile" $ \directory -> do
-      setFileMode directory 0o700
-      prepared <- profileStore profileRules storeRules (directory </> "profile.json")
-      continue (\store -> action store (profile profileRules store getCurrentTime)) prepared
+    open (profileRules, storeRules) = withCluster $ withTestAccount $ \account _ -> do
+      let store = accountMemory storeRules account
+      action store (profile profileRules store getCurrentTime)
 
 profileSchemas :: Settings -> [Text] -> [Value]
 profileSchemas settings names = filter named (toolDefinitions settings "PROFILE_TOOLS")

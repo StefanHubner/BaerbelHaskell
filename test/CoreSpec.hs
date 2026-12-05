@@ -74,7 +74,7 @@ spec = do
       result `shouldBe` Right (Just ("pilot", "false", "shared-model", "Hello Pilot"))
     it "keeps Google grants, memory and receipt IDs bound to their user" $ withUserFixture $ \standard pro _ -> do
       let credential = Credentials "client" "secret" "refresh" (Set.singleton "scope") Nothing "authorized_user"
-          rules = StoreRules 4096 100000 1000
+          rules = StoreRules 4096
           current = ProfileState 1 (Map.singleton "home" "Bristol") (Just "2026-11-25T20:00:00Z")
           other = accountMemory rules standard
           owner = accountMemory rules pro

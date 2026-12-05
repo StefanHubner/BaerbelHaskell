@@ -164,9 +164,8 @@ saveProfile ident state = do
   runDelete (delete (dbUserMemory schema) (\row -> memoryUserId row ==. val_ ident))
   runInsert (insert (dbUserMemory schema) (insertValues [Memory ident key value | (key, value) <- Map.toList (profileValues state)]))
 
--- The owner's name, for an account that has a number to call from.
--- The owner's name for the call greeting. Asterisk's [baerbel-account-line]
--- chooses the trunk and caller ID from the account alone.
+-- The owner's name for the call greeting, for an account that has a number to call from. Asterisk's
+-- [baerbel-account-line] chooses the trunk and caller ID from the account alone.
 outboundOwnerName :: AccountStore -> IO (Result Text)
 outboundOwnerName store = fmap (>>= one) (transact code (accountDatabase store) (runSelectReturningList (select named)))
   where
