@@ -13,6 +13,7 @@ spec = describe "core module boundary" $ do
     let placed path = any (`isPrefixOf` path) ["src/Baerbel/Core/", "src/Baerbel/Runtime/"]
     filter (not . placed) files `shouldBe` []
   it "keeps Core free of runtime dependencies and effect capabilities" checkCore
+  it "reads configuration only in Core parsers and the loader" checkRuntime
   it "rejects runtime and unreviewed external imports" $ do
     violations [] "import Baerbel.Runtime.HTTP" `shouldBe` ["import Baerbel.Runtime.HTTP"]
     violations [] "import qualified Data.Text.IO as Text" `shouldBe` ["import Data.Text.IO", "IO"]
@@ -32,13 +33,21 @@ checkCore :: Expectation
 checkCore = do
   allowed <- lines <$> readFile "architecture/core-imports.txt"
   files <- sourceFiles "src/Baerbel/Core"
-  problems <- traverse (inspect allowed) files
-  concat problems `shouldBe` []
+  checkFiles (violations allowed) files
+
+-- Runtime receives parsed records: only the loader (Runtime.Config) looks values up.
+checkRuntime :: Expectation
+checkRuntime = do
+  files <- sourceFiles "src/Baerbel/Runtime"
+  checkFiles (filter (`elem` lookups) . tokens) (filter (/= "src/Baerbel/Runtime/Config.hs") files)
   where
-    inspect allowed path = do
-      source <- readFile path
-      let issues = violations allowed source
-      pure (map ((path <> ": ") <>) issues)
+    lookups = ["rule", "ruleSection", "setting", "requiredSetting", "booleanSetting", "integerSetting", "numericSetting", "toolDefinitions"]
+
+checkFiles :: (String -> [String]) -> [FilePath] -> Expectation
+checkFiles issues files = do
+  problems <- traverse inspect files
+  concat problems `shouldBe` []
+  where inspect path = map ((path <> ": ") <>) . issues <$> readFile path
 
 sourceFiles :: FilePath -> IO [FilePath]
 sourceFiles directory = do

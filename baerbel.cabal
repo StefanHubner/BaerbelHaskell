@@ -146,6 +146,7 @@ library
       Baerbel.Core.Revolut
       Baerbel.Core.Ringback
       Baerbel.Core.Routing
+      Baerbel.Core.Server
       Baerbel.Core.Services
       Baerbel.Core.SES
       Baerbel.Core.Session

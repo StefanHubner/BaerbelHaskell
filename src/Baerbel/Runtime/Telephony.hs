@@ -2,7 +2,7 @@
 {-# LANGUAGE TupleSections #-}
 module Baerbel.Runtime.Telephony
   ( TelephonyConfig(..), TelephonyRules(..), TelephonyMedia(..), OwnerControl(..), IncomingControl(..), IncomingEnd(..)
-  , Handoffs, newHandoffs, claimHandoff, openOwner, openIncoming, homeRouteHandler, agiSession, routeHome, agiCommand, freshUUID
+  , Handoffs, newHandoffs, claimHandoff, openOwner, openIncoming, agiSession, routeHome, agiCommand, freshUUID
   ) where
 
 import Baerbel.Core.CallState
@@ -482,12 +482,6 @@ terminateNative ami identifier channel state reason = modifyMVar state proceed
       pure (previous {callPhase = Ended}, result)
     terminate :: IO (Result ())
     terminate = runExceptT (ExceptT (setVariables ami channel [("TF_RESULT", incomingReason reason)]) >> ExceptT (hangup ami channel "21"))
-
-homeRouteHandler :: TelephonyConfig -> NumberValidator -> Socket -> IO (Result ())
-homeRouteHandler cfg validate connection = agiSession rules (nativeAGIMicros rules) connection route
-  where
-    rules = telephonyRules cfg
-    route = routeHome cfg validate connection
 
 agiSession :: TelephonyRules -> Int -> Socket -> (M.Map Text Text -> ExceptT Failure IO ()) -> IO (Result ())
 agiSession rules duration connection action = Effects.within (failure "agi_timeout") duration guarded

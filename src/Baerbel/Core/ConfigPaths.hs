@@ -1,7 +1,7 @@
 module Baerbel.Core.ConfigPaths where
 
 import Baerbel.Core.Config
-    ( Settings(..), setting, booleanSetting )
+    ( Settings(..), setting, booleanSetting, rule )
 import Baerbel.Core.Error ( Result, failure )
 import Baerbel.Core.JSON ( jsonOptions )
 import Data.Aeson ( FromJSON(..), genericParseJSON )
@@ -23,14 +23,15 @@ instance FromJSON PathRule where parseJSON = genericParseJSON (jsonOptions 4)
 data PathCheck = PathCheck
   { checkKey :: Text, checkFile :: FilePath, checkExisting :: Bool, checkDistinct :: [FilePath] }
 
-preparePaths :: FilePath -> FilePath -> FilePath -> Settings -> [PathRule] -> (Settings, [Result PathCheck])
-preparePaths globalPath userPath home settings rules = (prepared, checks)
+preparePaths :: FilePath -> FilePath -> FilePath -> Settings -> Result (Settings, [Result PathCheck])
+preparePaths globalPath userPath home settings = prepare <$> rule settings "validation" "paths"
   where
+    prepare rules = (prepared rules, checks rules)
+
     values = Map.insert "$global" (Text.pack globalPath) (Map.insert "$user" (Text.pack userPath) (settingsValues settings))
-    expanded = foldl (expand home) values rules
-    prepared = settings {settingsValues = Map.delete "$global" (Map.delete "$user" expanded)}
-    active = filter (enabled settings) rules
-    checks = map (preparePath expanded) active
+    expanded = foldl (expand home) values
+    prepared rules = settings {settingsValues = Map.delete "$global" (Map.delete "$user" (expanded rules))}
+    checks rules = map (preparePath (expanded rules)) (filter (enabled settings) rules)
 
 expand :: FilePath -> Map Text Text -> PathRule -> Map Text Text
 expand home values rules

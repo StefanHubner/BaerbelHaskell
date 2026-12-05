@@ -32,7 +32,7 @@ data CallRules = CallRules
   { liveTemplate :: LiveConfig, pinTemplate :: PinConfig, telephonyTemplate :: TelephonyConfig
   , socketRules :: SocketRules, ringRules :: RingRules, observer :: NoteObserverConfig
   , quietMicros :: Int, announceMicros :: Int, ownerQuietMicros :: Int, ownerAnnounceMicros :: Int, farewellMicros :: Int
-  , integrationOrder :: [Text], callZone :: TZ, helpTexts :: Map Text Text, pauseSeconds :: Int, ownerPort :: Text
+  , integrationOrder :: [Text], callZone :: TZ, helpTexts :: Map Text Text, pauseSeconds :: Int
   , models :: Models, webSearch :: Bool, incomingRules :: IncomingRules, callTools :: CallTools, validator :: NumberValidator
   , numberLanguages :: Map Text Text, callWordings :: Wordings }
 
@@ -60,8 +60,7 @@ parseCallRules settings = CallRules <$> live settings <*> pin <*> telephonyConfi
   <*> rule settings "runtime" "socket" <*> rule settings "startup_ringback" "playback" <*> rule settings "notes" "observer"
   <*> protocol "announcementQuietMicros" <*> protocol "announcementMicros" <*> protocol "ownerAnnouncementQuietMicros"
   <*> protocol "ownerAnnouncementMicros" <*> protocol "farewellMicros" <*> protocol "integrationOrder" <*> zone
-  <*> rule settings "providers" "help" <*> rule settings "runtime" "native_pause_extra_seconds"
-  <*> rule settings "runtime" "owner_port" <*> chosen
+  <*> rule settings "providers" "help" <*> rule settings "runtime" "native_pause_extra_seconds" <*> chosen
   <*> booleanSetting settings "PHONE_ASSISTANT_WEB_SEARCH" <*> incoming <*> pure tools <*> numberValidator settings
   <*> rule settings "live" "number_languages" <*> wordings (settingsGlobal settings)
   where

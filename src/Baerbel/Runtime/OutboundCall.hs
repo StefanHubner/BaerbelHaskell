@@ -54,8 +54,9 @@ claimOutbound (OutboundCalls pending) ident = stateMVar pending remove
   where
     remove calls = (Map.delete ident calls, fmap const (Map.lookup ident calls))
 
-placeOutboundCall :: Report -> OutboundCalls -> PlaceCall
-placeOutboundCall report (OutboundCalls pending) call purpose store number brief = do
+-- Answered calls come back to the owner port.
+placeOutboundCall :: Report -> OutboundCalls -> String -> PlaceCall
+placeOutboundCall report (OutboundCalls pending) port call purpose store number brief = do
   owner <- outboundOwnerName store
   continue prepare owner
   where
@@ -71,7 +72,7 @@ placeOutboundCall report (OutboundCalls pending) call purpose store number brief
             pure (Right ())) ident
           start = updateMVar pending (Map.insert ident serve)
           forget = updateMVar pending (Map.delete ident)
-          launch = originate (callTelephony call) (accountStoreId store) (ownerPort (callRules call)) ident number
+          launch = originate (callTelephony call) (accountStoreId store) (T.pack port) ident number
       bracket_ start forget $ do
         report "outbound_call_started" ["call_id" .= ident]
         dialled <- launch

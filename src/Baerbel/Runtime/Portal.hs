@@ -3,7 +3,7 @@ module Baerbel.Runtime.Portal (Portal(..), application, runPortal, preparePro, a
 
 
 import Baerbel.Core.AddressBook (Contact, validateContact, vCards)
-import Baerbel.Core.Config (Settings, rule, setting)
+import Baerbel.Core.Config (Settings)
 import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Core.JSON (decodeUnique)
 import Baerbel.Core.Mail (Draft, emailAddress)
@@ -55,8 +55,14 @@ import System.Directory (doesFileExist)
 import System.FilePath ((</>), takeDirectory, takeExtension)
 
 data Portal = Portal
-  { setup :: PortalConfig, database :: FilePath, frontend :: FilePath, origin :: Text
-  , limits :: Limits, portalReport :: Report, portalEmail :: Draft -> IO (Result ()) }
+  { setup :: PortalConfig, database :: FilePath, frontend :: FilePath
+  , portalReport :: Report, portalEmail :: Draft -> IO (Result ()) }
+
+origin :: Portal -> Text
+origin = portalOrigin . setup
+
+limits :: Portal -> Limits
+limits = portalLimits . setup
 data Browser = Browser
   { browserToken :: Text, browserSession :: Text, browserNow :: Int, browserRequester :: Text
   , browserTrace :: Text }
@@ -84,23 +90,22 @@ preparePro db ident number file = runExceptT $ do
   ExceptT (if valid then stagePro db ident did username password else pure (Left (failure "invalid_sip_assignment")))
 
 runPortal :: Settings -> FilePath -> FilePath -> IO (Result ())
-runPortal config db files = continue serve prepared
+runPortal config db files = continue serve (parsePortal config)
   where
-    hostOrigin = setting config "PHONE_ASSISTANT_PORTAL_ORIGIN"
-    prepared = (,,) <$> rule config "portal" "port" <*> rule config "portal" "limits" <*> parsePortal config
     traceFile = takeDirectory db </> "portal-trace.jsonl"
-    serve (port, policy, parsed) = do
+    serve parsed = do
       opened <- privateFile traceFile
-      continue (const (withLogging (Just traceFile) (start port policy parsed))) opened
-    start port policy parsed report = do
+      continue (const (withLogging (Just traceFile) (start parsed))) opened
+    start parsed report = do
       result <- initializePortal db >>= continue (const (withAsync (mailWorker portal) (const http)))
       either (\err -> report "portal_stopped" ["outcome" .= failureCode err]) (const (pure ())) result
       pure result
       where
-        portal = Portal parsed db files hostOrigin policy report (sendEmail (portalMailer parsed))
+        portal = Portal parsed db files report (sendEmail (portalMailer parsed))
+        port = portalPort parsed
         http = ioResult "portal_listener_unavailable" (Warp.runSettings listener (application portal))
         ready = do
-          google <- googleConfigured parsed db hostOrigin
+          google <- googleConfigured parsed db (portalOrigin parsed)
           report "portal_started" ["port" .= port, "google_configured" .= google]
         listener = Warp.setBeforeMainLoop ready (Warp.setPort port (Warp.setHost "127.0.0.1" Warp.defaultSettings))
 

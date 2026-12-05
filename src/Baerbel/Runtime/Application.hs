@@ -4,8 +4,6 @@ import Baerbel.Core.Accounts (AccountConfig(pinHash, ownerNotes, incomingSms, ev
 import Baerbel.Core.Call (Call(..), CallRules(..), accountCall, parseCallRules)
 import Baerbel.Core.Config (Settings(..))
 import Baerbel.Runtime.Accounts (AccountIngress(..), accountIngress)
-import Baerbel.Runtime.Config
-    ( setting, rule, booleanSetting )
 import Baerbel.Runtime.Error ( Failure(..), Result, failure )
 import Baerbel.Runtime.Events ( withAccountEvents )
 import Baerbel.Runtime.HTTP ( newRawSender )
@@ -18,6 +16,7 @@ import Baerbel.Runtime.Messages ( Messages, withMessages )
 import Baerbel.Runtime.OutboundCall (OutboundCalls, newOutboundCalls, claimOutbound, placeOutboundCall)
 import Baerbel.Core.MailConfig ( mailConfig )
 import Baerbel.Runtime.Pin ( parsePinHash )
+import Baerbel.Core.Server ( ServerRules(..), serverRules )
 import Baerbel.Core.Services ( ServiceRules, serviceRules )
 import Baerbel.Core.SMS ( Gateway(..), addressed, gateway )
 import Baerbel.Core.Wording ( Wording(..) )
@@ -33,7 +32,6 @@ import Baerbel.Runtime.Usage (meterReport, meteredCall)
 import Baerbel.Runtime.Speech ( withResampler, resample )
 import Baerbel.Runtime.Telephony
     ( newHandoffs,
-      homeRouteHandler,
       dialTimeoutSeconds,
       telephonyRules )
 import Baerbel.Runtime.VAD ( withVAD, isSpeech )
@@ -119,18 +117,15 @@ checkAccounts shared database accounts = Effects.continue checkAll ((,) <$> serv
 data AccountCalls = AccountCalls {ownerCall :: CallHandler, publicCall :: Maybe CallHandler}
 
 runAccounts :: Settings -> FilePath -> Map Text Subscriber -> IO (Result ())
-runAccounts shared database accounts = withLogging logPath (withShutdown . start)
+runAccounts shared database accounts = Effects.continue start configured
   where
-    path = setting shared "PHONE_ASSISTANT_LOG_FILE"
-    logPath | Text.null path = Nothing
-            | otherwise = Just (Text.unpack path)
-    configured = (,,,) <$> parseCallRules shared <*> mailConfig shared <*> serviceRules shared <*> gateway shared
-    start output = Effects.continue (open output) configured
-    open output (calling, mailing, rules, smsGate) = do
+    configured = (,,,,) <$> serverRules shared <*> parseCallRules shared <*> mailConfig shared <*> serviceRules shared <*> gateway shared
+    start parsed@(server, _, _, _, _) = withLogging (logFile server) (withShutdown . open parsed)
+    open (server, calling, mailing, rules, smsGate) output = do
       calls <- newOutboundCalls
       let entry = accountIngress calling accounts current
-          place = placeOutboundCall output calls
-          serveAccounts = startAccounts shared database rules calling current output entry calls
+          place = placeOutboundCall output calls (ownerListen server)
+          serveAccounts = startAccounts server database rules calling current output entry calls
           callFor ident = (>>= fmap (accountCall calling) . findSubscriber ident) <$> current
       withMail mailing database output place callFor (emailContactSearch rules) $ \mail ->
         withAccounts mail database rules calling smsGate current output (Map.toList accounts) Map.empty serveAccounts
@@ -166,8 +161,8 @@ findSubscriber :: Text -> Map Text Subscriber -> Result AccountConfig
 findSubscriber ident accounts = maybe rejected (Right . subscriberConfig) (Map.lookup ident accounts)
   where rejected = Left (failure "account_call_not_permitted")
 
-startAccounts :: Settings -> FilePath -> ServiceRules -> CallRules -> Subscribers -> Report -> AccountIngress -> OutboundCalls -> Map Text AccountCalls -> IO (Result ())
-startAccounts shared database rules calling current output ingress calls accounts = Effects.continue (serveReported output) configured
+startAccounts :: ServerRules -> FilePath -> ServiceRules -> CallRules -> Subscribers -> Report -> AccountIngress -> OutboundCalls -> Map Text AccountCalls -> IO (Result ())
+startAccounts server database rules calling current output ingress calls accounts = serveReported output configured
   where
     owner ident socket = do
       outbound <- claimOutbound calls ident
@@ -182,15 +177,12 @@ startAccounts shared database rules calling current output ingress calls account
               open services = withHandlers calling (\kind -> meterReport store kind output) (\_ answer -> answer (accountCall calling account) services callId socket)
       Effects.continue run (loaded >>= findSubscriber ident)
       where store = AccountStore database ident
-    configured = do
-      cfg <- serverConfiguration shared calling output incoming owner
-      screenPort <- rule shared "runtime" "incoming_port"
-      agi <- rule shared "runtime" "home_port"
-      let public = any hasPublic (Map.elems accounts)
-          port | public = Just screenPort
+    -- The screening port opens only when some account screens its calls.
+    screenPort | any (isJust . publicCall) (Map.elems accounts) = Just (incomingListen server)
                | otherwise = Nothing
-      pure cfg {incomingPort = port, homePort = Just agi, homeHandler = accountAGI ingress}
-    hasPublic = isJust . publicCall
+    configured = ServerConfig (listenHost server) (ownerListen server) screenPort (Just (homeListen server))
+      (connections server) owner incoming (accountAGI ingress) (socketRules calling) report
+    report issue = output "call_failed" ["error" .= failureCode issue]
 
 dispatchAccount :: AccountIngress -> Bool -> (Text -> Maybe CallHandler) -> CallHandler
 dispatchAccount ingress owner select ident socket = do
@@ -205,24 +197,6 @@ serveReported :: Report -> ServerConfig -> IO (Result ())
 serveReported output config = do
   output "server_started" []
   serve config `finally` output "server_stopped" []
-
-serverConfiguration :: Settings -> CallRules -> Report -> CallHandler -> CallHandler -> Result ServerConfig
-serverConfiguration settings calling output incoming owner = do
-  host <- rule settings "runtime" "host"
-  port <- rule settings "runtime" "owner_port"
-  incomingPortValue <- enabledPort "INCOMING_SCREENING_ENABLED" "incoming_port"
-  homePortValue <- enabledPort "HOME_PHONE_ENABLED" "home_port"
-  limit <- rule settings "runtime" "max_connections"
-  let home = homeRouteHandler (telephonyTemplate calling) (validator calling)
-      sockets = socketRules calling
-      report issue = output "call_failed" ["error" .= failureCode issue]
-  pure (ServerConfig host port incomingPortValue homePortValue limit owner incoming home sockets report)
-  where
-  enabledPort flag key = do
-    enabled <- booleanSetting settings flag
-    optionalPort enabled key
-  optionalPort False _ = Right Nothing
-  optionalPort True key = Just <$> rule settings "runtime" key
 
 withShutdown :: IO (Result ()) -> IO (Result ())
 withShutdown action = do
