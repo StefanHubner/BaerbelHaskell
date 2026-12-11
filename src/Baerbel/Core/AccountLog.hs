@@ -90,7 +90,7 @@ describe says name fields = case name of
       _ -> Nothing
     rest keys = T.unwords [key <> "=" <> found | key <- keys, key /= "call_id", Just found <- [scalar key]]
     info = LogLine "info" name
-    filled template key value = fillTemplate [(key, value)] (template says)
+    filled template key given = fillTemplate [(key, given)] (template says)
     optional template key = maybe "" (filled template key)
     details template keys = filled template "details" (rest keys)
     orEmpty key = fromMaybe "" (text key)

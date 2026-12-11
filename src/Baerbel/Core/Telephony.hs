@@ -259,7 +259,7 @@ callAccount owner ident events = case filter matches events of
   where
     matches event
       | owner = ownerMatch ident event
-      | otherwise = incomingMatch ident event || announcement event
-    announcement event = field "Event" event == "Status" && field "Context" event == publicAnsweredContext
+      | otherwise = incomingMatch ident event || announced event
+    announced event = field "Event" event == "Status" && field "Context" event == publicAnsweredContext
       && field "Application" event == "AudioSocket" && variable "PA_CALL_ID" event == ident
       && variable "PA_PERMISSION" event == "handoff" && variable "PA_OWNER_AUTHORIZED" event == "0"
