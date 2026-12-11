@@ -52,7 +52,6 @@ import Baerbel.Core.Usage ( destinationClass )
 import Baerbel.Core.PutThrough ( foundNumbers, putThroughAllowed )
 import Baerbel.Core.CallTranscript ( Turns, addHeard, hasTurns, noTurns, renderTurns )
 import qualified Data.Set as Set
-import Data.List ( sortOn, elemIndex )
 import Data.Maybe ( fromMaybe, isJust, listToMaybe )
 import Data.Text ( Text )
 import Data.Time ( UTCTime, getCurrentTime )
@@ -257,9 +256,7 @@ ownerServices call services managed pin owner notesRuntime extras = do
         else pure (Left (failure "put_through_needs_found_number"))
     notesService = maybe [] (\notes -> [Service "owner_note" (ownerNoteTools tools) (noteExecute notes)]) notesRuntime
     end = Service "end" (endTools tools) (executeOwnerEnd managed pin notesRuntime call)
-    order = integrationOrder rules
-    rank service = fromMaybe (length order) (elemIndex (servicePrefix service) order)
-    integrated = sortOn rank (services ++ notesService)
+    integrated = inOrder (integrationOrder rules) servicePrefix (services ++ notesService)
     available = integrated ++ calling ++ noteTaking ++ [end]
     schemas = hostedTools call ++ concatMap serviceTools available ++ helpTools tools
 

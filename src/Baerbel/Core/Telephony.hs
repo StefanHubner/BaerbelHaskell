@@ -1,7 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Baerbel.Core.Telephony where
 
-import Baerbel.Core.AMI (AMIRules, Channel(..), Message, field, variable)
+import Baerbel.Core.AMI (AMIRules, Channel(..), field, incomingMatch, Message, ownerMatch, variable)
+import Baerbel.Core.Accounts (validId)
 import Baerbel.Core.Asterisk (homeEndpoint, homeInboundContext, outboundEndpoint, publicAnsweredContext, publicForwardContext)
 import Baerbel.Core.Config (Settings, booleanSetting, integerSetting, rule, setting)
 import Baerbel.Core.CallState
@@ -248,3 +249,17 @@ directNumber mode fields = textArgument "number" fields >>= canonical
     canonical number
       | mode == InspectRoute || number == "home" || isE164 number = Right number
       | otherwise = Left (failure "invalid_e164_number")
+
+-- The account of the call with this identifier, from Asterisk's channel status: the owner's channel,
+-- or a stranger's call while it is screened or announced.
+callAccount :: Bool -> Text -> [Message] -> Result Text
+callAccount owner ident events = case filter matches events of
+  [event] | validId (variable "PA_ACCOUNT" event) -> Right (variable "PA_ACCOUNT" event)
+  _ -> Left (failure "call_account_required")
+  where
+    matches event
+      | owner = ownerMatch ident event
+      | otherwise = incomingMatch ident event || announcement event
+    announcement event = field "Event" event == "Status" && field "Context" event == publicAnsweredContext
+      && field "Application" event == "AudioSocket" && variable "PA_CALL_ID" event == ident
+      && variable "PA_PERMISSION" event == "handoff" && variable "PA_OWNER_AUTHORIZED" event == "0"

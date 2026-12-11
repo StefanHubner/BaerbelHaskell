@@ -2,7 +2,6 @@
 module Baerbel.Runtime.Usage (meterReport, meteredCall) where
 
 import Baerbel.Core.Error (Failure(..), Result)
-import Baerbel.Core.JSON (field)
 import Baerbel.Core.Usage
 import Baerbel.Core.AccountLog
 import Baerbel.Runtime.Effects (monotonicSeconds)
@@ -11,10 +10,8 @@ import Baerbel.Runtime.Server (CallHandler)
 import Baerbel.Runtime.Store.Database (AccountStore(..))
 import Baerbel.Runtime.Store.Usage (recordApiUsage, recordLogLine, recordUsage)
 import Control.Exception (finally)
-import qualified Data.Aeson.Key as Key
-import Data.Aeson (Value(..), object, (.=))
+import Data.Aeson ((.=))
 import Data.Aeson.Types (Pair)
-import Data.Scientific (toBoundedInteger)
 import Data.Text (Text)
 
 -- Usage and the account log are bookkeeping: a failure is logged and never affects the call.
@@ -32,17 +29,7 @@ meterReport store kind output name fields = do
   output name (("account" .= accountStoreId store) : fields)
   mapM_ (logLine output store kind (callIdentifier fields)) (describe name fields)
   mapM_ (recordApi output store) (apiUsageOf name fields)
-  case name of
-    "live_session_closed" | Just seconds <- reportedSeconds fields -> record output store (Usage "assistant" call seconds)
-    "connected_call_finished" | Just seconds <- number "seconds", Just (String destination) <- value "destination" ->
-      record output store (Usage (connectedKind destination) call seconds)
-    _ -> pure ()
-  where
-    call = callIdentifier fields
-    value key = field key (object fields)
-    number key = value key >>= whole
-    whole (Number amount) = toBoundedInteger amount
-    whole _ = Nothing
+  mapM_ (record output store) (eventUsage name fields)
 
 -- Counts one call of this kind and its length from connection to hang-up.
 meteredCall :: AccountStore -> Text -> Report -> CallHandler -> CallHandler
@@ -56,11 +43,6 @@ meteredCall store kind output handler callId socket = do
 
 recordApi :: Report -> AccountStore -> ApiUsage -> IO ()
 recordApi output store usage = bookkeep output "usage_record_failed" ["kind" .= apiService usage] (recordApiUsage store usage)
-
-callIdentifier :: [(Key.Key, Value)] -> Maybe Text
-callIdentifier fields = case lookup "call_id" fields of
-  Just (String ident) -> Just ident
-  _ -> Nothing
 
 logLine :: Report -> AccountStore -> Text -> Maybe Text -> LogLine -> IO ()
 logLine output store kind callId line = bookkeep output "account_log_failed" [] (recordLogLine store kind callId line)

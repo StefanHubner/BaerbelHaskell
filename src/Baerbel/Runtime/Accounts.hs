@@ -1,12 +1,11 @@
 module Baerbel.Runtime.Accounts (loadInstallation, installedAccounts, AccountIngress(..), accountIngress, issuePin, issueAccountPin, connectGoogle) where
 
 import Baerbel.Core.Accounts
-import Baerbel.Core.Asterisk (accountEntryContext, publicAnsweredContext)
 import Baerbel.Core.Config (Global(..), Installation(..), Settings, User(..), resolveSettings)
 import Baerbel.Core.Error (failure, Failure(..), orFailure, Result)
 import Baerbel.Core.Pin (encodePinHash)
-import Baerbel.Core.Telephony (TelephonyConfig(..), TelephonyRules(..))
-import Baerbel.Runtime.Port.AMI (AMI(..), connectAMI, field, incomingMatch, ownerMatch, variable)
+import Baerbel.Core.Telephony (callAccount, TelephonyConfig(..), TelephonyRules(..))
+import Baerbel.Runtime.Port.AMI (AMI(..), connectAMI)
 import Baerbel.Runtime.Config (loadGlobal)
 import Baerbel.Runtime.ConfigPaths (validatePaths)
 import Baerbel.Runtime.Effects (Run, withResult)
@@ -86,38 +85,13 @@ findAccount native owner ident = withResult connect amiClose lookupCall
   where
     connect = connectAMI (amiRules native) (amiUsername native) (amiPassword native) (const (pure ()))
     fields = "PA_CALL_ID,PA_OWNER_AUTHORIZED,PA_PERMISSION,PA_INCOMING_MODE,PA_ACCOUNT"
-    lookupCall ami = (>>= select) <$> amiAction ami "Status" [("Variables", fields)] (Just "StatusComplete")
-    select events = case filter matches events of
-      [event] | validId (variable "PA_ACCOUNT" event) -> Right (variable "PA_ACCOUNT" event)
-      _ -> Left (failure "call_account_required")
-    matches event
-      | owner = ownerMatch ident event
-      | otherwise = incomingMatch ident event || announcement event
-    announcement event = field "Event" event == "Status" && field "Context" event == publicAnsweredContext
-      && field "Application" event == "AudioSocket" && variable "PA_CALL_ID" event == ident
-      && variable "PA_PERMISSION" event == "handoff" && variable "PA_OWNER_AUTHORIZED" event == "0"
+    lookupCall ami = (>>= callAccount owner ident) <$> amiAction ami "Status" [("Variables", fields)] (Just "StatusComplete")
 
 identifyCaller :: Map Text Subscriber -> TelephonyRules -> Socket -> Map Text Text -> Run ()
 identifyCaller accounts rules socket headers = do
   ident <- except (callerAccount accounts headers)
   let command = "SET VARIABLE PA_ACCOUNT " <> ident
   ExceptT (agiCommand rules socket command "200 result=1")
-
-callerAccount :: Map Text Subscriber -> Map Text Text -> Result Text
-callerAccount accounts headers
-  | Map.lookup "agi_context" headers == Just accountEntryContext = maybe denied permitted candidate
-  | otherwise = denied
-  where
-    phone = Map.findWithDefault "" "agi_arg_1" headers
-    entry = Map.findWithDefault "" "agi_arg_2" headers
-    candidate = accountForPhone accounts phone
-    permitted (ident, sub)
-      | entry == "shared" && accountPlan (subscriberAccount sub) == Standard = Right ident
-      | entry == ident && accountPlan (subscriberAccount sub) == Pro = Right ident
-      | otherwise = denied
-
-denied :: Result a
-denied = Left (failure "account_authentication_failed")
 
 withAccount :: FilePath -> Text -> (AccountStore -> Subscriber -> IO (Result ())) -> IO (Result ())
 withAccount globalPath ident action = loadInstallation globalPath select

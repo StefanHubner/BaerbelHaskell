@@ -70,3 +70,12 @@ verifiedState renewed verified stopped = (emptyPinState {pinUnlocked = verified 
   where
     expires | verified || stopped = 0
             | otherwise = renewed
+
+-- A submitted PIN unlocks when its length is allowed and it matches the stored hash.
+pinAccepted :: PinConfig -> PinHash -> BS.ByteString -> Bool
+pinAccepted cfg encoded digits = validLength && verifyPin encoded digits
+  where validLength = BS.length digits >= pinMinimumDigits cfg && BS.length digits <= pinMaximumDigits cfg
+
+-- A tool asks for the PIN when its name has a protected prefix and the call is still locked.
+needsPin :: PinConfig -> PinState -> Text -> Bool
+needsPin cfg current name = not (pinUnlocked current) && any (`T.isPrefixOf` name) (pinPrefixes cfg)

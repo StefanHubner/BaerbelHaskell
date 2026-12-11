@@ -130,3 +130,34 @@ normalizeReceipt receipt = receipt {receiptStatus = status, receiptRetryable = r
     retryable = case receiptRetryable receipt of
       Just True -> Just True
       _ -> Nothing
+
+-- The texts in flight during one call, per caller: the queued job, the screening context,
+-- how many are pending, and whether the call has closed.
+data Queue job context = Queue
+  { stateJobs :: Map Text job, stateContexts :: Map Text context
+  , statePending :: Int, stateClosed :: Bool, stateNextContext :: Integer }
+data JobPlan job = RejectJob | UseJob job | ReplaceJob (Maybe job)
+
+-- A new text rejects, reuses or replaces the caller's queued one: an outcome replaces a message,
+-- a message replaces an outcome not yet started, and nothing new is queued past the task limit.
+planJob :: (job -> Kind) -> MessageRules -> Queue job context -> Kind -> Bool -> Maybe job -> JobPlan job
+planJob kindOf rules current kind started previous
+  | stateClosed current || outcomeStarted = RejectJob
+  | not replace = maybe RejectJob UseJob previous
+  | statePending current >= messageTaskLimit rules = RejectJob
+  | otherwise = ReplaceJob previous
+  where
+    replace = case previous of
+      Nothing -> True
+      Just job -> kind == Outcome && kindOf job == Message || kind == Message && kindOf job == Outcome && not started
+    outcomeStarted = kind == Message && started && maybe False ((== Outcome) . kindOf) previous
+
+-- A finished job leaves the queue if it is still the caller's; a final outcome also drops the screening context.
+completed :: Eq job => (job -> Kind) -> Text -> job -> Receipt -> Queue job context -> Queue job context
+completed kindOf ident job receipt state = state {statePending = statePending state - 1, stateJobs = jobs, stateContexts = contexts}
+  where
+  matches = Map.lookup ident (stateJobs state) == Just job
+  jobs | matches = Map.delete ident (stateJobs state)
+       | otherwise = stateJobs state
+  contexts | kindOf job == Outcome && receiptRetryable receipt /= Just True = Map.delete ident (stateContexts state)
+           | otherwise = stateContexts state

@@ -3,7 +3,7 @@ module Baerbel.Runtime.Store.Accounts
   ( enableEnterprise, readAccounts, updatePin, googleClients, googleCredentials, saveGoogleCredentials
   , removeGoogleConnection, accountMemory, saveOutboundSip, outboundOwnerName, sipLines ) where
 
-import Baerbel.Core.Accounts (Account(..), Plan(..))
+import Baerbel.Core.Accounts (Account(..), Plan(..), planOf)
 import Baerbel.Core.Error (failure, orFailure, Result)
 import Baerbel.Core.OAuth (Credentials(..))
 import Baerbel.Core.Profile (ProfileState(..))
@@ -64,10 +64,7 @@ account settings (user, enterprise, line) = build <$> plan <*> orFailure "accoun
     ident = userId user
     values = Map.insert "PHONE_ASSISTANT_PRIVATE_PIN_HASH" (userPinHash user) (Map.findWithDefault Map.empty ident settings)
     build typeOfUser number = (ident, Account typeOfUser (userName user) (userPhone user) values (enterprise && typeOfUser == Pro) number)
-    plan = case userType user of
-      "Standard" -> Right Standard
-      "Pro" -> Right Pro
-      _ -> Left (failure "invalid_user_type")
+    plan = planOf (userType user)
 
 updatePin :: AccountStore -> Text -> IO (Result ())
 updatePin store hash = fmap (>>= oneUser) (transact "pin_storage_unavailable" (accountDatabase store) save)

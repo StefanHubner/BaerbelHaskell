@@ -1,5 +1,6 @@
 module Baerbel.Core.Accounts where
 
+import Baerbel.Core.Asterisk (accountEntryContext)
 import Baerbel.Core.Config (Global(..), Settings(..), User(..), booleanSetting, resolveSettings, rule, setting)
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.Pin (parsePinHash)
@@ -139,3 +140,24 @@ accountForPhone :: Map Text Subscriber -> Text -> Maybe (Text, Subscriber)
 accountForPhone accounts phone = Map.lookup phone index
   where
     index = Map.fromList [(accountPhone (subscriberAccount user), (ident, user)) | (ident, user) <- Map.toList accounts]
+
+callerAccount :: Map Text Subscriber -> Map Text Text -> Result Text
+callerAccount accounts headers
+  | Map.lookup "agi_context" headers == Just accountEntryContext = maybe denied permitted candidate
+  | otherwise = denied
+  where
+    phone = Map.findWithDefault "" "agi_arg_1" headers
+    entry = Map.findWithDefault "" "agi_arg_2" headers
+    candidate = accountForPhone accounts phone
+    permitted (ident, sub)
+      | entry == "shared" && accountPlan (subscriberAccount sub) == Standard = Right ident
+      | entry == ident && accountPlan (subscriberAccount sub) == Pro = Right ident
+      | otherwise = denied
+
+denied :: Result a
+denied = Left (failure "account_authentication_failed")
+
+planOf :: Text -> Result Plan
+planOf "Standard" = Right Standard
+planOf "Pro" = Right Pro
+planOf _ = Left (failure "invalid_user_type")

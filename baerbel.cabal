@@ -123,6 +123,7 @@ library
       Baerbel.Core.Mail
       Baerbel.Core.MailConfig
       Baerbel.Core.MailContent
+      Baerbel.Core.MailTask
       Baerbel.Core.ManagedMedia
       Baerbel.Core.Maps
       Baerbel.Core.MapsRoute

@@ -10,10 +10,11 @@ import Baerbel.Core.HTTP (Auth(Bearer), authorize, Body(..), decodeBody, HttpPol
 import Baerbel.Core.JSON (field, textField)
 import Baerbel.Core.Ledger (failureValue)
 import Baerbel.Core.Mail
-import Baerbel.Core.Protocol (chatOptions, functionOutput)
+import Baerbel.Core.MailTask (callFailure, callNotice, channelName, taskNumber, taskPayload)
+import Baerbel.Core.Protocol (functionOutput)
 import Baerbel.Core.Session (CallPurpose(..), hostedTools, timeContext)
 import Baerbel.Core.Wording (Wording(..))
-import Baerbel.Core.Routing (NumberValidator, Permission(Owner), selectRoute)
+import Baerbel.Core.Routing (Permission(Owner), selectRoute)
 import Control.Monad (void)
 import Baerbel.Core.Telephony (CallReport(..))
 import Baerbel.Runtime.Port.HTTP (RawSend)
@@ -27,12 +28,10 @@ import Baerbel.Runtime.Store.Database (AccountStore(..), Database)
 import Baerbel.Runtime.Usage (meterReport)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
-import Data.Aeson (Value, object, toJSON, (.=))
+import Data.Aeson (Value, toJSON, (.=))
 import Data.ByteString (ByteString)
 import Data.Either (fromRight)
 import Data.Map.Strict (Map)
-import qualified Data.Map.Strict as Map
-import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Time (UTCTime)
@@ -205,34 +204,6 @@ runMailTurn report outcomes requested ports (output, turn) = case turn of
             _ -> observed
       deliver (reportChannel requested (briefReport brief)) "outbound_call" operation message prefix
 
-channelName :: ReportChannel -> Text
-channelName ReportByEmail = "email"
-channelName ReportByPhone = "phone"
-
--- Outcome sentences live in configuration (integrations.mail.call_outcomes) so
--- they follow the configured language; only the code-to-outcome mapping is here.
-callFailure :: Map Text Text -> Failure -> Text
-callFailure outcomes err = outcomeText outcomes outcome
-  where
-    code = failureCode err
-    outcome
-      | failureUncertain err = "uncertain"
-      | code `elem` ["invalid_e164_number", "international_number_required", "destination_class_not_permitted"] = "invalid_number"
-      | code `elem` ["outbound_identity_unavailable", "outbound_sip_password_required", "contact_not_found"
-                    , "contact_ambiguous", "contact_number_mismatch", "contact_number_unavailable"] = code
-      | otherwise = "failed"
-
-callNotice :: Map Text Text -> CallReport -> Text
-callNotice outcomes (CallReport status transcript) = outcomeText outcomes outcome
-  where
-    outcome
-      | status `elem` ["busy", "no_answer", "not_connected"] = status
-      | T.null transcript = "no_reply"
-      | otherwise = "no_summary"
-
-outcomeText :: Map Text Text -> Text -> Text
-outcomeText outcomes outcome = Map.findWithDefault "" outcome outcomes
-
 destination :: Call -> (Text -> IO (Result SearchResult)) -> Text -> CallBrief -> IO (Result Text)
 destination call search phone brief = case briefContact brief of
   Nothing -> pure (taskNumber validate phone requested)
@@ -247,23 +218,13 @@ destination call search phone brief = case briefContact brief of
         contact <- matches >>= contactDestination name explicit
         taskNumber validate contact Nothing
 
-taskNumber :: NumberValidator -> Text -> Maybe Text -> Result Text
-taskNumber validate phone requested = validate (fromMaybe phone requested)
-
 respondToMail :: Call -> RawSend -> UTCTime -> (Value -> IO ()) -> [Value] -> HttpPolicy -> [Value] -> IO (Result ([Value], MailTurn))
 respondToMail call send now tokens tools policy input = exchange (mailInstructions (callWording call) <> "\n\n" <> timeContext call now)
   where
-    Models token _ model effort tier _ _ url _ _ = models (callRules call)
-    choice :: Text
-    choice | null tools = "none"
-           | otherwise = "auto"
+    chosen = models (callRules call)
     exchange prompt = do
-      let options = chatOptions model effort tier
-          payload = object (options ++ ["instructions" .= prompt, "input" .= input, "store" .= False,
-            "tools" .= tools, "tool_choice" .= choice, "parallel_tool_calls" .= False,
-            "include" .= (["reasoning.encrypted_content"] :: [Text]), "text" .= mailReplyFormat,
-            "max_output_tokens" .= (2048 :: Int)])
-          request = authorize (Bearer token) (httpRequest policy "POST" url (JsonBody payload))
+      let payload = taskPayload chosen prompt tools input
+          request = authorize (Bearer (apiKey chosen)) (httpRequest policy "POST" (responsesUrl chosen) (JsonBody payload))
       response <- send request
       let body = response >>= \answer -> responseStatusResult (const False) (responseStatus answer) >> decodeBody (responseBody answer)
       -- Each answered request counts its tokens for the account.

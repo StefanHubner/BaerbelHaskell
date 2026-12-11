@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- Per-account usage: how many calls, how long, and how many seconds the voice
 -- provider billed. Counted per day and kind so plans can be given allowances.
-module Baerbel.Core.Usage (Usage(..), UsageTotal(..), UsageRow(..), ApiUsage(..), ApiRow(..), apiUsageOf, isAdmin, closedSeconds, reportedSeconds, destinationClass, connectedKind) where
+module Baerbel.Core.Usage (Usage(..), UsageTotal(..), UsageRow(..), ApiUsage(..), ApiRow(..), apiUsageOf, isAdmin, closedSeconds, reportedSeconds, destinationClass, connectedKind, callIdentifier, eventUsage) where
 
 import Baerbel.Core.JSON (field, jsonOptions)
 import Baerbel.Core.Routing (Route(..))
@@ -90,3 +90,22 @@ destinationClass route
 
 connectedKind :: Text -> Text
 connectedKind destination = "connected_" <> destination
+
+callIdentifier :: [Pair] -> Maybe Text
+callIdentifier fields = case lookup "call_id" fields of
+  Just (String ident) -> Just ident
+  _ -> Nothing
+
+-- What an event bills: the assistant's voice seconds when its session closes, a connected call's length when it ends.
+eventUsage :: Text -> [Pair] -> Maybe Usage
+eventUsage name fields = case name of
+  "live_session_closed" | Just seconds <- reportedSeconds fields -> Just (Usage "assistant" call seconds)
+  "connected_call_finished" | Just seconds <- number "seconds", Just (String destination) <- value "destination" ->
+    Just (Usage (connectedKind destination) call seconds)
+  _ -> Nothing
+  where
+    call = callIdentifier fields
+    value key = field key (object fields)
+    number key = value key >>= whole
+    whole (Number amount) = toBoundedInteger amount
+    whole _ = Nothing

@@ -2,6 +2,7 @@
 {-# LANGUAGE LambdaCase #-}
 module Baerbel.Runtime.Store.Portal where
 
+import qualified Baerbel.Core.Accounts as Accounts (planName)
 import Baerbel.Core.Authorize (pkceChallenge)
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.Mail (emailAddress)
@@ -141,7 +142,7 @@ reserveCode database limits channel requester phone attempt signup = openPortal 
   recent <- runSelectReturningList (select (limit_ 1 (sentId <$> filter_ waiting (all_ (dbWebSmsSends schema)))))
   sends <- runSelectReturningOne (select (aggregate_ (const countAll_) (filter_ (\row -> sentRequester row ==. val_ requester) (all_ (dbWebSmsSends schema)))))
   case (recent, sends :: Maybe Int64) of
-    ([], Just count) | fromIntegral count < limitSendsPerWindow limits -> known >>= \case
+    ([], count) | underSendLimit limits count -> known >>= \case
       True -> reserve
       False -> pure (Left (failure "account_not_found"))
     _ -> pure (Left (failure "verification_rate_limited"))
@@ -223,9 +224,7 @@ settleRegistration reg status now = do
       , signupVerifiedAt row <-. just_ (fromMaybe_ (seconds now) (current_ (signupVerifiedAt row))) ]
     -- A paid Pro account exists at once, with its address; calls reach it once its number is activated.
     activate :: Text -> Pg (Maybe Text)
-    activate "active" = create "Standard"
-    activate "pending_provisioning" = create "Pro"
-    activate _ = pure Nothing
+    activate reached = maybe (pure Nothing) (create . Accounts.planName) (activatedPlan reached)
     create :: Text -> Pg (Maybe Text)
     create kind = do
       let user = portalUser ident

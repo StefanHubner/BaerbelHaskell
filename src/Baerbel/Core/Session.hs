@@ -2,7 +2,7 @@
 module Baerbel.Core.Session
   ( CallPurpose(..), sessionFor, liveConfiguration, announcementConfig, handoffAnnouncement, pinConfiguration
   , endConfiguration, outboundConversation, hostedTools, buildSessionWithProfile, ownText
-  , salutation, timeContext, lastWords ) where
+  , salutation, timeContext, lastWords, inOrder ) where
 
 import Baerbel.Core.Accounts ( AccountConfig(..) )
 import Baerbel.Core.Call ( Call(..), CallRules(..), CallTools(..), Models(..))
@@ -14,8 +14,9 @@ import qualified Baerbel.Core.Pin as Pin
 import Baerbel.Core.Protocol (SessionRole(..), SessionSettings(..), applyInstructions, greetingCommand, sessionConfig)
 import Baerbel.Core.Wording (Outbound(..), Wording(..), promptKeys)
 import Data.Aeson (Value)
+import Data.List (elemIndex, sortOn)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (mapMaybe)
+import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Time (LocalTime(..), TimeOfDay(..), UTCTime, ZonedTime, defaultTimeLocale, formatTime, timeZoneName, utcToZonedTime)
@@ -133,3 +134,8 @@ isoTime stamp = date <> prefix <> ":" <> suffix
     date = T.pack (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%S" stamp)
     offset = T.pack (formatTime defaultTimeLocale "%z" stamp)
     (prefix, suffix) = T.splitAt 3 offset
+
+-- Items in the configured order by name; those it does not name come last, in the order given.
+inOrder :: [Text] -> (a -> Text) -> [a] -> [a]
+inOrder order name = sortOn rank
+  where rank item = fromMaybe (length order) (elemIndex (name item) order)

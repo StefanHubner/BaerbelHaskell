@@ -68,10 +68,6 @@ data Browser = Browser
   , browserTrace :: Text }
 data Reply = Reply W.Response Text
 
-data SipCredentials = SipCredentials Text Text
-instance FromJSON SipCredentials where
-  parseJSON = withObject "SIP credentials" (\fields -> SipCredentials <$> fields .: "username" <*> fields .: "password")
-
 newtype VoiceChoice = VoiceChoice Text
 instance FromJSON VoiceChoice where
   parseJSON = withObject "voice" (fmap VoiceChoice . (.: "voice"))
@@ -84,10 +80,9 @@ preparePro :: Database -> Text -> Text -> FilePath -> IO (Result ())
 preparePro db ident number file = runExceptT $ do
   did <- except (normalizeDestination number)
   raw <- ExceptT (ioResult "sip_credentials_unavailable" (B.readFile file))
-  SipCredentials username password <- except (decodeUnique "invalid_sip_credentials" raw)
-  let singleLine value = not (T.null value || T.any (`elem` ("\n\r" :: String)) value)
-      valid = all singleLine [username, password]
-  ExceptT (if valid then stagePro db ident did username password else pure (Left (failure "invalid_sip_assignment")))
+  credentials <- except (decodeUnique "invalid_sip_credentials" raw)
+  (username, password) <- except (sipLogin credentials)
+  ExceptT (stagePro db ident did username password)
 
 runPortal :: Settings -> Database -> FilePath -> IO (Result ())
 runPortal config db files = runExceptT $ do

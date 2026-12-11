@@ -27,7 +27,6 @@ import Control.Monad ( void, when )
 import Data.Aeson ( KeyValue((.=)) )
 import Data.Either ( fromRight )
 import Data.List ( sortOn )
-import Data.Map.Strict ( Map )
 import Data.Maybe ( fromMaybe )
 import Data.Text ( Text )
 import System.Timeout ( timeout )
@@ -46,15 +45,12 @@ data Messages = Messages
   }
 data TextSource = ConstantText Text | ContextText (ScreeningContext -> Text)
 
-data Job = Job {jobKind :: Kind, jobResult :: TMVar Receipt, jobStarted :: TVar Bool}
-data JobPlan = RejectJob | UseJob Job | ReplaceJob (Maybe Job)
-data State = State
-  { stateJobs :: Map Text Job, stateContexts :: Map Text Context
-  , statePending :: Int, stateClosed :: Bool, stateNextContext :: Integer }
+data Job = Job {jobKind :: Kind, jobResult :: TMVar Receipt, jobStarted :: TVar Bool} deriving (Eq)
+type State = Queue Job Context
 
 withMessages :: MessageRules -> Report -> SMS -> (Messages -> IO (Result a)) -> IO (Result a)
 withMessages rules report sender action = do
-  state <- newTVarIO (State Map.empty Map.empty 0 False 0)
+  state <- newTVarIO (Queue Map.empty Map.empty 0 False 0)
   let observe context delta = updateContext context (appendExcerpt rules delta)
       decide context decision = updateContext context (decided rules decision)
       name context value = updateContext context (known value)
@@ -129,22 +125,10 @@ selectJob rules state ident kind = do
   current <- readTVar state
   let previous = Map.lookup ident (stateJobs current)
   started <- maybe (pure False) (readTVar . jobStarted) previous
-  case planJob rules current kind started previous of
+  case planJob jobKind rules current kind started previous of
     RejectJob -> pure Nothing
     UseJob job -> pure (Just (job, Nothing))
     ReplaceJob earlier -> newJob state ident kind current earlier
-
-planJob :: MessageRules -> State -> Kind -> Bool -> Maybe Job -> JobPlan
-planJob rules current kind started previous
-  | stateClosed current || outcomeStarted = RejectJob
-  | not replace = maybe RejectJob UseJob previous
-  | statePending current >= messageTaskLimit rules = RejectJob
-  | otherwise = ReplaceJob previous
-  where
-    replace = case previous of
-      Nothing -> True
-      Just job -> kind == Outcome && jobKind job == Message || kind == Message && jobKind job == Outcome && not started
-    outcomeStarted = kind == Message && started && maybe False ((== Outcome) . jobKind) previous
 
 newJob :: TVar State -> Text -> Kind -> State -> Maybe Job -> STM (Maybe (Job, Maybe (Maybe Job)))
 newJob state ident kind current previous = do
@@ -199,17 +183,7 @@ completeJob :: TVar State -> Text -> Job -> Either e Receipt -> IO ()
 completeJob state ident job outcome = atomically $ do
   let receipt = fromRight unknownReceipt outcome
   putTMVar (jobResult job) receipt
-  modifyTVar' state (completed ident job receipt)
-
-completed :: Text -> Job -> Receipt -> State -> State
-completed ident job receipt state = state {statePending = statePending state - 1, stateJobs = jobs, stateContexts = contexts}
-  where
-  current = Map.lookup ident (stateJobs state)
-  matches = maybe False (\value -> jobResult value == jobResult job) current
-  jobs | matches = Map.delete ident (stateJobs state)
-       | otherwise = stateJobs state
-  contexts | jobKind job == Outcome && receiptRetryable receipt /= Just True = Map.delete ident (stateContexts state)
-           | otherwise = stateContexts state
+  modifyTVar' state (completed jobKind ident job receipt)
 
 drain :: TVar State -> IO ()
 drain state = atomically close >> atomically await

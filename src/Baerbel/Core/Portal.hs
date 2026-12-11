@@ -1,12 +1,14 @@
 module Baerbel.Core.Portal where
 
+import Baerbel.Core.Accounts (Plan(..))
 import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Core.JSON (camelOptions)
 import Baerbel.Core.Mail (Draft(..))
 import Baerbel.Core.Routing (NumberValidator)
 import Baerbel.Core.Authorize (pkceChallenge)
 import Control.Monad (guard)
-import Data.Aeson (FromJSON(..), Options(..), ToJSON(..), genericParseJSON, genericToJSON)
+import Data.Aeson (FromJSON(..), Options(..), ToJSON(..), genericParseJSON, genericToJSON, withObject, (.:))
+import Data.Int (Int64)
 import Data.Char (isAlphaNum, isAscii, isControl, isDigit, isMark)
 import Data.Text (Text)
 import Data.Maybe (fromMaybe)
@@ -225,3 +227,24 @@ validCode size value = T.length value == size && T.all isDigit value
 
 codeDigest :: Text -> Text -> Text
 codeDigest browser code = pkceChallenge (browser <> ":" <> code)
+
+data SipCredentials = SipCredentials Text Text
+instance FromJSON SipCredentials where
+  parseJSON = withObject "SIP credentials" (\fields -> SipCredentials <$> fields .: "username" <*> fields .: "password")
+
+-- A Pro line's SIP login goes into Asterisk's config one field per line.
+sipLogin :: SipCredentials -> Result (Text, Text)
+sipLogin (SipCredentials username password)
+  | all singleLine [username, password] = Right (username, password)
+  | otherwise = Left (failure "invalid_sip_assignment")
+  where singleLine value = not (T.null value || T.any (`elem` ("\n\r" :: String)) value)
+
+-- The plan a settled registration opens: a verified signup is Standard, a paid one waiting for its number is Pro.
+activatedPlan :: Text -> Maybe Plan
+activatedPlan "active" = Just Standard
+activatedPlan "pending_provisioning" = Just Pro
+activatedPlan _ = Nothing
+
+-- A requester may have a code sent while it is under its limit for the window.
+underSendLimit :: Limits -> Maybe Int64 -> Bool
+underSendLimit limits = maybe False ((< limitSendsPerWindow limits) . fromIntegral)

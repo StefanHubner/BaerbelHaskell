@@ -116,8 +116,7 @@ applyDigit limit state digit = stateTVar state apply
 checkSubmission :: PinConfig -> PinHash -> TVar PinState -> TVar Integer -> TVar Bool -> TVar (Maybe (Value -> IO (Result ()))) -> BS.ByteString -> IO ()
 checkSubmission cfg encoded state deadline closed notifier digits = do
   now <- nowMicros
-  let validLength = BS.length digits >= pinMinimumDigits cfg && BS.length digits <= pinMaximumDigits cfg
-      checked = validLength && verifyPin encoded digits
+  let checked = pinAccepted cfg encoded digits
       renewed = now + fromIntegral (pinWindowMicros cfg)
   verified <- evaluate checked
   notification <- case verified of
@@ -153,8 +152,8 @@ protectTool cfg state deadline closed send name = do
   stopped <- readTVarIO closed
   let protect
         | stopped = pure (Left (failure "pin_unavailable"))
-        | pinUnlocked current || not (any (`T.isPrefixOf` name) (pinPrefixes cfg)) = pure (Right ())
-        | otherwise = requestPin cfg state deadline closed send
+        | needsPin cfg current name = requestPin cfg state deadline closed send
+        | otherwise = pure (Right ())
   protect
 
 requestPin :: PinConfig -> TVar PinState -> TVar Integer -> TVar Bool -> (Value -> IO (Result ())) -> IO (Result ())
