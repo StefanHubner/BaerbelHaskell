@@ -18,14 +18,15 @@ newtype Database = Database (Pool Connection)
 -- One account's rows in the shared database.
 data AccountStore = AccountStore {accountDatabase :: Database, accountStoreId :: Text}
 
--- A pool for the connection string; every connection works in UTC. The schema is applied before the action runs.
+-- A pool for the connection string; every connection works in UTC, without the schema's notices about what already
+-- exists. The schema is applied before the action runs.
 withDatabase :: Text -> FilePath -> (Database -> IO (Result a)) -> IO (Result a)
 withDatabase info schema action = bracket (newPool config) destroyAllResources start
   where
     config = defaultPoolConfig connect close idleSeconds poolSize
     connect = do
       connection <- connectPostgreSQL (Text.encodeUtf8 info)
-      _ <- execute_ connection "SET TIME ZONE 'UTC'"
+      _ <- execute_ connection "SET TIME ZONE 'UTC'; SET client_min_messages = warning"
       pure connection
     start pool = do
       applied <- transact "database_unavailable" (Database pool) (liftIOWithHandle apply)
