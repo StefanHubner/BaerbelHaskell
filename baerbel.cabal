@@ -64,6 +64,7 @@ extra-source-files:
     native/licenses/libphonenumber-LICENSE
     native/licenses/webrtcvad-LICENSE
     native/README.md
+    scripts/backup-database.sh
     scripts/build-icu.sh
     scripts/build-vad.sh
     scripts/deploy.sh
