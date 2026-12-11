@@ -1,8 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 module TelephonySpec (spec) where
 
-import qualified Baerbel.Runtime.AMI as A
-import Baerbel.Runtime.AudioSocket
+import qualified Baerbel.Runtime.Port.AMI as A
+import Baerbel.Runtime.Port.AudioSocket
 import Baerbel.Core.CallState
 import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Core.Incoming
@@ -14,7 +14,8 @@ import Baerbel.Runtime.Server (socketMedia)
 import Baerbel.Core.PhoneNumber (PhoneMetadata, validateNumber)
 import TestSupport (settingsCall, withRule)
 import Baerbel.Runtime.Recording
-import qualified Baerbel.Runtime.Telephony as Native
+import qualified Baerbel.Core.Telephony as Native
+import qualified Baerbel.Runtime.Telephony.Owner as Native
 import Baerbel.Core.Routing
 import Baerbel.Runtime.Config (loadGlobal, readGlobal)
 import Control.Concurrent (MVar, newMVar, readMVar, modifyMVar_, newEmptyMVar, putMVar, takeMVar)

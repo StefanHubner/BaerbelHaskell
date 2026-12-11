@@ -16,7 +16,7 @@ import Baerbel.Core.SMS (Delivery(..), Gateway(..), addressed, deliveryText)
 import Baerbel.Runtime.Accounts (issueAccountPin)
 import Baerbel.Runtime.Store.AddressBook (deleteContact, listContacts, saveContacts)
 import Baerbel.Runtime.Error (ioResult)
-import Baerbel.Runtime.HTTP (RawSend, newClient, rawSend)
+import Baerbel.Runtime.Port.HTTP (RawSend, newClient, rawSend)
 import Baerbel.Runtime.Logging (Report, withLogging)
 import Baerbel.Runtime.Payments (closeAccount, paymentProgress, settleSubscription, startCheckout)
 import Baerbel.Runtime.PortalGoogle

@@ -7,7 +7,7 @@ import Baerbel.Core.JSON (decodeValue)
 import Baerbel.Core.Mail
 import Baerbel.Core.MailConfig (MailConfig(..))
 import Baerbel.Runtime.Effects (within)
-import Baerbel.Runtime.HTTP (Client, rawSend)
+import Baerbel.Runtime.Port.HTTP (Client, rawSend)
 import Baerbel.Runtime.InboundMime (TextPart(PlainText), withMimeReader)
 import Baerbel.Runtime.Logging (Report)
 import Baerbel.Runtime.MailAWS

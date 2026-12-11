@@ -5,7 +5,7 @@ import Baerbel.Core.HTTP (Auth(Aws), authorize, Body(..), HttpPolicy, Request(..
 import Baerbel.Core.JSON (decodeBytes)
 import Baerbel.Core.Mail (Draft, safeKey)
 import Baerbel.Core.SES (AwsLimits(..), Credentials)
-import Baerbel.Runtime.HTTP (RawSend, responseStatusResult)
+import Baerbel.Runtime.Port.HTTP (RawSend, responseStatusResult)
 import Baerbel.Runtime.SES (deliverEmail)
 import Control.Monad (void)
 import Data.Aeson (FromJSON(..), Value, object, withObject, (.:), (.:?), (.!=), (.=))

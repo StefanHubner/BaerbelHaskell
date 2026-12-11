@@ -1,6 +1,7 @@
 module Baerbel.Core.Asterisk
   ( Site(..), Sip(..), ProLine(..), Roster(..), renderSite
-  , managedName, wireModules, moduleNames, templateNames, proEndpoint, outboundProEndpoint, accountLines ) where
+  , managedName, wireModules, moduleNames, templateNames, proEndpoint, outboundProEndpoint, accountLines
+  , resumeContext, directCallContext, screenedForwardContext, publicForwardContext, publicAnsweredContext, inboundContext, screeningContext, messageContext, homeInboundContext, accountEntryContext, codeDialContext, codeSayContext, carrierEndpoint, telematicaEndpoint, outboundEndpoint, homeEndpoint, proPrefix ) where
 
 import Baerbel.Core.Error (failure, orFailure, Result)
 import Baerbel.Core.JSON (camelOptions)
@@ -76,16 +77,44 @@ accountLines = Text.concat . concatMap line . Map.toList
         number = when ("PA_LINE_CLI=" <> sipNumber (proLineSip pro))
         trunk = when ("PA_LINE_ENDPOINT=" <> outboundProEndpoint ident)
 
+-- The dialplan contexts and endpoints the code names, as config/asterisk defines them.
+resumeContext, directCallContext, screenedForwardContext, publicForwardContext, publicAnsweredContext :: Text
+resumeContext = "phone-assistant-resume"
+directCallContext = "phone-assistant-direct-call"
+screenedForwardContext = "phone-assistant-screened-forward"
+publicForwardContext = "phone-assistant-public-forward"
+publicAnsweredContext = "phone-assistant-public-answered"
+
+inboundContext, screeningContext, messageContext, homeInboundContext :: Text
+inboundContext = "phone-assistant-inbound"
+screeningContext = "phone-assistant-screening"
+messageContext = "phone-assistant-message"
+homeInboundContext = "phone-assistant-home-inbound"
+
+accountEntryContext, codeDialContext, codeSayContext, proContextPrefix :: Text
+accountEntryContext = "baerbel-account-entry"
+codeDialContext = "baerbel-code-dial"
+codeSayContext = "baerbel-code-say"
+proContextPrefix = "baerbel-pro-"
+
+carrierEndpoint, telematicaEndpoint, outboundEndpoint, homeEndpoint, proPrefix, outboundProPrefix :: Text
+carrierEndpoint = "phone-assistant-aa"
+telematicaEndpoint = "phone-assistant-telematica"
+outboundEndpoint = "phone-assistant-aa-outbound"
+homeEndpoint = "phone-assistant-home"
+proPrefix = "phone-assistant-aa-pro-"
+outboundProPrefix = "phone-assistant-aa-outbound-pro-"
+
 proEndpoint :: Text -> Text
-proEndpoint ident = "phone-assistant-aa-pro-" <> ident
+proEndpoint ident = proPrefix <> ident
 
 outboundProEndpoint :: Text -> Text
-outboundProEndpoint ident = "phone-assistant-aa-outbound-pro-" <> ident
+outboundProEndpoint ident = outboundProPrefix <> ident
 
 proRoutes :: Text -> Map Text ProLine -> [(Text, Text)]
 proRoutes local extra = [("@@PRO_ENTRIES@@", entry local "dedicated" <> entries), ("@@PRO_CONTEXTS@@", contexts)]
   where
-    entries = Text.concat [entry ident ("baerbel-pro-" <> ident <> ",s,1") | ident <- Map.keys extra]
+    entries = Text.concat [entry ident (proContextPrefix <> ident <> ",s,1") | ident <- Map.keys extra]
     contexts = Text.concat (Map.elems (Map.mapWithKey proContext extra))
     entry ident target = " same => n,GotoIf($[\"${CHANNEL(endpoint)}\"=\"" <> proEndpoint ident <> "\"]?" <> target <> ")\n"
 

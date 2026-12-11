@@ -8,7 +8,7 @@ import Baerbel.Core.ProviderConfig ( WindguruRules(..) )
 import Baerbel.Core.Windguru
 import Baerbel.Runtime.Cache ( memoize )
 import Baerbel.Runtime.Effects (monotonicSeconds, Run, within)
-import Baerbel.Runtime.HTTP ( Send, requestJSON )
+import Baerbel.Runtime.Port.HTTP ( Send, requestJSON )
 import Baerbel.Runtime.Provider ( Execute, boundedMap )
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)

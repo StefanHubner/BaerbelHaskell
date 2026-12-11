@@ -7,7 +7,7 @@ import Baerbel.Core.Error ( Result, failure )
 import Baerbel.Core.JSON ( decodeBytes, encodeBytes )
 import Baerbel.Runtime.Effects (attempt, within)
 import Baerbel.Runtime.Error ( ioResult )
-import Baerbel.Runtime.HTTP (RawSend)
+import Baerbel.Runtime.Port.HTTP (RawSend)
 import Baerbel.Runtime.Storage ( atomicWrite )
 import Control.Concurrent.Async ( race )
 import Control.Concurrent.STM

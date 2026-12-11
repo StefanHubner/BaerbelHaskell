@@ -3,7 +3,7 @@ module LiveCheck.Providers (providerChecks) where
 import Baerbel.Core.Config (Settings, setting, booleanSetting)
 import Baerbel.Core.Error (Result)
 import Baerbel.Core.Services (AccountSpec(..))
-import Baerbel.Runtime.HTTP (Send)
+import Baerbel.Runtime.Port.HTTP (Send)
 import Data.Aeson (Value)
 import Data.Text (Text)
 import LiveCheck.Check (CheckResult, check, skip)

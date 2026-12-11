@@ -5,7 +5,7 @@ import Baerbel.Core.HTTP (HttpPolicy, Response(..), decodeBody)
 import Baerbel.Core.JSON (textField)
 import Baerbel.Core.Mail (Draft(..))
 import Baerbel.Core.SES (AwsLimits(..), Credentials, Mailer(..), sendEmailRequest)
-import Baerbel.Runtime.HTTP (RawSend)
+import Baerbel.Runtime.Port.HTTP (RawSend)
 import Control.Monad (void)
 import Data.Text (Text)
 import qualified Data.Text as T

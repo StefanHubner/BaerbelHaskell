@@ -4,7 +4,7 @@ import Baerbel.Core.Directory
 import Baerbel.Core.Error ( Result, failure )
 import Baerbel.Core.JSON ( decodeValue )
 import Baerbel.Runtime.Effects (monotonicSeconds)
-import Baerbel.Runtime.HTTP ( Send, requestJSON )
+import Baerbel.Runtime.Port.HTTP ( Send, requestJSON )
 import Control.Concurrent ( threadDelay )
 import Control.Concurrent.Async ( withAsync )
 import Control.Concurrent.STM

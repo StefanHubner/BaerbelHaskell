@@ -1,5 +1,5 @@
 
-module Baerbel.Runtime.HTTP
+module Baerbel.Runtime.Port.HTTP
   ( module Core, Client, Send, RawSend, newClient, send, sendWith, rawSend, authenticated, requestJSON ) where
 
 import Baerbel.Core.Concurrent (secondsToMicros)

@@ -43,13 +43,9 @@ import Baerbel.Runtime.Services
       ownerMail,
       dispatch )
 import Baerbel.Runtime.Speech ( audiblePCM )
-import Baerbel.Runtime.Telephony
-    ( TelephonyConfig(..),
-      TelephonyMedia(..),
-      OwnerControl(..),
-      Handoffs,
-      claimHandoff,
-      openOwner )
+import Baerbel.Core.Telephony (TelephonyConfig(..))
+import Baerbel.Runtime.Telephony.Handoff (Handoffs, claimHandoff)
+import Baerbel.Runtime.Telephony.Owner (TelephonyMedia(..), OwnerControl(..), openOwner)
 import Control.Concurrent ( threadDelay )
 import Control.Concurrent.Async ( race )
 import Control.Concurrent.STM

@@ -9,7 +9,7 @@ import Baerbel.Core.JSON (textField)
 import Baerbel.Core.CallTranscript (addDelta, answeredStatus, noTurns, renderTurns)
 import Baerbel.Core.Session (CallPurpose, announcementConfig, outboundConversation)
 import Baerbel.Core.Telephony (CallReport(..), TelephonyConfig(..))
-import Baerbel.Runtime.AMI (AMI(..), AMIRules(..), Message, connectAMI, field)
+import Baerbel.Runtime.Port.AMI (AMI(..), AMIRules(..), Message, connectAMI, field)
 import Baerbel.Runtime.Concurrent (stateMVar, updateMVar)
 import Baerbel.Runtime.Effects (withResult, within)
 import Baerbel.Runtime.EndCall

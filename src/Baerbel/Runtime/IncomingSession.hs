@@ -14,7 +14,7 @@ import Baerbel.Core.Incoming
       callerDisplayName )
 import Baerbel.Core.IncomingSession
 import Baerbel.Core.JSON ( resultValue, eventDelta )
-import Baerbel.Runtime.AMI ( Channel(..) )
+import Baerbel.Runtime.Port.AMI ( Channel(..) )
 import Baerbel.Runtime.Live
     ( LiveConfig, Media(..), runLiveSession )
 import Baerbel.Runtime.Logging ( Report, reportIncomingEvent )
@@ -25,13 +25,9 @@ import Baerbel.Runtime.Provider ( Execute )
 import Baerbel.Runtime.SMS ( Receipt(..), Delivery(..) )
 import Baerbel.Core.Wording ( Wording(..) )
 import Baerbel.Runtime.Session ( runAnnouncement, playHandoff )
-import Baerbel.Runtime.Telephony
-    ( TelephonyConfig,
-      IncomingControl(..),
-      IncomingEnd(..),
-      Handoffs,
-      claimHandoff,
-      openIncoming )
+import Baerbel.Core.Telephony (TelephonyConfig, IncomingEnd(..))
+import Baerbel.Runtime.Telephony.Handoff (Handoffs, claimHandoff)
+import Baerbel.Runtime.Telephony.Incoming (IncomingControl(..), openIncoming)
 import Control.Concurrent.Async ( Async, async, race, wait )
 import Control.Concurrent.MVar ( newMVar, withMVar )
 import Control.Concurrent.STM

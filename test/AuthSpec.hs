@@ -4,7 +4,7 @@ module AuthSpec (spec) where
 import Baerbel.Runtime.Authorize
 import Baerbel.Core.Config (Global, User(..), resolveSettings, rule)
 import Baerbel.Core.Error (Result, failure)
-import Baerbel.Runtime.HTTP (Request(..), Response(..), Body(..), newClient, rawSend)
+import Baerbel.Runtime.Port.HTTP (Request(..), Response(..), Body(..), newClient, rawSend)
 import Baerbel.Runtime.OAuth
 import Baerbel.Runtime.Config (readGlobal)
 import Control.Concurrent (threadDelay)

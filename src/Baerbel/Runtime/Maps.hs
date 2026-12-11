@@ -8,7 +8,7 @@ import Baerbel.Core.Maps
 import Baerbel.Core.ProviderConfig ( MapsRules(..), RouteRules )
 import Baerbel.Runtime.Concurrent ( stateMVar )
 import Baerbel.Runtime.Effects (Run)
-import Baerbel.Runtime.HTTP ( Send, requestJSON )
+import Baerbel.Runtime.Port.HTTP ( Send, requestJSON )
 import Baerbel.Runtime.MapsRoute ( route )
 import Baerbel.Runtime.Provider ( Execute )
 import Baerbel.Runtime.Random (randomBytes)

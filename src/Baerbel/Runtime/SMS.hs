@@ -15,7 +15,7 @@ import Baerbel.Core.SMS
       smsRequest,
       savedReceipt )
 import Baerbel.Runtime.Error ( Result )
-import Baerbel.Runtime.HTTP ( RawSend )
+import Baerbel.Runtime.Port.HTTP ( RawSend )
 import Baerbel.Runtime.Store.Database ( AccountStore )
 import Baerbel.Runtime.Store.Receipts ( reserveText, writeText )
 import Crypto.Hash ( Digest, SHA256, hash )

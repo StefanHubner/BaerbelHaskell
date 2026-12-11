@@ -8,7 +8,7 @@ import Baerbel.Core.JSON ( decodeValue )
 import Baerbel.Core.MapTypes ( Place )
 import Baerbel.Core.MapsRoute
 import Baerbel.Core.ProviderConfig ( RouteRules(..) )
-import Baerbel.Runtime.HTTP ( Send, requestJSON )
+import Baerbel.Runtime.Port.HTTP ( Send, requestJSON )
 import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import Data.Aeson hiding (Result, pairs)
 import System.Timeout ( timeout )

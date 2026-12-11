@@ -1,15 +1,16 @@
 module Baerbel.Runtime.Accounts (loadInstallation, installedAccounts, AccountIngress(..), accountIngress, issuePin, issueAccountPin, connectGoogle) where
 
 import Baerbel.Core.Accounts
+import Baerbel.Core.Asterisk (accountEntryContext, publicAnsweredContext)
 import Baerbel.Core.Config (Global(..), Installation(..), Settings, User(..), resolveSettings)
 import Baerbel.Core.Error (failure, Failure(..), orFailure, Result)
 import Baerbel.Core.Pin (encodePinHash)
 import Baerbel.Core.Telephony (TelephonyConfig(..), TelephonyRules(..))
-import Baerbel.Runtime.AMI (AMI(..), connectAMI, field, incomingMatch, ownerMatch, variable)
+import Baerbel.Runtime.Port.AMI (AMI(..), connectAMI, field, incomingMatch, ownerMatch, variable)
 import Baerbel.Runtime.Config (loadGlobal)
 import Baerbel.Runtime.ConfigPaths (validatePaths)
 import Baerbel.Runtime.Effects (Run, withResult)
-import Baerbel.Runtime.HTTP (RawSend, newClient, rawSend)
+import Baerbel.Runtime.Port.HTTP (RawSend, newClient, rawSend)
 import Baerbel.Core.Protocol (applyInstructions)
 import Baerbel.Core.SMS (Delivery(Sent, Uncertain), Gateway(..), PinSms(..), addressed, pinSms)
 import Baerbel.Runtime.OAuth (loadCredentials)
@@ -17,7 +18,8 @@ import Baerbel.Runtime.Store.Accounts (readAccounts, saveGoogleCredentials, upda
 import Baerbel.Runtime.Store.Database (AccountStore(..), Database, withDatabase)
 import Baerbel.Core.Services (google, googleAccount, googleRequirements)
 
-import Baerbel.Runtime.Telephony (agiCommand, agiSession, routeHome)
+import Baerbel.Runtime.Port.AGI (agiCommand, agiSession)
+import Baerbel.Runtime.Telephony.Owner (routeHome)
 import Baerbel.Core.Call (CallRules(..), accountCall, callTelephony)
 import Baerbel.Core.Routing (homeEnabled)
 import Baerbel.Core.Validation (validateSettings)
@@ -91,7 +93,7 @@ findAccount native owner ident = withResult connect amiClose lookupCall
     matches event
       | owner = ownerMatch ident event
       | otherwise = incomingMatch ident event || announcement event
-    announcement event = field "Event" event == "Status" && field "Context" event == "phone-assistant-public-answered"
+    announcement event = field "Event" event == "Status" && field "Context" event == publicAnsweredContext
       && field "Application" event == "AudioSocket" && variable "PA_CALL_ID" event == ident
       && variable "PA_PERMISSION" event == "handoff" && variable "PA_OWNER_AUTHORIZED" event == "0"
 
@@ -102,9 +104,9 @@ identifyCaller accounts rules socket headers = do
   ExceptT (agiCommand rules socket command "200 result=1")
 
 callerAccount :: Map Text Subscriber -> Map Text Text -> Result Text
-callerAccount accounts headers = case Map.lookup "agi_context" headers of
-  Just "baerbel-account-entry" -> maybe denied permitted candidate
-  _ -> denied
+callerAccount accounts headers
+  | Map.lookup "agi_context" headers == Just accountEntryContext = maybe denied permitted candidate
+  | otherwise = denied
   where
     phone = Map.findWithDefault "" "agi_arg_1" headers
     entry = Map.findWithDefault "" "agi_arg_2" headers

@@ -1,5 +1,5 @@
 {-# LANGUAGE ScopedTypeVariables #-}
-module Baerbel.Runtime.WebSocket (withSecureSocket, socketResult) where
+module Baerbel.Runtime.Port.WebSocket (withSecureSocket, socketResult) where
 
 import Baerbel.Core.Error ( Result, failure )
 import Control.Exception ( IOException, Handler(..), catches )

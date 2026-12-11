@@ -16,7 +16,7 @@ spec = describe "core module boundary" $ do
   it "reads configuration only in Core parsers and the loader" checkRuntime
   it "keeps database access in the store modules" checkStore
   it "rejects runtime and unreviewed external imports" $ do
-    violations [] "import Baerbel.Runtime.HTTP" `shouldBe` ["import Baerbel.Runtime.HTTP"]
+    violations [] "import Baerbel.Runtime.Port.HTTP" `shouldBe` ["import Baerbel.Runtime.Port.HTTP"]
     violations [] "import qualified Data.Text.IO as Text" `shouldBe` ["import Data.Text.IO", "IO"]
     violations ["Data.Time"] "import Data.Time; clock = getCurrentTime" `shouldBe` ["getCurrentTime"]
   it "rejects effectful aliases, record fields and mutable handles" $ do

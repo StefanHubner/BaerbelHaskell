@@ -1,7 +1,7 @@
 module MetricsSpec (spec) where
 
 import Baerbel.Core.AudioMetrics
-import Baerbel.Runtime.AudioSocket (SocketRules(..), readPacket, Packet(..), PacketKind(Audio))
+import Baerbel.Runtime.Port.AudioSocket (SocketRules(..), readPacket, Packet(..), PacketKind(Audio))
 import Baerbel.Core.Error (failure)
 import Baerbel.Runtime.Config (loadSettings, rule)
 import Baerbel.Runtime.Live (Media(..))

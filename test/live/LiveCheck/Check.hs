@@ -4,7 +4,7 @@ module LiveCheck.Check
 import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Core.JSON (jsonOptions)
 import Baerbel.Runtime.Effects (attempt, monotonicSeconds, within)
-import Baerbel.Runtime.HTTP (Send)
+import Baerbel.Runtime.Port.HTTP (Send)
 import Data.Aeson (ToJSON(..), Value(..), encode, genericToJSON, object, (.=))
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Text (Text)

@@ -7,7 +7,7 @@ import Baerbel.Core.Concurrent (microsToNanos, secondsToMicros)
 import Baerbel.Core.AudioMetrics ( AudioDelivery(..) )
 import Baerbel.Core.Error ( Failure, Result, failure )
 import Baerbel.Core.ManagedMedia
-import Baerbel.Runtime.AudioSocket
+import Baerbel.Runtime.Port.AudioSocket
     ( SocketRules,
       boundedWritePacket,
       Packet(..),

@@ -22,7 +22,7 @@ import Baerbel.Core.ProviderConfig (ContactsRules(..))
 import Baerbel.Runtime.Directory (DirectoryRules, LookupCaller, greetingName, withDirectory)
 import Baerbel.Runtime.Error ( Result, failure )
 import Baerbel.Runtime.Gmail ( gmailSession )
-import Baerbel.Runtime.HTTP
+import Baerbel.Runtime.Port.HTTP
     ( Client, Send, authenticated, send, sendWith )
 import Baerbel.Runtime.Ledger
     ( Ledger, accountLedger, durable, lookupExisting )

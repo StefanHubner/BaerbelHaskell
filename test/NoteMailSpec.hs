@@ -1,7 +1,7 @@
 module NoteMailSpec (spec) where
 
 import Baerbel.Core.Error (Failure(..), Result, failure)
-import Baerbel.Runtime.HTTP (Request(..), Send)
+import Baerbel.Runtime.Port.HTTP (Request(..), Send)
 import Baerbel.Runtime.Ledger (accountLedger, durable)
 import Baerbel.Runtime.NoteMail
 import Baerbel.Core.ProviderConfig (GmailRules)

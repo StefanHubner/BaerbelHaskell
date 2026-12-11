@@ -9,7 +9,7 @@ import Baerbel.Core.ProviderConfig ( GmailRules(..) )
 import Baerbel.Runtime.Cache ( onceSuccess )
 import Baerbel.Runtime.Effects (Run)
 import Baerbel.Runtime.Error ( ioResult )
-import Baerbel.Runtime.HTTP ( Send, requestJSON )
+import Baerbel.Runtime.Port.HTTP ( Send, requestJSON )
 import Baerbel.Runtime.MIME ( Envelope(..), File, render )
 import Baerbel.Runtime.MailContent ( decodeWords, decodeCharset )
 import Baerbel.Runtime.Provider

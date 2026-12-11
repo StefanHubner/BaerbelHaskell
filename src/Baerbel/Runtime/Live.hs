@@ -41,7 +41,7 @@ import Baerbel.Runtime.Speech
       splitFrames,
       withResampler,
       audiblePCM )
-import Baerbel.Runtime.WebSocket ( withSecureSocket, socketResult )
+import Baerbel.Runtime.Port.WebSocket ( withSecureSocket, socketResult )
 import Control.Applicative ( (<|>) )
 import Control.Concurrent ( threadDelay )
 import Control.Concurrent.Async ( race )

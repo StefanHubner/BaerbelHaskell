@@ -7,7 +7,7 @@ import Baerbel.Core.Config (Settings(..))
 import Baerbel.Runtime.Accounts (AccountIngress(..), accountIngress)
 import Baerbel.Runtime.Error (failure, Failure(..), orFailure, Result)
 import Baerbel.Runtime.Events ( withAccountEvents )
-import Baerbel.Runtime.HTTP ( Client, newClient, rawSend )
+import Baerbel.Runtime.Port.HTTP ( Client, newClient, rawSend )
 import Baerbel.Runtime.IncomingSession
     ( IncomingServices(..), incomingSession )
 import Baerbel.Runtime.Logging ( Report, withLogging )
@@ -32,10 +32,8 @@ import Baerbel.Runtime.Store.Database (AccountStore(..), Database)
 import Baerbel.Runtime.Trace (withTrace)
 import Baerbel.Runtime.Usage (meterReport, meteredCall)
 import Baerbel.Runtime.Speech ( withResampler, resample )
-import Baerbel.Runtime.Telephony
-    ( newHandoffs,
-      dialTimeoutSeconds,
-      telephonyRules )
+import Baerbel.Core.Telephony (dialTimeoutSeconds, telephonyRules)
+import Baerbel.Runtime.Telephony.Handoff (newHandoffs)
 import Baerbel.Runtime.VAD ( withVAD, isSpeech )
 import Control.Concurrent.Async ( race )
 import Control.Concurrent.STM

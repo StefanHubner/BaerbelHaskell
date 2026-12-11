@@ -5,7 +5,7 @@ module Baerbel.Runtime.OAuth
 import Baerbel.Core.Error ( Result )
 import Baerbel.Core.JSON ( decodeBytes )
 import Baerbel.Runtime.Effects (attempt, monotonicSeconds)
-import Baerbel.Runtime.HTTP ( Send )
+import Baerbel.Runtime.Port.HTTP ( Send )
 import Control.Concurrent.MVar ( modifyMVar, newMVar )
 import Control.Monad ( (>=>) )
 import Data.Set ( Set )

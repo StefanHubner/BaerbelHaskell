@@ -163,10 +163,8 @@ library
       Baerbel.Core.Windguru
       Baerbel.Core.Wording
       Baerbel.Runtime.Accounts
-      Baerbel.Runtime.AMI
       Baerbel.Runtime.Application
       Baerbel.Runtime.Asterisk
-      Baerbel.Runtime.AudioSocket
       Baerbel.Runtime.Authorize
       Baerbel.Runtime.Cache
       Baerbel.Runtime.Calendar
@@ -183,7 +181,6 @@ library
       Baerbel.Runtime.Error
       Baerbel.Runtime.Events
       Baerbel.Runtime.Gmail
-      Baerbel.Runtime.HTTP
       Baerbel.Runtime.InboundMime
       Baerbel.Runtime.IncomingSession
       Baerbel.Runtime.Ledger
@@ -205,6 +202,11 @@ library
       Baerbel.Runtime.OutboundCall
       Baerbel.Runtime.Payments
       Baerbel.Runtime.Pin
+      Baerbel.Runtime.Port.AGI
+      Baerbel.Runtime.Port.AMI
+      Baerbel.Runtime.Port.AudioSocket
+      Baerbel.Runtime.Port.HTTP
+      Baerbel.Runtime.Port.WebSocket
       Baerbel.Runtime.Portal
       Baerbel.Runtime.PortalGoogle
       Baerbel.Runtime.Profile
@@ -228,11 +230,12 @@ library
       Baerbel.Runtime.Store.Tables
       Baerbel.Runtime.Store.Trace
       Baerbel.Runtime.Store.Usage
-      Baerbel.Runtime.Telephony
+      Baerbel.Runtime.Telephony.Handoff
+      Baerbel.Runtime.Telephony.Incoming
+      Baerbel.Runtime.Telephony.Owner
       Baerbel.Runtime.Trace
       Baerbel.Runtime.Usage
       Baerbel.Runtime.VAD
-      Baerbel.Runtime.WebSocket
       Baerbel.Runtime.Windguru
       Baerbel.Runtime.Worker
   other-modules:

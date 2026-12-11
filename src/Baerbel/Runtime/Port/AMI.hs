@@ -1,20 +1,26 @@
 {-# LANGUAGE OverloadedStrings #-}
-module Baerbel.Runtime.AMI
-  ( module Core, AMI(..), connectAMI, startAMI ) where
+module Baerbel.Runtime.Port.AMI
+  ( module Core, AMI(..), connectAMI, startAMI, checkVariable, setVariables, redirect, getVariable, hangup ) where
 
 import Baerbel.Core.Error ( Failure(..), Result, failure )
 import Baerbel.Runtime.Concurrent ( stateMVar, updateMVar )
-import Baerbel.Runtime.Effects (attempt, within)
+import Baerbel.Runtime.Effects (Run, attempt, within)
+import Control.Monad (unless, void)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
+import Data.ByteString ( ByteString )
+import Data.Maybe (isNothing)
+import Data.Text ( Text )
+import qualified Data.ByteString as B
+import qualified Data.Map.Strict as M
+import qualified Network.Socket.ByteString as N
+import qualified Data.Text as T
 import Baerbel.Runtime.Error ( ioResult )
 import Control.Concurrent
     ( MVar, modifyMVar_, newEmptyMVar, newMVar, takeMVar, tryPutMVar )
 import Control.Concurrent.Async ( Async, async, cancel )
 import Control.Exception ( bracketOnError, finally, onException )
-import Control.Monad ( void, unless )
-import Data.ByteString ( ByteString )
 import Data.Map.Strict ( Map )
-import Data.Maybe ( isNothing )
-import Data.Text ( Text )
 import Network.Socket
     ( Socket,
       Family(AF_INET),
@@ -43,14 +49,6 @@ import Baerbel.Core.AMI as Core
       incomingMatch,
       incomingName,
       selectChannel )
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
-import qualified Data.ByteString as B
-    ( concat, isPrefixOf, length, takeEnd, uncons, empty )
-import qualified Data.Map.Strict as M
-    ( elems, singleton, delete, insert, empty, lookup )
-import qualified Network.Socket.ByteString as N ( recv, sendAll )
-import qualified Data.Text as T ( null, pack )
 
 data AMI = AMI
   { amiAction :: Text -> [(Text, Text)] -> Maybe Text -> IO (Result [Message])
@@ -209,3 +207,35 @@ connectAMI rules username password observe = runExceptT $ do
         _ -> reject connection
     reject :: Socket -> IO (Result AMI)
     reject connection = close connection >> pure (Left (failure "ami_invalid_banner"))
+
+checkVariable :: AMI -> Channel -> (Text, Text) -> Run ()
+checkVariable ami channel (name, expected) = do
+  actual <- ExceptT (getVariable ami channel name)
+  unless (actual == expected) (except (Left (failure "owner_call_required")))
+
+setVariables :: AMI -> Channel -> [(Text, Text)] -> IO (Result ())
+setVariables ami channel variables = runExceptT (mapM_ set variables)
+  where
+    set :: (Text, Text) -> Run ()
+    set (key, value) = void (ExceptT (amiAction ami "Setvar" [("Channel", channelName channel), ("Variable", key), ("Value", value)] Nothing))
+
+redirect :: AMI -> Channel -> Text -> IO (Result ())
+redirect ami channel context = fmap void action
+  where
+    action :: IO (Result [Message])
+    action = amiAction ami "Redirect" [("Channel", channelName channel), ("Context", context), ("Exten", "s"), ("Priority", "1")] Nothing
+
+getVariable :: AMI -> Channel -> Text -> IO (Result Text)
+getVariable ami channel name = fmap (fmap readValue) action
+  where
+    action :: IO (Result [Message])
+    action = amiAction ami "Getvar" [("Channel", channelName channel), ("Variable", name)] Nothing
+    readValue :: [Message] -> Text
+    readValue [] = ""
+    readValue (message : _) = field "Value" message
+
+hangup :: AMI -> Channel -> Text -> IO (Result ())
+hangup ami channel cause = fmap void action
+  where
+    action :: IO (Result [Message])
+    action = amiAction ami "Hangup" [("Channel", channelName channel), ("Cause", cause)] Nothing

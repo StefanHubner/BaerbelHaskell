@@ -4,7 +4,7 @@ module Baerbel.Runtime.Server
   ) where
 
 import Baerbel.Core.AudioMetrics ( AudioDelivery(Delivered) )
-import Baerbel.Runtime.AudioSocket
+import Baerbel.Runtime.Port.AudioSocket
     ( SocketRules(..),
       boundedWritePacket,
       Packet(..),

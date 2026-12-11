@@ -1,6 +1,7 @@
 module Baerbel.Core.AMI where
 
 import Baerbel.Core.Accounts (validId)
+import Baerbel.Core.Asterisk (carrierEndpoint, inboundContext, messageContext, proPrefix, resumeContext, screeningContext, telematicaEndpoint)
 import Baerbel.Core.Error ( Result, failure )
 import Baerbel.Core.JSON ( jsonOptions )
 import Data.Aeson ( FromJSON(..), genericParseJSON )
@@ -127,7 +128,7 @@ ownerMatch :: Text -> Message -> Bool
 ownerMatch identifier message = field "Event" message == "Status"
   && variable "PA_CALL_ID" message == identifier && variable "PA_OWNER_AUTHORIZED" message == "1"
   && variable "PA_PERMISSION" message == "owner" && field "Application" message == "AudioSocket"
-  && field "Context" message `elem` ["phone-assistant-inbound", "phone-assistant-resume"]
+  && field "Context" message `elem` [inboundContext, resumeContext]
 
 incomingChannel :: Text -> [Message] -> Result Channel
 incomingChannel identifier messages = selectChannel "incoming_call_not_found" "incoming_invalid_channel" incomingName matches
@@ -140,15 +141,15 @@ incomingMatch identifier message = field "Event" message == "Status"
   && variable "PA_CALL_ID" message == identifier && variable "PA_PERMISSION" message == "screening"
   && variable "PA_OWNER_AUTHORIZED" message == "0" && field "Application" message == "AudioSocket"
   && (field "Context" message, variable "PA_INCOMING_MODE" message)
-     `elem` [("phone-assistant-screening", "screening"), ("phone-assistant-message", "message")]
+     `elem` [(screeningContext, "screening"), (messageContext, "message")]
 
 carrierEndpoints :: [Text]
-carrierEndpoints = ["phone-assistant-aa", "phone-assistant-telematica"]
+carrierEndpoints = [carrierEndpoint, telematicaEndpoint]
 
 incomingEndpoint :: Text -> Bool
 incomingEndpoint endpoint
   | endpoint `elem` carrierEndpoints = True
-  | Just ident <- T.stripPrefix "phone-assistant-aa-pro-" endpoint = validId ident
+  | Just ident <- T.stripPrefix proPrefix endpoint = validId ident
   | otherwise = False
 
 incomingName :: Text -> Bool
@@ -162,6 +163,6 @@ incomingName name = case T.stripPrefix "PJSIP/" name of
 selectChannel :: Text -> Text -> (Text -> Bool) -> [Message] -> Result Channel
 selectChannel missing invalid permitted messages = case messages of
   [message] | permitted (field "Channel" message) && not (T.null (field "Uniqueid" message)) ->
-    Right (Channel (field "Channel" message) (field "Uniqueid" message) (field "Context" message == "phone-assistant-message"))
+    Right (Channel (field "Channel" message) (field "Uniqueid" message) (field "Context" message == messageContext))
   [_] -> Left (failure invalid)
   _ -> Left (failure missing)

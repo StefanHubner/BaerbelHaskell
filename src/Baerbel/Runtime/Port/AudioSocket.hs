@@ -1,5 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
-module Baerbel.Runtime.AudioSocket
+module Baerbel.Runtime.Port.AudioSocket
   ( module Core, boundedWritePacket, readPacket, readPacketOrEOF, writePacket, readExact ) where
 
 import Baerbel.Core.Error (failure, orFailure, Result)

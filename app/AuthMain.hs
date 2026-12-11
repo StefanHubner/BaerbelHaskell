@@ -4,7 +4,7 @@ import Baerbel.Runtime.CLI (runProgram, rejected)
 import Baerbel.Runtime.Authorize
 import Baerbel.Core.Config (Global, User(..), Settings, resolveSettings, rule)
 import Baerbel.Runtime.Error (Result, ioResult)
-import Baerbel.Runtime.HTTP (newClient, rawSend)
+import Baerbel.Runtime.Port.HTTP (newClient, rawSend)
 import Baerbel.Runtime.Config (readGlobal)
 import Control.Monad (void)
 import Control.Monad.Trans.Class (lift)

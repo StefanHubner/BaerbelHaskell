@@ -6,7 +6,7 @@ import Baerbel.Core.Error ( Result )
 import Baerbel.Core.JSON ( decodeValue )
 import Baerbel.Core.ProviderConfig ( CalendarRules(..) )
 import Baerbel.Runtime.Effects (Run)
-import Baerbel.Runtime.HTTP ( Send, requestJSON )
+import Baerbel.Runtime.Port.HTTP ( Send, requestJSON )
 import Baerbel.Runtime.Provider
     ( Existing, Durable, Execute, boundedMap )
 import Control.Monad.Trans.Class (lift)

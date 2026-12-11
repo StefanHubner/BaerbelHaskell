@@ -6,6 +6,7 @@ module Baerbel.Core.CallState
   ) where
 
 import Baerbel.Core.AMI (Channel(..), Message, field)
+import Baerbel.Core.Asterisk (screenedForwardContext)
 import Baerbel.Core.Error (Result, Failure(..), failure)
 import Baerbel.Core.JSON (resultValue)
 import Baerbel.Core.Routing (Permission(..), Route(..), Provider(..), RoutePhrases, routeValue)
@@ -175,7 +176,7 @@ requestForward owned state
   | channelMessageOnly (callChannel state) = Left (failure "incoming_message_only")
   | callPhase state `elem` [RedirectPending, Forwarded, Ended] = Right (state, [])
   | not owned = Left (failure "incoming_call_not_owned")
-  | otherwise = Right (state { callPhase = RedirectPending }, [RedirectChannel (channelName (callChannel state)) "phone-assistant-screened-forward"])
+  | otherwise = Right (state { callPhase = RedirectPending }, [RedirectChannel (channelName (callChannel state)) screenedForwardContext])
 
 forwardResult :: Result a -> CallState -> CallState
 forwardResult (Right _) state = state { callPhase = Forwarded }

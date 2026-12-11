@@ -2,6 +2,7 @@
 module Baerbel.Core.Telephony where
 
 import Baerbel.Core.AMI (AMIRules, Channel(..), Message, field, variable)
+import Baerbel.Core.Asterisk (homeEndpoint, homeInboundContext, outboundEndpoint, publicAnsweredContext, publicForwardContext)
 import Baerbel.Core.Config (Settings, booleanSetting, integerSetting, rule, setting)
 import Baerbel.Core.CallState
 import Baerbel.Core.Error (Result, failure)
@@ -141,7 +142,7 @@ dialVariables duration request = [("PA_DIRECT_NUMBER", routeNumber route), ("PA_
 data PendingHandoff = PendingHandoff
   { handoffSource :: Channel, handoffCallId :: Text, handoffText :: Text, handoffDeadline :: Double }
 ownerEndpoint :: Channel -> Text -> Bool
-ownerEndpoint channel endpoint = endpoint `elem` ["phone-assistant-aa-outbound", "phone-assistant-home"]
+ownerEndpoint channel endpoint = endpoint `elem` [outboundEndpoint, homeEndpoint]
   && T.isPrefixOf ("PJSIP/" <> endpoint <> "-") (channelName channel)
 
 handoffChannel :: Text -> PendingHandoff -> [Message] -> Result Channel
@@ -152,12 +153,12 @@ handoffChannel token pending messages = case (filter source messages, filter des
     source :: Message -> Bool
     source message = field "Channel" message == channelName (handoffSource pending)
       && field "Uniqueid" message == channelUniqueId (handoffSource pending)
-      && field "Event" message == "Status" && field "Context" message == "phone-assistant-public-forward"
+      && field "Event" message == "Status" && field "Context" message == publicForwardContext
       && field "Application" message == "Dial" && variable "PA_CALL_ID" message == handoffCallId pending
       && variable "PA_HANDOFF_ID" message == token && variable "PA_PERMISSION" message == "call_only"
       && variable "PA_OWNER_AUTHORIZED" message == "0" && variable "PA_INCOMING_MODE" message == "screening"
     destination :: Message -> Bool
-    destination message = field "Event" message == "Status" && field "Context" message == "phone-assistant-public-answered"
+    destination message = field "Event" message == "Status" && field "Context" message == publicAnsweredContext
       && field "Application" message == "AudioSocket" && field "ChannelStateDesc" message == "Up"
       && T.null (field "BridgeID" message) && variable "PA_CALL_ID" message == token
       && variable "PA_HANDOFF_PARENT" message == channelUniqueId (handoffSource pending)
@@ -183,7 +184,7 @@ incomingReason MessageUncertain = "MESSAGE_UNCERTAIN"
 homeIdentity :: TelephonyConfig -> M.Map Text Text -> Result Text
 homeIdentity cfg headers
   | not (homeEnabled (routeSettings cfg)) || headerValue "agi_network_script" /= "home-dial"
-      || headerValue "agi_context" /= "phone-assistant-home-inbound" || not validChannel = Left (failure "home_channel_required")
+      || headerValue "agi_context" /= homeInboundContext || not validChannel = Left (failure "home_channel_required")
   | not (isE164 destination) = Left (failure "invalid_home_destination")
   | otherwise = Right destination
   where

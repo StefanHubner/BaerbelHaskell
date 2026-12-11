@@ -221,9 +221,9 @@ restart :: [String] -> IO (Result ())
 restart endpoints = runExceptT $ do
   ExceptT (command "systemctl" ["restart", "asterisk.service"])
   ExceptT (command "timeout" ["20", "asterisk", "-rx", "core waitfullybooted"])
-  report <- ExceptT (run "asterisk" ["-rx", "dialplan show baerbel-account-entry"])
+  report <- ExceptT (run "asterisk" ["-rx", "dialplan show " <> Text.unpack accountEntryContext])
   except (unless ("127.0.0.1:4573/account" `Text.isInfixOf` Text.pack report) (Left (failure "asterisk_account_route_missing")))
-  mapM_ (ExceptT . endpoint) ("phone-assistant-aa" : endpoints)
+  mapM_ (ExceptT . endpoint) (Text.unpack carrierEndpoint : endpoints)
   identifiers <- ExceptT (run "asterisk" ["-rx", "pjsip show identifiers"])
   except (checkIdentifierOrder identifiers)
 
