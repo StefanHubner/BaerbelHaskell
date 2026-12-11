@@ -82,12 +82,6 @@ ghc-options:
 library:
   source-dirs: src
   extra-libraries: [baerbel-vad, stdc++, z]
-# A throwaway PostgreSQL cluster for the live check. The tests compile it themselves, so that the
-# language server, which loads Stack components only, owns the source in exactly one component.
-internal-libraries:
-  test-support:
-    source-dirs: test/support
-    dependencies: baerbel
 executables:
   asteriskconfig:
     main: AsteriskMain.hs
@@ -105,11 +99,6 @@ executables:
     source-dirs: app
     other-modules: []
     dependencies: baerbel
-    ghc-options: [-threaded, -rtsopts]
-  baerbel-live-check:
-    main: Main.hs
-    source-dirs: test/live
-    dependencies: [baerbel, test-support]
     ghc-options: [-threaded, -rtsopts]
 tests:
   baerbel-test:

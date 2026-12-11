@@ -1,12 +1,7 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := test
 
-# Live checks call the real providers and need the API keys: point LIVE_CONFIG at
-# a private settings file ({"environment": {...}}) outside the repository.
-LIVE_CONFIG ?=
-live_config_required = @test -n "$(LIVE_CONFIG)" || { echo 'Set LIVE_CONFIG to a private settings file with the API keys.' >&2; exit 1; }
-
-.PHONY: prepare native build test check live-check live-delivery-check package stage install portal-session activate config origin
+.PHONY: prepare native test check stage install portal-session config
 
 prepare:
 	./scripts/prepare-build.sh
@@ -15,26 +10,12 @@ native: prepare
 	test -f .native/lib/libicuuc.a || ./scripts/build-icu.sh
 	test -f .native/lib/libbaerbel-vad.a || ./scripts/build-vad.sh
 
-build: native
-	stack build --test --no-run-tests
-
 test: native
 	stack test
 
 check: test
 	.tools/hlint src app test Setup.hs
 	haskell-language-server-wrapper typecheck src app test Setup.hs --cwd "$(CURDIR)"
-
-live-check: build
-	$(live_config_required)
-	stack exec baerbel-live-check -- config/global.yaml "$(LIVE_CONFIG)" test/live/config.json
-
-live-delivery-check: build
-	$(live_config_required)
-	stack exec baerbel-live-check -- delivery config/global.yaml "$(LIVE_CONFIG)" test/live/config.json
-
-package: native
-	./scripts/package-release.sh
 
 stage: native
 	./scripts/package-release.sh ../frontend
@@ -46,11 +27,5 @@ install:
 portal-session:
 	@./scripts/deploy.sh portal-session
 
-activate:
-	./scripts/deploy.sh activate
-
 config:
 	./scripts/deploy.sh install-account-routing
-
-origin:
-	./scripts/deploy.sh origin

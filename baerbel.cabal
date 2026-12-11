@@ -71,8 +71,6 @@ extra-source-files:
     scripts/package-release.sh
     scripts/prepare-build.sh
     scripts/remote-deploy.sh
-    scripts/setup-logging.sh
-    scripts/setup-origin.sh
     deploy/phone-assistant.logrotate
     deploy/phone-assistant.service
     architecture/BAERBEL_SYSTEM_ARCHITECTURE.dot
@@ -303,69 +301,6 @@ library
     , yaml >=0.11.11
   default-language: Haskell2010
 
-library test-support
-  exposed-modules:
-      TestDatabase
-  other-modules:
-      Paths_baerbel
-  autogen-modules:
-      Paths_baerbel
-  hs-source-dirs:
-      test/support
-  default-extensions:
-      OverloadedStrings
-      DeriveGeneric
-  ghc-options: -Wall -Wcompat -Wmissing-signatures -Werror -Wincomplete-uni-patterns -Wincomplete-record-updates
-  build-depends:
-      aeson >=2.2
-    , async >=2.2
-    , baerbel
-    , base >=4.20
-    , base64-bytestring >=1.2
-    , beam-core >=0.10
-    , beam-postgres >=0.5
-    , binary >=0.8
-    , bytestring >=0.11
-    , case-insensitive >=1.2
-    , cassava >=0.5
-    , containers >=0.6
-    , crypton >=1.0
-    , crypton-connection >=0.4
-    , directory >=1.3
-    , filepath >=1.4
-    , http-client >=0.7
-    , http-client-tls >=0.3
-    , http-types >=0.12
-    , memory >=0.16
-    , mime-mail >=0.5
-    , mtl >=2.2
-    , network >=3.1
-    , postgresql-simple >=0.6
-    , process >=1.6
-    , regex-tdfa >=1.3
-    , resource-pool >=0.4
-    , scientific >=0.3
-    , stm >=2.5
-    , tagsoup >=0.14
-    , temporary >=1.3
-    , text >=1.2
-    , text-icu >=0.8
-    , time >=1.11
-    , tls >=2.0
-    , transformers >=0.5
-    , tz >=0.1
-    , tzdata >=0.2
-    , unicode-transforms >=0.4
-    , unix >=2.8
-    , uuid >=1.3
-    , vector >=0.12
-    , wai >=3.2.4
-    , warp >=3.3
-    , websockets >=0.12
-    , wuss >=1.1
-    , yaml >=0.11.11
-  default-language: Haskell2010
-
 executable asteriskconfig
   main-is: AsteriskMain.hs
   hs-source-dirs:
@@ -406,86 +341,6 @@ executable asteriskconfig
     , stm >=2.5
     , tagsoup >=0.14
     , temporary >=1.3
-    , text >=1.2
-    , text-icu >=0.8
-    , time >=1.11
-    , tls >=2.0
-    , transformers >=0.5
-    , tz >=0.1
-    , tzdata >=0.2
-    , unicode-transforms >=0.4
-    , unix >=2.8
-    , uuid >=1.3
-    , vector >=0.12
-    , wai >=3.2.4
-    , warp >=3.3
-    , websockets >=0.12
-    , wuss >=1.1
-    , yaml >=0.11.11
-  default-language: Haskell2010
-
-executable baerbel-live-check
-  main-is: Main.hs
-  other-modules:
-      LiveCheck.Check
-      LiveCheck.Config
-      LiveCheck.Conversation
-      LiveCheck.Conversation.Audio
-      LiveCheck.Conversation.Model
-      LiveCheck.Conversation.Pin
-      LiveCheck.Conversation.Session
-      LiveCheck.Conversation.Soak
-      LiveCheck.Delivery
-      LiveCheck.Delivery.Calendar
-      LiveCheck.Delivery.Common
-      LiveCheck.Delivery.Email
-      LiveCheck.Native
-      LiveCheck.Providers
-      LiveCheck.Providers.Common
-      LiveCheck.Providers.Google
-      LiveCheck.Providers.Public
-      Paths_baerbel
-  autogen-modules:
-      Paths_baerbel
-  hs-source-dirs:
-      test/live
-  default-extensions:
-      OverloadedStrings
-      DeriveGeneric
-  ghc-options: -Wall -Wcompat -Wmissing-signatures -Werror -Wincomplete-uni-patterns -Wincomplete-record-updates -threaded -rtsopts
-  build-depends:
-      aeson >=2.2
-    , async >=2.2
-    , baerbel
-    , base >=4.20
-    , base64-bytestring >=1.2
-    , beam-core >=0.10
-    , beam-postgres >=0.5
-    , binary >=0.8
-    , bytestring >=0.11
-    , case-insensitive >=1.2
-    , cassava >=0.5
-    , containers >=0.6
-    , crypton >=1.0
-    , crypton-connection >=0.4
-    , directory >=1.3
-    , filepath >=1.4
-    , http-client >=0.7
-    , http-client-tls >=0.3
-    , http-types >=0.12
-    , memory >=0.16
-    , mime-mail >=0.5
-    , mtl >=2.2
-    , network >=3.1
-    , postgresql-simple >=0.6
-    , process >=1.6
-    , regex-tdfa >=1.3
-    , resource-pool >=0.4
-    , scientific >=0.3
-    , stm >=2.5
-    , tagsoup >=0.14
-    , temporary >=1.3
-    , test-support
     , text >=1.2
     , text-icu >=0.8
     , time >=1.11
