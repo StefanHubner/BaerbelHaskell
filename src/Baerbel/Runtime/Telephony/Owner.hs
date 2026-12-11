@@ -3,9 +3,10 @@
 module Baerbel.Runtime.Telephony.Owner
   ( TelephonyMedia(..), OwnerControl(..), openOwner, routeHome ) where
 
+import Baerbel.Core.AMI (callEvent)
 import Baerbel.Core.Asterisk (directCallContext, resumeContext)
 import Baerbel.Runtime.Port.AGI (agiCommand)
-import Baerbel.Runtime.Port.AMI (checkVariable, getVariable, hangup, redirect, setVariables, Channel(channelMessageOnly, channelUniqueId, channelName), Message, AMIRules, ownerChannel, AMI(..), connectAMI)
+import Baerbel.Runtime.Port.AMI (AMI(..), AMIRules, Channel(channelMessageOnly, channelUniqueId, channelName), checkVariable, connectAMI, getVariable, hangup, Message, ownerChannel, redirect, setVariables)
 import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.CallState (CallState(callChannel, callResults, callId, callControlLost, callPhase, callRequest), DialRequest(dialRequestId, DialRequest, dialRoute, dialLabel), Phase(Conversing, Announcing, Connected, RedirectPending, Forwarded, Ended), initialCall, proposeRoute, requestDial, nativeEvent)
 import Baerbel.Core.Error ( Failure(..), Result, failure )
@@ -98,7 +99,7 @@ observeOwner state events media message = do
   where
     update :: Maybe CallState -> (Maybe CallState, Maybe CallState)
     update Nothing = (Nothing, Nothing)
-    update (Just previous) = let (next, _) = nativeEvent message previous in (Just next, Just next)
+    update (Just previous) = let (next, _) = nativeEvent (callEvent message) previous in (Just next, Just next)
 
 ended :: MVar (Maybe CallState) -> IO Bool
 ended state = maybe True ((== Ended) . callPhase) <$> readMVar state

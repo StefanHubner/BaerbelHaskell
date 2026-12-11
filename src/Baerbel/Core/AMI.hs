@@ -166,3 +166,22 @@ selectChannel missing invalid permitted messages = case messages of
     Right (Channel (field "Channel" message) (field "Uniqueid" message) (field "Context" message == messageContext))
   [_] -> Left (failure invalid)
   _ -> Left (failure missing)
+
+-- The AMI events a call's state follows, read once from the raw message.
+data CallEvent = ChannelHangup Text | ConnectionClosed | UserEvent Text Text UserKind | OtherEvent
+data UserKind = DialAnswered | DialResult DialOutcome | AssistantHangup | OtherUser
+-- The dial result as the dialplan reports it: result, Q.850 cause and SIP status.
+data DialOutcome = DialOutcome {outcomeResult :: Text, outcomeCause :: Text, outcomeSip :: Text}
+
+callEvent :: Message -> CallEvent
+callEvent message = case field "Event" message of
+  "Hangup" -> ChannelHangup (field "Uniqueid" message)
+  "AMIConnectionClosed" -> ConnectionClosed
+  "UserEvent" -> UserEvent (field "CallID" message) (field "AttemptID" message) kind
+  _ -> OtherEvent
+  where
+    kind = case field "UserEvent" message of
+      "PhoneAssistantDialAnswered" -> DialAnswered
+      "PhoneAssistantDialResult" -> DialResult (DialOutcome (field "Result" message) (field "Cause" message) (field "SIPCause" message))
+      "PhoneAssistantHangup" -> AssistantHangup
+      _ -> OtherUser

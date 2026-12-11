@@ -5,7 +5,7 @@ module Baerbel.Core.CallState
   , finishCall, requestForward, forwardResult, requestTerminate
   ) where
 
-import Baerbel.Core.AMI (Channel(..), Message, field)
+import Baerbel.Core.AMI (CallEvent(..), Channel(..), DialOutcome(..), UserKind(..))
 import Baerbel.Core.Asterisk (screenedForwardContext)
 import Baerbel.Core.Error (Result, Failure(..), failure)
 import Baerbel.Core.JSON (resultValue)
@@ -92,23 +92,24 @@ remember result state = case callRequest state of
   Nothing -> state
   Just request -> state { callResults = M.insert (dialRequestId request) result (callResults state) }
 
-nativeEvent :: Message -> CallState -> (CallState, [Effect])
-nativeEvent message state
+nativeEvent :: CallEvent -> CallState -> (CallState, [Effect])
+nativeEvent event state
   | callPhase state == Ended = (state, [])
-  | hangup = (remember (resultValue "cancelled") state { callPhase = Ended }, [])
-  | field "Event" message == "AMIConnectionClosed" = controlLost state
-  | not matching = (state, [])
-  | field "UserEvent" message == "PhoneAssistantDialAnswered" = (remember (resultValue "connected") state { callPhase = Connected }, [ReleaseAssistant])
-  | field "UserEvent" message == "PhoneAssistantDialResult" && callPhase state /= Connected = nativeResult message state
-  | otherwise = (state, [])
+  | hangup event = (remember (resultValue "cancelled") state { callPhase = Ended }, [])
+  | otherwise = case event of
+      ConnectionClosed -> controlLost state
+      UserEvent call attempt kind | call == callId state && current attempt -> dialEvent kind state
+      _ -> (state, [])
   where
-    user :: Bool
-    user = field "Event" message == "UserEvent" && field "CallID" message == callId state
-    hangup :: Bool
-    hangup = field "Event" message == "Hangup" && field "Uniqueid" message == channelUniqueId (callChannel state)
-      || user && field "UserEvent" message == "PhoneAssistantHangup"
-    matching :: Bool
-    matching = user && maybe False (\request -> field "AttemptID" message == dialAttemptId request) (callRequest state)
+    hangup (ChannelHangup unique) = unique == channelUniqueId (callChannel state)
+    hangup (UserEvent call _ AssistantHangup) = call == callId state
+    hangup _ = False
+    current attempt = maybe False ((== attempt) . dialAttemptId) (callRequest state)
+
+dialEvent :: UserKind -> CallState -> (CallState, [Effect])
+dialEvent DialAnswered state = (remember (resultValue "connected") state { callPhase = Connected }, [ReleaseAssistant])
+dialEvent (DialResult outcome) state | callPhase state /= Connected = nativeResult outcome state
+dialEvent _ state = (state, [])
 
 controlLost :: CallState -> (CallState, [Effect])
 controlLost state = (updated {callControlLost = True}, effects)
@@ -119,21 +120,21 @@ controlLost state = (updated {callControlLost = True}, effects)
     effects :: [Effect]
     (updated, effects) = finishResult result state
 
-nativeResult :: Message -> CallState -> (CallState, [Effect])
-nativeResult message = finishResult result
+nativeResult :: DialOutcome -> CallState -> (CallState, [Effect])
+nativeResult outcome = finishResult result
   where
     cause :: Maybe Int
-    cause = parseCause (field "Cause" message)
+    cause = parseCause (outcomeCause outcome)
     sip :: Maybe Int
-    sip = parseSip (field "SIPCause" message)
-    outcome :: Text
-    outcome
+    sip = parseSip (outcomeSip outcome)
+    reported :: Text
+    reported
       | cause == Just 21 || sip `elem` [Just 403, Just 603] = "rejected"
-      | otherwise = M.findWithDefault "failed" (field "Result" message) outcomes
+      | otherwise = M.findWithDefault "failed" (outcomeResult outcome) outcomes
     outcomes :: Map Text Text
     outcomes = M.fromList [("BUSY", "busy"), ("NOANSWER", "no_answer"), ("CANCEL", "cancelled"), ("INVALIDARGS", "rejected"), ("DONTCALL", "rejected")]
     result :: Value
-    result = object ["status" .= ("ok" :: Text), "result" .= outcome, "cause" .= cause, "sip_status" .= sip]
+    result = object ["status" .= ("ok" :: Text), "result" .= reported, "cause" .= cause, "sip_status" .= sip]
 
 parseCause :: Text -> Maybe Int
 parseCause text
