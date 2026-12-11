@@ -18,6 +18,7 @@ defaults:
   TELEMATICA_OUTBOUND_ENABLED: 'false'  # default only; switched on per account in the database
   HOME_PHONE_ENABLED: 'false'
   INCOMING_SCREENING_ENABLED: 'false'
+  PHONE_ASSISTANT_LOG_FILE: ''  # call traces live in the database; a path also writes them to that file
   INCOMING_OWNER_NAME: the owner
   INCOMING_MESSAGES_ENABLED: 'false'
   INCOMING_SMS_ENABLED: 'false'
@@ -406,6 +407,7 @@ rules:
     owner_port: '9092'
     incoming_port: '9093'
     home_port: '4573'
+    trace_days: 14  # how long the database keeps call traces and transcripts
     live_host: api.openai.com
     live_port: 443
     live_path: /v1/live/sessions

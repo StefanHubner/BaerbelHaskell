@@ -29,6 +29,7 @@ import Baerbel.Runtime.Services
 import Baerbel.Runtime.Session ( ownerSession )
 import Baerbel.Runtime.Store.Accounts (readAccounts)
 import Baerbel.Runtime.Store.Database (AccountStore(..), Database)
+import Baerbel.Runtime.Trace (withTrace)
 import Baerbel.Runtime.Usage (meterReport, meteredCall)
 import Baerbel.Runtime.Speech ( withResampler, resample )
 import Baerbel.Runtime.Telephony
@@ -121,7 +122,7 @@ runAccounts :: Settings -> Database -> Map Text Subscriber -> IO (Result ())
 runAccounts shared database accounts = Effects.continue start configured
   where
     configured = (,,,,) <$> serverRules shared <*> parseCallRules shared <*> mailConfig shared <*> serviceRules shared <*> gateway shared
-    start parsed@(server, _, _, _, _) = withLogging (logFile server) (withShutdown . open parsed)
+    start parsed@(server, _, _, _, _) = withLogging (logFile server) (\output -> withTrace database (traceDays server) output (withShutdown . open parsed))
     open (server, calling, mailing, rules, smsGate) output = do
       calls <- newOutboundCalls
       let entry = accountIngress calling accounts current

@@ -225,8 +225,10 @@ library
       Baerbel.Runtime.Store.Portal
       Baerbel.Runtime.Store.Receipts
       Baerbel.Runtime.Store.Tables
+      Baerbel.Runtime.Store.Trace
       Baerbel.Runtime.Store.Usage
       Baerbel.Runtime.Telephony
+      Baerbel.Runtime.Trace
       Baerbel.Runtime.Usage
       Baerbel.Runtime.VAD
       Baerbel.Runtime.WebSocket
@@ -645,6 +647,7 @@ test-suite baerbel-test
       TelephonySpec
       TestSupport
       ToolsSpec
+      TraceSpec
       WindguruSpec
       TestDatabase
       Paths_baerbel

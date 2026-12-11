@@ -144,6 +144,18 @@ CREATE TABLE IF NOT EXISTS api_usage (
 
 CREATE INDEX IF NOT EXISTS api_usage_recent ON api_usage(user_id, at);
 
+-- Every account's call events as they happened, transcripts included; the writer drops old rows.
+CREATE TABLE IF NOT EXISTS call_trace (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE,
+    at TIMESTAMPTZ NOT NULL,
+    call_id TEXT,
+    event TEXT NOT NULL,
+    fields JSONB NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS call_trace_at ON call_trace(at);
+
 -- A carrier line: its number and inbound SIP credentials. A line exists whether or not anyone uses it.
 CREATE TABLE IF NOT EXISTS sip_accounts (
     number TEXT PRIMARY KEY,

@@ -22,6 +22,7 @@ import qualified StoreSpec
 import qualified CoreSpec
 import qualified LiveSpec
 import qualified TelephonySpec
+import qualified TraceSpec
 import Test.Hspec (hspec)
 import TestDatabase (withCluster)
 
@@ -49,3 +50,4 @@ main = withCluster $ hspec $ do
   ToolsSpec.spec
   LiveSpec.spec
   TelephonySpec.spec
+  TraceSpec.spec

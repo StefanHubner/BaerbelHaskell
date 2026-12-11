@@ -5,13 +5,14 @@
 -- The tables of config/schema.sql. A field's column is its name without its first word, in snake case.
 module Baerbel.Runtime.Store.Tables where
 
+import Data.Aeson (Value)
 import Data.Int (Int64)
 import Data.Text (Text)
 import Data.Time (Day, UTCTime)
 import Database.Beam
     ( Beamable, Columnar, Database, DatabaseSettings, Generic, QExpr, Table(..), TableEntity, (&&.), (==.), all_, dbModification
     , defaultDbSettings, exists_, fieldNamed, filter_, isJust_, modifyTableFields, tableModification, withDbModification )
-import Database.Beam.Postgres (Postgres)
+import Database.Beam.Postgres (PgJSONB, Postgres)
 import Database.Beam.Schema.Tables (ViewEntity)
 
 data UserT f = User
@@ -136,6 +137,15 @@ data TokenT f = Token
 instance Table TokenT where
   newtype PrimaryKey TokenT f = TokenKey (Columnar f Int64) deriving (Generic, Beamable)
   primaryKey = TokenKey . tokenId
+
+data TraceT f = Trace
+  { traceId :: Columnar f Int64, traceUserId :: Columnar f Text, traceAt :: Columnar f UTCTime
+  , traceCallId :: Columnar f (Maybe Text), traceEvent :: Columnar f Text, traceFields :: Columnar f (PgJSONB Value) }
+  deriving (Generic, Beamable)
+
+instance Table TraceT where
+  newtype PrimaryKey TraceT f = TraceKey (Columnar f Int64) deriving (Generic, Beamable)
+  primaryKey = TraceKey . traceId
 
 data LineT f = Line {lineNumber :: Columnar f Text, lineUsername :: Columnar f Text, linePassword :: Columnar f Text}
   deriving (Generic, Beamable)
@@ -286,6 +296,7 @@ data Schema f = Schema
   , dbDeliveryReceipts :: f (TableEntity DeliveryT), dbSmsReceipts :: f (TableEntity TextReceiptT)
   , dbEventCursors :: f (TableEntity SavedCursorT), dbAddressBook :: f (TableEntity BookT)
   , dbAccountLog :: f (TableEntity LogT), dbUsageEvents :: f (TableEntity MeterT), dbApiUsage :: f (TableEntity TokenT)
+  , dbCallTrace :: f (TableEntity TraceT)
   , dbSipAccounts :: f (TableEntity LineT), dbSharedSipAccounts :: f (TableEntity SharedT)
   , dbProSipAccounts :: f (TableEntity OwnedT), dbSipOutboundCredentials :: f (TableEntity OutboundT)
   , dbUserSipAccounts :: f (ViewEntity AssignedT)

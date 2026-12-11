@@ -16,6 +16,16 @@ eventRecord now name fields = object (["timestamp" .= stamp, "event" .= name] ++
     stamp :: String
     stamp = formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%S%Q+00:00" now
 
+-- An account's event for its call trace.
+data Traced = Traced {tracedAccount :: Text, tracedAt :: UTCTime, tracedCall :: Maybe Text, tracedEvent :: Text, tracedFields :: Value}
+
+-- Only an account's events are traced; its account and call leave the fields for columns of their own.
+traced :: UTCTime -> Text -> [Pair] -> Maybe Traced
+traced now name fields = entry <$> text "account"
+  where
+    entry account = Traced account now (text "call_id") name (object [pair | pair@(key, _) <- fields, key `notElem` ["account", "call_id"]])
+    text key = textField key (object fields)
+
 projectEvent :: Bool -> Value -> [(Text, [Pair])]
 projectEvent owner value@(Object _)
   | owner && kind `elem` ["session.input_transcript.delta", "session.output_transcript.delta"] = transcript kind value
