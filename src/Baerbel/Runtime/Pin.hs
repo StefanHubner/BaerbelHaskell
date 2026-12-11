@@ -26,7 +26,8 @@ import Data.Text ( Text )
 import GHC.Clock ( getMonotonicTimeNSec )
 import System.Timeout ( timeout )
 import qualified Data.ByteString as BS
-import qualified Baerbel.Runtime.Effects as Effects
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import qualified Data.Text as T
 
 type PinTask = MVar (Maybe (Async ()))
@@ -41,9 +42,7 @@ data PinGate = PinGate
 newPinGate :: PinConfig -> IO (Result PinGate)
 newPinGate cfg
   | T.null (pinEncoded cfg) = pure (Right disabledGate)
-  | otherwise = case parsePinHash (pinEncoded cfg) of
-      Left err -> pure (Left err)
-      Right encoded -> createGate cfg encoded
+  | otherwise = runExceptT (except (parsePinHash (pinEncoded cfg)) >>= ExceptT . createGate cfg)
 
 disabledGate :: PinGate
 disabledGate = PinGate (const (pure ())) (pure False) (\_ _ -> pure (Right ())) (pure ())
@@ -159,12 +158,12 @@ protectTool cfg state deadline closed send name = do
   protect
 
 requestPin :: PinConfig -> TVar PinState -> TVar Integer -> TVar Bool -> (Value -> IO (Result ())) -> IO (Result ())
-requestPin cfg state deadline closed send = do
-  now <- nowMicros
+requestPin cfg state deadline closed send = runExceptT $ do
+  now <- lift nowMicros
   let expires = now + fromIntegral (pinWindowMicros cfg)
-  atomically (writeTVar state emptyPinState >> writeTVar deadline expires)
-  prompted <- send (pinPrompt cfg)
-  Effects.continue (const (waitVerified state deadline closed)) prompted
+  lift (atomically (writeTVar state emptyPinState >> writeTVar deadline expires))
+  ExceptT (send (pinPrompt cfg))
+  ExceptT (waitVerified state deadline closed)
 
 waitVerified :: TVar PinState -> TVar Integer -> TVar Bool -> IO (Result ())
 waitVerified state deadline closed = do

@@ -4,7 +4,6 @@ module Baerbel.Runtime.Recording
   ( module Core, Archive, openRecording, closeRecording, readClip ) where
 
 import Baerbel.Core.Error ( Result, failure )
-import Baerbel.Runtime.Effects ( continue, mapResult )
 import Baerbel.Runtime.Error ( ioResult )
 import Control.Concurrent
     ( MVar, modifyMVar, newMVar, readMVar, threadDelay )
@@ -52,6 +51,8 @@ import Baerbel.Core.Recording as Core
       excerptBounds,
       validIdentity,
       readExcerpt )
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import qualified Data.ByteString as B ( length, packCStringLen )
 import qualified Data.Sequence as S ( empty, viewr )
 import qualified Data.Text as T ( unpack )
@@ -125,12 +126,8 @@ openRecording directory identity
       waitOpen path deadline
 
 waitOpen :: FilePath -> Word64 -> IO (Result Archive)
-waitOpen path deadline = do
-  opened <- openDescriptor path
-  case opened of
-    Left problem -> pure (Left problem)
-    Right (Just descriptor) -> waitHeader descriptor deadline `onException` closeFd descriptor
-    Right Nothing -> retryOpen path deadline
+waitOpen path deadline = runExceptT (ExceptT (openDescriptor path) >>= ExceptT . maybe (retryOpen path deadline) wait)
+  where wait descriptor = waitHeader descriptor deadline `onException` closeFd descriptor
 
 retryOpen :: FilePath -> Word64 -> IO (Result Archive)
 retryOpen path deadline = do
@@ -173,15 +170,15 @@ closeRecording archive = do
   void (ioResult "recording_close_failed" (closeFd (archiveFd archive)))
 
 readClip :: Archive -> Double -> Double -> IO (Result ByteString)
-readClip archive start end = continue readInterval (clipInterval start end)
-  where
-    readInterval interval = do
-      now <- getMonotonicTimeNSec
-      let untilTime = end + 0.2
-          deadline = now + 5000000000
-          readBounds = mapResult (`intervalBounds` interval) (waitSamples archive untilTime deadline)
-      bounds <- readBounds
-      continue (\(offset, size) -> mapResult (readExcerpt size) (pread (archiveFd archive) offset size)) bounds
+readClip archive start end = runExceptT $ do
+  interval <- except (clipInterval start end)
+  now <- lift getMonotonicTimeNSec
+  let untilTime = end + 0.2
+      deadline = now + 5000000000
+  state <- ExceptT (waitSamples archive untilTime deadline)
+  (offset, size) <- except (intervalBounds state interval)
+  bytes <- ExceptT (pread (archiveFd archive) offset size)
+  except (readExcerpt size bytes)
 
 waitSamples :: Archive -> Double -> Word64 -> IO (Result ArchiveState)
 waitSamples archive end deadline = do

@@ -10,7 +10,8 @@ import Baerbel.Core.JSON ( resultValue )
 import Data.Aeson ( Value )
 import Data.Text ( Text )
 import System.Timeout ( timeout )
-import qualified Baerbel.Runtime.Effects as Effects
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 
 data EndEffects = EndEffects
   { announceFarewell :: Text -> Text -> IO (Result Bool)
@@ -19,9 +20,10 @@ data EndEffects = EndEffects
   }
 
 executeEndCall :: EndConfig -> IO EndContext -> EndEffects -> EndReason -> IO (Result Value)
-executeEndCall cfg snapshot effects reason = do
-  context <- snapshot
-  Effects.continue (const (completeCall cfg effects)) (checkEndRequest context reason)
+executeEndCall cfg snapshot effects reason = runExceptT $ do
+  context <- lift snapshot
+  _ <- except (checkEndRequest context reason)
+  ExceptT (completeCall cfg effects)
 
 completeCall :: EndConfig -> EndEffects -> IO (Result Value)
 completeCall cfg effects = do

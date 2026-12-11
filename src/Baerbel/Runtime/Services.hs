@@ -38,12 +38,13 @@ import Baerbel.Runtime.Provider ( Execute )
 import Baerbel.Runtime.Windguru ( windguru )
 import Baerbel.Runtime.Worker ( withWorker )
 import Control.Monad ( void )
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import Data.Aeson ( Value )
 import Data.Map.Strict ( Map )
 import Data.Maybe ( catMaybes, fromMaybe, listToMaybe )
 import Data.Text ( Text )
 import Data.Time ( getCurrentTime )
-import qualified Baerbel.Runtime.Effects as Effects ( continue, mapResult )
 import qualified Data.Map.Strict as Map
     ( lookup, member, fromList )
 import qualified Data.Text as Text
@@ -73,10 +74,10 @@ scopedService name schemas prepare = Scoped (Service name schemas <$> prepare)
 type Accounts = Map Text Send
 
 withServices :: AccountStore -> ServiceRules -> AccountConfig -> (Services -> IO (Result a)) -> IO (Result a)
-withServices store rules account action = do
-  sender <- newSenderWith (mutationPolicy (httpMutations rules))
-  prepared <- prepareAccounts store rules account sender
-  Effects.continue (bindGoogle store rules account sender action) prepared
+withServices store rules account action = runExceptT $ do
+  sender <- lift (newSenderWith (mutationPolicy (httpMutations rules)))
+  prepared <- ExceptT (prepareAccounts store rules account sender)
+  ExceptT (bindGoogle store rules account sender action prepared)
 
 -- Gmail needs the private PIN; without one it stays unconnected.
 prepareAccounts :: AccountStore -> ServiceRules -> AccountConfig -> Send -> IO (Result Accounts)
@@ -88,15 +89,16 @@ prepareAccounts store rules account sender = do
     wanted (AccountSpec name _ _) = not (locked && name == "gmail")
 
 prepareAccount :: AccountStore -> ServiceRules -> Send -> AccountSpec -> IO (Result (Maybe (Text, Send)))
-prepareAccount store rules sender spec@(AccountSpec name _ _) = do
-  loaded <- Effects.mapResult (traverse (checkCredentials endpoint required allowed)) (googleCredentials store name)
-  Effects.continue (fmap sequenceA . traverse bind) loaded
+prepareAccount store rules sender spec@(AccountSpec name _ _) = runExceptT $ do
+  loaded <- ExceptT (googleCredentials store name)
+  credentials <- except (traverse (checkCredentials endpoint required allowed) loaded)
+  lift (traverse bind credentials)
   where
     (endpoint, required, allowed) = googleRequirements (serviceGoogle rules) spec
     bind credentials = do
       source <- tokenSource sender endpoint required allowed credentials
       let authorized request = prefixErrors name <$> authenticated source sender request
-      pure (Right (name, authorized))
+      pure (name, authorized)
 
 bindGoogle :: AccountStore -> ServiceRules -> AccountConfig -> Send -> (Services -> IO (Result a)) -> Accounts -> IO (Result a)
 bindGoogle store rules account sender action prepared = openLedger "gmail" withMail
@@ -105,9 +107,9 @@ bindGoogle store rules account sender action prepared = openLedger "gmail" withM
       | not (Map.member name prepared) = next Nothing
       | otherwise = next (Just (accountLedger store name))
     withMail mailLedger = openLedger "calendar" (withCalendar mailLedger)
-    withCalendar mailLedger calendarLedger = do
-      stored <- accountProfile store rules
-      Effects.continue (bindDirectory . assembleServices store rules account sender prepared mailLedger calendarLedger) stored
+    withCalendar mailLedger calendarLedger = runExceptT $ do
+      stored <- ExceptT (accountProfile store rules)
+      ExceptT (bindDirectory (assembleServices store rules account sender prepared mailLedger calendarLedger stored))
     bindDirectory services = withDirectory directory directorySender (action . services . screeningLookup directory store)
     directory = callerDirectory rules
     directorySender
@@ -172,14 +174,17 @@ noContacts :: ContactSearch
 noContacts _ = pure (Right (SearchResult "ok" "address_book" [] 0 False False "account" True))
 
 emailContactSearch :: ServiceRules -> AccountStore -> Text -> IO (Result SearchResult)
-emailContactSearch rules store name = Effects.continue (preferLocal contacts store fallback) (prepareSearch contacts query)
+emailContactSearch rules store name = runExceptT $ do
+  search <- except (prepareSearch contacts query)
+  ExceptT (preferLocal contacts store fallback search)
   where
     contacts = toolsetRules (contactsToolset rules)
     query = Query name (contactsSearchLimit contacts)
-    fallback search = do
-      sender <- newSender
-      account <- Effects.continue (prepareAccount store rules sender) (googleAccount "contacts")
-      Effects.continue (cloud search) account
+    fallback search = runExceptT $ do
+      sender <- lift newSender
+      spec <- except (googleAccount "contacts")
+      account <- ExceptT (prepareAccount store rules sender spec)
+      ExceptT (cloud search account)
     cloud search Nothing = noContacts search
     cloud search (Just (_, sender)) = do
       lookupContact <- googleContactSearch contacts sender

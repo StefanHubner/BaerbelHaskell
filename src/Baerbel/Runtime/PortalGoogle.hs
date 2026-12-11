@@ -6,12 +6,11 @@ import Baerbel.Core.PortalConfig (PortalConfig(..))
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.OAuth (checkCredentials, validateCredentials)
 import Baerbel.Core.Services (Google(..), googleAccount, googleRequirements)
-import Baerbel.Runtime.Effects (continue)
 import Baerbel.Runtime.HTTP (RawSend)
 import Baerbel.Runtime.Store.Portal
 import Baerbel.Runtime.Store.Database (AccountStore(..), Database)
 import Baerbel.Runtime.Store.Accounts (googleClients, googleCredentials, saveGoogleCredentials)
-import Control.Monad.Trans.Except (ExceptT(..), except, runExceptT)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import Data.Aeson (Value, object, (.=))
 import Data.ByteString (ByteString)
 import Data.Char (isDigit)
@@ -28,9 +27,10 @@ services :: [Text]
 services = ["gmail", "calendar", "contacts"]
 
 serviceStatuses :: PortalConfig -> Database -> WebSession -> IO (Result Value)
-serviceStatuses conf db session = enterpriseUserFor db session >>= continue render
+serviceStatuses conf db session = runExceptT $ do
+  (ident, pin) <- ExceptT (enterpriseUserFor db session)
+  statuses (AccountStore db ident) pin
   where
-    render (ident, pin) = runExceptT (statuses (AccountStore db ident) pin)
     payload :: [(Text, Text)] -> Value
     payload states = object ["services" .= Map.fromList states]
     statuses store pin = payload <$> traverse (status store pin) services

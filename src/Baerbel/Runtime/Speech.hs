@@ -4,7 +4,7 @@ module Baerbel.Runtime.Speech
   ( module Core, Resampler, withResampler, resample, resetResampler ) where
 
 import Baerbel.Core.Error ( Result, failure )
-import Baerbel.Runtime.Effects ( attempt, continue, withResult )
+import Baerbel.Runtime.Effects (attempt, withResult)
 import Control.Exception ( onException )
 import Data.IORef ( IORef, newIORef, readIORef, writeIORef )
 import Data.Int ( Int16 )
@@ -30,6 +30,8 @@ import Baerbel.Core.Speech as Core
       encodePCM,
       splitFrames,
       audiblePCM )
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import qualified Data.ByteString as BS ( ByteString, empty )
 
 type Create = CDouble -> CDouble -> CUInt -> Ptr CString -> Ptr () -> Ptr () -> Ptr () -> IO (Ptr ())
@@ -81,11 +83,11 @@ closeResampler :: Resampler -> IO ()
 closeResampler converter = destroy converter (handle converter) >> dlclose (library converter)
 
 resample :: Resampler -> BS.ByteString -> Bool -> IO (Result BS.ByteString)
-resample converter bytes final = do
-  done <- readIORef (finished converter)
-  pending <- readIORef (remainder converter)
-  let prepared = preparePCM done final pending bytes
-  continue (uncurry (processChunk converter final)) prepared
+resample converter bytes final = runExceptT $ do
+  done <- lift (readIORef (finished converter))
+  pending <- lift (readIORef (remainder converter))
+  (samples, rest) <- except (preparePCM done final pending bytes)
+  ExceptT (processChunk converter final samples rest)
 
 processChunk :: Resampler -> Bool -> [Int16] -> BS.ByteString -> IO (Result BS.ByteString)
 processChunk converter final samples rest = do

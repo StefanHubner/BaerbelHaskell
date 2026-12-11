@@ -6,7 +6,7 @@ import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.Accounts (AccountConfig(..))
 import Baerbel.Core.AudioSocket (SocketRules)
 import Baerbel.Core.Config (Settings(..), booleanSetting, integerSetting, numericSetting, rule, setting, toolDefinitions)
-import Baerbel.Core.Error (Result, failure)
+import Baerbel.Core.Error (orFailure, Result)
 import Baerbel.Core.Live (LiveConfig(..), ToolLimits(..))
 import Baerbel.Core.NoteRuntime (NoteObserverConfig)
 import Baerbel.Core.PhoneNumber (numberValidator)
@@ -77,7 +77,7 @@ parseCallRules settings = CallRules <$> live settings <*> pin <*> telephonyConfi
     pin = PinConfig "" <$> rule settings "pin" "PROTECTED_PREFIXES" <*> rule settings "pin" "windowMicros"
       <*> rule settings "pin" "minimumDigits" <*> rule settings "pin" "maximumDigits"
       <*> pure Null <*> pure Null <*> pure Null
-    zone = protocol "timeZone" >>= maybe (Left (failure "invalid_time_zone")) Right . tzByName . Text.encodeUtf8
+    zone = protocol "timeZone" >>= orFailure "invalid_time_zone" . tzByName . Text.encodeUtf8
     chosen = Models (setting settings "OPENAI_API_KEY") (setting settings "OPENAI_LIVE_MODEL") (setting settings "OPENAI_CHAT_MODEL")
       (setting settings "OPENAI_CHAT_REASONING_EFFORT") (setting settings "OPENAI_CHAT_SERVICE_TIER")
       <$> integerSetting settings "OPENAI_LIVE_MAX_OUTPUT_TOKENS" <*> integerSetting settings "OPENAI_CHAT_MAX_OUTPUT_TOKENS"

@@ -12,9 +12,9 @@ import Baerbel.Core.Profile
 import Baerbel.Core.ProviderConfig ( ProfileRules(..) )
 import Baerbel.Runtime.Error ( Result )
 import Baerbel.Runtime.Provider ( Execute )
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import Data.Aeson ( Value )
 import Data.Time ( UTCTime )
-import qualified Baerbel.Runtime.Effects as Effects ( continue )
 
 data ProfileStore = ProfileStore
   { profileRead :: IO (Result ProfileState)
@@ -22,7 +22,7 @@ data ProfileStore = ProfileStore
   }
 
 profile :: ProfileRules -> ProfileStore -> IO UTCTime -> Execute
-profile rules store clock name arguments _ = Effects.continue run prepared
+profile rules store clock name arguments _ = runExceptT (except prepared >>= ExceptT . run)
   where
     prepared = parseCommand rules name arguments
     run (ReadProfile key) = fmap (\state -> snapshot rules state key) <$> profileRead store

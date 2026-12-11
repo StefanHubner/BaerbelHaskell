@@ -8,7 +8,7 @@ import Baerbel.Core.Concurrent (microsToNanos)
 import Baerbel.Core.AudioMetrics ( AudioDelivery(..) )
 import Baerbel.Core.Accounts ( AccountConfig(..) )
 import Baerbel.Core.Call ( Call(..), CallRules(..), CallTools(..), callTelephony )
-import Baerbel.Core.Error ( Result, failure )
+import Baerbel.Core.Error (failure, orFailure, Result)
 import Baerbel.Core.Protocol ( announcementReady )
 import Baerbel.Core.Routing ( RoutePhrases(..), announcement )
 import Baerbel.Core.Session
@@ -74,6 +74,8 @@ import qualified Baerbel.Runtime.Effects as Effects
 import qualified Baerbel.Runtime.Pin as Pin
 import qualified Data.Text as T
 import qualified Baerbel.Core.Tools as Tools
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 
 runAnnouncement :: LiveConfig -> Media -> Text -> Int -> IO (Result ())
 runAnnouncement cfg transport completion quiet = do
@@ -113,13 +115,11 @@ awaitAnnouncement transcript lastAudio completion quiet = do
     continue False = threadDelay 20000 >> awaitAnnouncement transcript lastAudio completion quiet
 
 ownerSession :: Call -> Services -> Report -> Registry -> Handoffs -> Text -> Socket -> IO (Result ())
-ownerSession call factories report registry handoffs identifier connection = do
-  claimed <- claimHandoff native handoffs identifier
-  case claimed of
-    Left err -> pure (Left err)
-    Right (Just line) -> playHandoff call connection line
-    Right Nothing -> withManaged registry identifier connection startObserved
+ownerSession call factories report registry handoffs identifier connection = runExceptT $ do
+  claimed <- ExceptT (claimHandoff native handoffs identifier)
+  ExceptT (maybe answer (playHandoff call connection) claimed)
   where
+    answer = withManaged registry identifier connection startObserved
     native = callTelephony call
     startObserved managed =
       let transport = (managedMedia managed) {observeEvent = reportOwnerEvent report identifier}
@@ -140,9 +140,9 @@ startOwner call factories native identifier managed = withRingback (ringRules (c
   openOwnerSession call factories native identifier managed {managedMedia = transport}
 
 openOwnerSession :: Call -> Services -> TelephonyConfig -> Text -> ManagedCall -> IO (Result ())
-openOwnerSession call factories native identifier managed = do
-  gate <- Pin.newPinGate (pinConfiguration call)
-  Effects.continue (\pin -> finally (bindOwner call factories native identifier managed pin) (Pin.closePin pin)) gate
+openOwnerSession call factories native identifier managed = runExceptT $ do
+  pin <- ExceptT (Pin.newPinGate (pinConfiguration call))
+  ExceptT (finally (bindOwner call factories native identifier managed pin) (Pin.closePin pin))
 
 bindOwner :: Call -> Services -> TelephonyConfig -> Text -> ManagedCall -> Pin.PinGate -> IO (Result ())
 bindOwner call factories native identifier managed pin = do
@@ -151,11 +151,10 @@ bindOwner call factories native identifier managed pin = do
   where
     nativeRequired = directEnabled native || not (T.null (pinHash (callAccount call)))
     bind False = runOwner call factories managed pin Nothing
-    bind True = do
+    bind True = runExceptT $ do
       let hooks = nativeMedia call managed pin
-      opened <- openOwner native (validator (callRules call)) hooks identifier
-      Effects.continue runBound opened
-    runBound owner = finally (runBoundSession owner) (closeOwner owner)
+      owner <- ExceptT (openOwner native (validator (callRules call)) hooks identifier)
+      ExceptT (finally (runBoundSession owner) (closeOwner owner))
     runBoundSession owner
       | directEnabled native = do
           setReattachAllowed managed (ownerCanResume owner)
@@ -196,7 +195,7 @@ runOwner call factories managed pin owner = withCallServices factories $ \servic
   context <- fromMaybe (pure (Right "")) (ownerProfileContext factories)
   archive <- openArchive call owner
   let run text = withNotes call factories archive (observeEvent (managedMedia managed)) (continueOwner call (services ++ mailServices) monitored pin owner (listToMaybe queued) text)
-  finally (Effects.continue run context) (maybe (pure ()) closeRecording archive)
+  finally (runExceptT (except context >>= ExceptT . run)) (maybe (pure ()) closeRecording archive)
 
 openArchive :: Call -> Maybe OwnerControl -> IO (Maybe Archive)
 openArchive call owner
@@ -223,12 +222,11 @@ data CallExtras = CallExtras
   }
 
 continueOwner :: Call -> [Service] -> ManagedCall -> Pin.PinGate -> Maybe OwnerControl -> Maybe (Text -> Text -> IO ()) -> Text -> Maybe NoteRuntime -> IO (Result ())
-continueOwner call services managed pin owner queue profile notesRuntime = do
-  now <- getCurrentTime
-  extras <- CallExtras <$> newTVarIO Set.empty <*> newTVarIO False <*> newTVarIO noTurns <*> pure queue
-  let prepared = ownerConfiguration call services managed pin owner profile notesRuntime now extras
-      run (cfg, handlers) = runOwnerMedia call cfg handlers managed pin owner notesRuntime extras
-  Effects.continue run prepared
+continueOwner call services managed pin owner queue profile notesRuntime = runExceptT $ do
+  now <- lift getCurrentTime
+  extras <- lift (CallExtras <$> newTVarIO Set.empty <*> newTVarIO False <*> newTVarIO noTurns <*> pure queue)
+  (cfg, handlers) <- except (ownerConfiguration call services managed pin owner profile notesRuntime now extras)
+  ExceptT (runOwnerMedia call cfg handlers managed pin owner notesRuntime extras)
 
 ownerConfiguration :: Call -> [Service] -> ManagedCall -> Pin.PinGate -> Maybe OwnerControl -> Text -> Maybe NoteRuntime -> UTCTime -> CallExtras -> Result (LiveConfig, [Service])
 ownerConfiguration call services managed pin owner profile notesRuntime now extras = do
@@ -275,11 +273,11 @@ ownerServices call services managed pin owner notesRuntime extras = do
     schemas = hostedTools call ++ concatMap serviceTools available ++ helpTools tools
 
 executeOwnerEnd :: ManagedCall -> Pin.PinGate -> Maybe NoteRuntime -> Call -> Text -> Value -> Text -> IO (Result Value)
-executeOwnerEnd managed pin notesRuntime call _ args requestId = do
-  controls <- managedControls managed
-  case controls of
-    Nothing -> pure (Left (failure "end_call_unavailable"))
-    Just current -> Effects.continue (run current) (parseEndReason args)
+executeOwnerEnd managed pin notesRuntime call _ args requestId = runExceptT $ do
+  controls <- lift (managedControls managed)
+  current <- except (orFailure "end_call_unavailable" controls)
+  reason <- except (parseEndReason args)
+  ExceptT (run current reason)
   where
     run current = executeEndCall (endConfiguration call) (endSnapshot managed pin notesRuntime current requestId) (endEffects managed current call)
 

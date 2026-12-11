@@ -2,8 +2,8 @@
 module Baerbel.Runtime.AudioSocket
   ( module Core, boundedWritePacket, readPacket, readPacketOrEOF, writePacket, readExact ) where
 
-import Baerbel.Core.Error ( Result, failure )
-import Baerbel.Runtime.Effects ( attempt, continue, within )
+import Baerbel.Core.Error (failure, orFailure, Result)
+import Baerbel.Runtime.Effects (attempt, within)
 import Baerbel.Runtime.Error ( ioResult )
 import Data.ByteString ( ByteString )
 import Network.Socket ( Socket )
@@ -22,6 +22,7 @@ import Baerbel.Core.AudioSocket as Core
       uuidText,
       renderUuid,
       readCallId )
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import qualified Data.ByteString as B ( concat, length, null, uncons )
 import qualified Network.Socket.ByteString as N ( recv, sendAll )
 
@@ -39,7 +40,7 @@ readExact socket size = go size []
 
 readPacket :: Socket -> IO (Result Packet)
 readPacket socket = fmap (>>= requirePacket) (readPacketOrEOF socket)
-  where requirePacket = maybe (Left (failure "audiosocket_incomplete_read")) Right
+  where requirePacket = orFailure "audiosocket_incomplete_read"
 
 readPacketOrEOF :: Socket -> IO (Result (Maybe Packet))
 readPacketOrEOF socket = attempt "audiosocket_connection_failed" operation
@@ -48,14 +49,13 @@ readPacketOrEOF socket = attempt "audiosocket_connection_failed" operation
     operation = do
       prefix <- N.recv socket 3
       let remaining = 3 - B.length prefix
-      if B.null prefix then pure (Right Nothing) else do
-        suffix <- readExact socket remaining
-        let header = suffix >>= parseHeader . (prefix <>)
-        continue readPayload header
-    readPayload (kind, size) = fmap (Just . Packet kind) <$> readExact socket size
+      if B.null prefix then pure (Right Nothing) else runExceptT $ do
+        suffix <- ExceptT (readExact socket remaining)
+        (kind, size) <- except (parseHeader (prefix <> suffix))
+        Just . Packet kind <$> ExceptT (readExact socket size)
 
 writePacket :: Socket -> Packet -> IO (Result ())
-writePacket socket packet = continue send (encodePacket packet)
+writePacket socket packet = runExceptT (except (encodePacket packet) >>= ExceptT . send)
   where send bytes = ioResult "audiosocket_connection_failed" (N.sendAll socket bytes)
 
 boundedWritePacket :: SocketRules -> Socket -> Packet -> IO (Result ())

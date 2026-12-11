@@ -4,7 +4,7 @@ module Baerbel.Runtime.Portal (Portal(..), application, runPortal, preparePro, a
 
 import Baerbel.Core.AddressBook (Contact, validateContact, vCards)
 import Baerbel.Core.Config (Settings)
-import Baerbel.Core.Error (Failure(..), Result, failure)
+import Baerbel.Core.Error (failure, Failure(..), orFailure, Result)
 import Baerbel.Core.JSON (decodeUnique)
 import Baerbel.Core.Mail (Draft, emailAddress)
 import Baerbel.Core.Portal
@@ -15,7 +15,6 @@ import Baerbel.Core.Protocol (applyInstructions)
 import Baerbel.Core.SMS (Delivery(..), Gateway(..), addressed, classify, deliveryText, smsRequest)
 import Baerbel.Runtime.Accounts (issueAccountPin, randomDigits)
 import Baerbel.Runtime.Store.AddressBook (deleteContact, listContacts, saveContacts)
-import Baerbel.Runtime.Effects (continue)
 import Baerbel.Runtime.Error (ioResult)
 import Baerbel.Runtime.HTTP (RawSend, newRawSender)
 import Baerbel.Runtime.Logging (Report, withLogging)
@@ -35,7 +34,7 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Control.Monad (forever, join, unless, when, (>=>))
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (ExceptT(..), except, runExceptT)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import Crypto.Random (getRandomBytes)
 import Data.Aeson (FromJSON(..), ToJSON, Value, encode, object, toJSON, withObject, (.:), (.=))
 import Data.ByteArray.Encoding (Base(Base16), convertToBase)
@@ -91,13 +90,13 @@ preparePro db ident number file = runExceptT $ do
   ExceptT (if valid then stagePro db ident did username password else pure (Left (failure "invalid_sip_assignment")))
 
 runPortal :: Settings -> Database -> FilePath -> IO (Result ())
-runPortal config db files = continue serve (parsePortal config)
+runPortal config db files = runExceptT $ do
+  parsed <- except (parsePortal config)
+  ExceptT (privateFile (portalTrace parsed))
+  ExceptT (withLogging (Just (portalTrace parsed)) (start parsed))
   where
-    serve parsed = do
-      opened <- privateFile (portalTrace parsed)
-      continue (const (withLogging (Just (portalTrace parsed)) (start parsed))) opened
     start parsed report = do
-      result <- initializePortal db >>= continue (const (withAsync (mailWorker portal) (const http)))
+      result <- runExceptT (ExceptT (initializePortal db) >> ExceptT (withAsync (mailWorker portal) (const http)))
       either (\err -> report "portal_stopped" ["outcome" .= failureCode err]) (const (pure ())) result
       pure result
       where
@@ -312,8 +311,7 @@ authorized portal browser action = currentSession portal browser >>= \case
 
 addressBook :: ToJSON a => Portal -> (AccountStore -> IO (Result a)) -> WebSession -> IO Reply
 addressBook portal action session = do
-  owner <- activeAccountFor (database portal) session
-  result <- continue action owner
+  result <- runExceptT (ExceptT (activeAccountFor (database portal) session) >>= ExceptT . action)
   reply (ok . toJSON) result
 
 addContact :: Portal -> WebSession -> Contact -> IO Reply
@@ -321,7 +319,7 @@ addContact portal session entry = addressBook portal save session
   where
     checked = validateContact (callingCodes conf) (portalValidator conf) (sessionPhone session) entry
     conf = setup portal
-    save store = continue (saveContacts store 0 . pure) checked
+    save store = runExceptT (except checked >>= ExceptT . saveContacts store 0 . pure)
 
 removeContact :: Portal -> WebSession -> Contact -> IO Reply
 removeContact portal session entry = addressBook portal remove session
@@ -330,9 +328,10 @@ removeContact portal session entry = addressBook portal remove session
 importContacts :: Portal -> W.Request -> WebSession -> IO Reply
 importContacts portal req session = addressBook portal save session
   where
-    save store = do
-      bytes <- readBody req 524288
-      continue (persist store) (bytes >>= parseVCards)
+    save store = runExceptT $ do
+      bytes <- ExceptT (readBody req 524288)
+      (skipped, entries) <- except (parseVCards bytes)
+      ExceptT (saveContacts store skipped entries)
     parseVCards bytes = do
       text <- either (const (Left (failure "invalid_vcard"))) Right (T.decodeUtf8' bytes)
       cards <- vCards text
@@ -340,7 +339,6 @@ importContacts portal req session = addressBook portal save session
           valid entry = either (const Nothing) Just (validateContact (callingCodes conf) (portalValidator conf) (sessionPhone session) entry)
           entries = mapMaybe (>>= valid) cards
       pure (length cards - length entries, entries)
-    persist store (skipped, entries) = saveContacts store skipped entries
 
 startEmailChallenge :: Portal -> Browser -> WebSession -> PersonalEmail -> IO Reply
 startEmailChallenge portal browser session (PersonalEmail input) = emailChallenge portal session input reserve
@@ -428,8 +426,9 @@ saveChoice :: Portal -> WebSession -> Text -> Text -> [Text] -> Text -> IO Reply
 saveChoice portal session name problemCode allowed choice
   | choice `notElem` allowed = pure (problem (failure problemCode))
   | otherwise = do
-      owner <- activeAccountFor (database portal) session
-      result <- continue (\store -> setUserSetting store name choice) owner
+      result <- runExceptT $ do
+        store <- ExceptT (activeAccountFor (database portal) session)
+        ExceptT (setUserSetting store name choice)
       reply (const (ok (object ["setting" .= name, "value" .= choice]))) result
 
 -- Card payments need the Revolut settings and an HTTP client.
@@ -475,7 +474,7 @@ revolutWebhook portal req = do
     header name = fromMaybe "" (lookup name (W.requestHeaders req))
     signed api now body = body >>= webhookSubscription api now (header "Revolut-Request-Timestamp") (header "Revolut-Signature")
     settle deliver api now = maybe (pure (Right Nothing)) (settleSubscription deliver api (database portal) (fromInteger (now `div` 1000)))
-    handle now body deliver api = continue (settle deliver api now) (signed api now body)
+    handle now body deliver api = runExceptT (except (signed api now body) >>= ExceptT . settle deliver api now)
 
 -- Revolut retries a 4XX reply three more times, ten minutes apart.
 webhookReply :: Result (Maybe Text) -> Reply
@@ -487,7 +486,7 @@ webhookReply (Left err) = withOutcome code (normal (W.responseLBS status [] ""))
            | otherwise = status429
 
 requireMail :: Portal -> Result Text
-requireMail = maybe (Left (failure "email_unavailable")) Right . portalMailDomain . setup
+requireMail = orFailure "email_unavailable" . portalMailDomain . setup
 
 currentSession :: Portal -> Browser -> IO (Result (Maybe WebSession))
 currentSession portal browser
@@ -534,7 +533,7 @@ sendGmailPin portal browser session = runExceptT send >>= reply (const (ok (obje
           phone = sessionPhone session
       (rules, required, allowed) <- except (googleRequirements (portalGoogle (setup portal)) <$> googleAccount "gmail")
       stored <- ExceptT (googleCredentials store "gmail")
-      grant <- except (maybe (Left (failure "gmail_not_connected")) Right stored)
+      grant <- except (orFailure "gmail_not_connected" stored)
       _ <- except (checkCredentials rules required allowed grant)
       let recent = browserNow browser - sessionTime session <= limitGmailReauthSeconds (limits portal)
       _ <- except (if recent then Right () else Left (failure "reauthentication_required"))

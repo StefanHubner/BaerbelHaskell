@@ -15,7 +15,8 @@ import Control.Monad ( when, void )
 import Data.Word ( Word64 )
 import GHC.Clock ( getMonotonicTimeNSec )
 import qualified Data.ByteString as BS
-import qualified Baerbel.Runtime.Effects as Effects
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (ExceptT(..), runExceptT)
 
 data Ring = Ring { ringActive :: TVar Bool, ringUntil :: TVar Word64, ringLock :: MVar () }
 
@@ -32,12 +33,12 @@ withRingback rules media action = do
   pure (either id id result)
 
 runTone :: RingRules -> Media -> Ring -> Int -> Int -> IO (Result a)
-runTone rules media ring epoch index = do
-  current <- mediaEpoch media
-  paused <- mediaPaused media
-  when (paused || current /= epoch) (atomically (writeTVar (ringActive ring) False))
-  result <- withMVar (ringLock ring) (const (writeTone rules media ring index))
-  Effects.continue (const advance) result
+runTone rules media ring epoch index = runExceptT $ do
+  current <- lift (mediaEpoch media)
+  paused <- lift (mediaPaused media)
+  when (paused || current /= epoch) (lift (atomically (writeTVar (ringActive ring) False)))
+  ExceptT (withMVar (ringLock ring) (const (writeTone rules media ring index)))
+  ExceptT advance
   where
     advance :: IO (Result a)
     advance = do

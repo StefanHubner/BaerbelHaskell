@@ -3,7 +3,7 @@
 {-# LANGUAGE TupleSections #-}
 module Baerbel.Core.Calendar where
 
-import Baerbel.Core.Error ( Failure(..), Result, failure )
+import Baerbel.Core.Error (failure, Failure(..), orFailure, Result)
 import Baerbel.Core.GoogleValidation ( address, textValue )
 import Baerbel.Core.HTTP ( Request )
 import Baerbel.Core.JSON
@@ -194,7 +194,7 @@ bounds zones selected event = case (eventStart event, eventEnd event) of
       (_, _, Just first, Just lastTime) -> (,, False) <$> parseInstant first <*> parseInstant lastTime
       _ -> Left (failure "calendar_invalid_event")
     midnightFor dayText = do
-      name <- maybe (Left (failure "calendar_unknown_time_zone")) Right selected
+      name <- orFailure "calendar_unknown_time_zone" selected
       day <- parseDay dayText
       either (const (Left (failure "calendar_unknown_time_zone"))) Right (localInstant zones name (LocalTime day midnight))
     ordered result@(first, lastTime, _)

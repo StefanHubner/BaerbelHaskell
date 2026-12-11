@@ -5,7 +5,7 @@ import Baerbel.Core.Accounts (AccountConfig(pinHash, ownerNotes, incomingSms, ev
 import Baerbel.Core.Call (Call(..), CallRules(..), accountCall, parseCallRules)
 import Baerbel.Core.Config (Settings(..))
 import Baerbel.Runtime.Accounts (AccountIngress(..), accountIngress)
-import Baerbel.Runtime.Error ( Failure(..), Result, failure )
+import Baerbel.Runtime.Error (failure, Failure(..), orFailure, Result)
 import Baerbel.Runtime.Events ( withAccountEvents )
 import Baerbel.Runtime.HTTP ( newRawSender )
 import Baerbel.Runtime.IncomingSession
@@ -52,28 +52,23 @@ import System.Directory ( findExecutable )
 import System.Posix.Signals
     ( Handler(..), installHandler, sigINT, sigTERM )
 import qualified Data.ByteString as Bytes ( replicate )
-import qualified Baerbel.Runtime.Effects as Effects ( continue, mapResult, runAll )
+import qualified Baerbel.Runtime.Effects as Effects (runAll)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import qualified Data.Text as Text ( null, pack, unpack )
 
 checkConfigured :: AccountStore -> ServiceRules -> AccountConfig -> IO (Result ())
-checkConfigured store rules account = do
-  checked <- checkNative account
-  Effects.continue (const (checkServices store rules account)) checked
+checkConfigured store rules account = runExceptT (ExceptT (checkNative account) >> ExceptT (checkServices store rules account))
 
 checkNative :: AccountConfig -> IO (Result ())
-checkNative account = case pinValid of
-  Left err -> pure (Left err)
-  Right () -> withVAD 2 (\vad -> isSpeech vad 8000 silence >>= checkResampling)
+checkNative account = runExceptT (except pinValid >> ExceptT (withVAD 2 checkSpeech))
   where
   pin = pinHash account
   pinValid
     | Text.null pin = Right ()
     | otherwise = void (parsePinHash pin)
   silence = Bytes.replicate 320 0
-  checkResampling = Effects.continue (const (withResampler 8000 24000 converted))
-  converted resampler = do
-    result <- resample resampler silence True
-    Effects.continue (const (checkEncoder account)) result
+  checkSpeech vad = runExceptT (ExceptT (isSpeech vad 8000 silence) >> ExceptT (withResampler 8000 24000 checkAudio))
+  checkAudio resampler = runExceptT (ExceptT (resample resampler silence True) >> ExceptT (checkEncoder account))
 
 checkEncoder :: AccountConfig -> IO (Result ())
 checkEncoder account
@@ -111,15 +106,16 @@ withHandlers calling output action = do
   action incoming owner
 
 checkAccounts :: Settings -> Database -> Map Text Subscriber -> IO (Result ())
-checkAccounts shared database accounts = Effects.continue checkAll ((,) <$> serviceRules shared <*> parseCallRules shared)
-  where
-    checkAll (rules, _) = Effects.runAll (check rules) (Map.toList accounts)
-    check rules (ident, sub) = checkConfigured (AccountStore database ident) rules (subscriberConfig sub)
+checkAccounts shared database accounts = runExceptT $ do
+  rules <- except (serviceRules shared)
+  _ <- except (parseCallRules shared)
+  ExceptT (Effects.runAll (check rules) (Map.toList accounts))
+  where check rules (ident, sub) = checkConfigured (AccountStore database ident) rules (subscriberConfig sub)
 
 data AccountCalls = AccountCalls {ownerCall :: CallHandler, publicCall :: Maybe CallHandler}
 
 runAccounts :: Settings -> Database -> Map Text Subscriber -> IO (Result ())
-runAccounts shared database accounts = Effects.continue start configured
+runAccounts shared database accounts = runExceptT (except configured >>= ExceptT . start)
   where
     configured = (,,,,) <$> serverRules shared <*> parseCallRules shared <*> mailConfig shared <*> serviceRules shared <*> gateway shared
     start parsed@(server, _, _, _, _) = withLogging (logFile server) (\output -> withTrace database (traceDays server) output (withShutdown . open parsed))
@@ -128,11 +124,11 @@ runAccounts shared database accounts = Effects.continue start configured
       let entry = accountIngress calling accounts current
           place = placeOutboundCall output calls (Text.pack (listenHost server <> ":" <> ownerListen server))
           serveAccounts = startAccounts server database rules calling current output entry calls
-          callFor ident = (>>= fmap (accountCall calling) . findSubscriber ident) <$> current
+          callFor ident = fmap (accountCall calling) <$> currentAccount current ident
       withMail mailing database output place callFor (emailContactSearch rules) $ \mail ->
         withAccounts mail database rules calling smsGate current output (Map.toList accounts) Map.empty serveAccounts
     values = Map.restrictKeys (settingsValues shared) (Set.fromList infrastructure)
-    current = Effects.mapResult (accountSettings (settingsGlobal shared) values) (readAccounts database)
+    current = (>>= accountSettings (settingsGlobal shared) values) <$> readAccounts database
 
 type Subscribers = IO (Result (Map Text Subscriber))
 
@@ -150,18 +146,18 @@ withAccounts mail database rules calling smsGate current output ((ident, sub) : 
       ownerWithMail latest services = owner latest services {ownerMail = fmap (`ownerMailTools` store) mail}
       calls = AccountCalls (timed "owner" (fresh ownerWithMail)) (timed "public" <$> publicHandler (fresh (\latest services -> incoming latest services messages)))
       updated = Map.insert ident calls prepared
-    fresh use callId socket = do
-      loaded <- current
-      Effects.continue run (loaded >>= findSubscriber ident)
-      where
-        run latest = withServices store rules latest (\services -> use (accountCall calling latest) services callId socket)
+    fresh use callId socket = runExceptT $ do
+      latest <- ExceptT (currentAccount current ident)
+      ExceptT (withServices store rules latest (\services -> use (accountCall calling latest) services callId socket))
     publicHandler incoming
       | screening account = Just incoming
       | otherwise = Nothing
 
-findSubscriber :: Text -> Map Text Subscriber -> Result AccountConfig
-findSubscriber ident accounts = maybe rejected (Right . subscriberConfig) (Map.lookup ident accounts)
-  where rejected = Left (failure "account_call_not_permitted")
+currentAccount :: Subscribers -> Text -> IO (Result AccountConfig)
+currentAccount current ident = (>>= find) <$> current
+  where
+    find accounts = maybe rejected (Right . subscriberConfig) (Map.lookup ident accounts)
+    rejected = Left (failure "account_call_not_permitted")
 
 startAccounts :: ServerRules -> Database -> ServiceRules -> CallRules -> Subscribers -> Report -> AccountIngress -> OutboundCalls -> Map Text AccountCalls -> IO (Result ())
 startAccounts server database rules calling current output ingress calls accounts = serveReported output configured
@@ -172,12 +168,10 @@ startAccounts server database rules calling current output ingress calls account
       handler ident socket
     inboundOwner = dispatchAccount ingress True (\ident -> maybe (Just (newCaller ident)) (Just . ownerCall) (Map.lookup ident accounts))
     incoming = dispatchAccount ingress False (\ident -> Map.lookup ident accounts >>= publicCall)
-    newCaller ident = meteredCall store "owner" output $ \callId socket -> do
-      loaded <- current
-      let run account = withServices store rules account open
-            where
-              open services = withHandlers calling (\kind -> meterReport store kind output) (\_ answer -> answer (accountCall calling account) services callId socket)
-      Effects.continue run (loaded >>= findSubscriber ident)
+    newCaller ident = meteredCall store "owner" output $ \callId socket -> runExceptT $ do
+      account <- ExceptT (currentAccount current ident)
+      let open services = withHandlers calling (\kind -> meterReport store kind output) (\_ answer -> answer (accountCall calling account) services callId socket)
+      ExceptT (withServices store rules account open)
       where store = AccountStore database ident
     -- The screening port opens only when some account screens its calls.
     screenPort | any (isJust . publicCall) (Map.elems accounts) = Just (incomingListen server)
@@ -187,13 +181,10 @@ startAccounts server database rules calling current output ingress calls account
     report issue = output "call_failed" ["error" .= failureCode issue]
 
 dispatchAccount :: AccountIngress -> Bool -> (Text -> Maybe CallHandler) -> CallHandler
-dispatchAccount ingress owner select ident socket = do
-  account <- identifyAccount ingress owner ident
-  Effects.continue run (account >>= handler)
-  where
-    handler key = maybe rejected Right (select key)
-    rejected = Left (failure "account_call_not_permitted")
-    run call = call ident socket
+dispatchAccount ingress owner select ident socket = runExceptT $ do
+  key <- ExceptT (identifyAccount ingress owner ident)
+  call <- except (orFailure "account_call_not_permitted" (select key))
+  ExceptT (call ident socket)
 
 serveReported :: Report -> ServerConfig -> IO (Result ())
 serveReported output config = do

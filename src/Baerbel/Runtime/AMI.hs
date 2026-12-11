@@ -4,7 +4,7 @@ module Baerbel.Runtime.AMI
 
 import Baerbel.Core.Error ( Failure(..), Result, failure )
 import Baerbel.Runtime.Concurrent ( stateMVar, updateMVar )
-import Baerbel.Runtime.Effects ( attempt, continue, within )
+import Baerbel.Runtime.Effects (attempt, within)
 import Baerbel.Runtime.Error ( ioResult )
 import Control.Concurrent
     ( MVar, modifyMVar_, newEmptyMVar, newMVar, takeMVar, tryPutMVar )
@@ -43,6 +43,8 @@ import Baerbel.Core.AMI as Core
       incomingMatch,
       incomingName,
       selectChannel )
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import qualified Data.ByteString as B
     ( concat, isPrefixOf, length, takeEnd, uncons, empty )
 import qualified Data.Map.Strict as M
@@ -135,9 +137,10 @@ readEvents rules connection requests observe = loop `finally` closed
     closed = disconnect requests >> observe (Message (M.singleton "Event" "AMIConnectionClosed") M.empty)
 
 request :: AMIRules -> Socket -> Requests -> MVar Int -> Text -> [(Text, Text)] -> Maybe Text -> IO (Result [Message])
-request rules connection requests sequenceId action fields complete = do
-  identifier <- stateMVar sequenceId nextId
-  continue (submit rules connection requests identifier complete) (encodeAction rules action identifier fields)
+request rules connection requests sequenceId action fields complete = runExceptT $ do
+  identifier <- lift (stateMVar sequenceId nextId)
+  payload <- except (encodeAction rules action identifier fields)
+  ExceptT (submit rules connection requests identifier complete payload)
   where
     nextId :: Int -> (Int, Text)
     nextId current = (current + 1, T.pack (show current))
@@ -152,10 +155,10 @@ submit rules connection requests identifier complete payload = do
     uncertain :: Failure
     uncertain = Failure "ami_action_outcome_unknown" True
     sendWait :: MVar (Result [Message]) -> IO (Result [Message])
-    sendWait result = do
+    sendWait result = runExceptT $ do
       let write = ioResult "ami_action_outcome_unknown" (N.sendAll connection payload)
-      sent <- within uncertain (amiWriteMicros rules) write
-      continue (const (await result)) sent
+      ExceptT (within uncertain (amiWriteMicros rules) write)
+      ExceptT (await result)
     await :: MVar (Result [Message]) -> IO (Result [Message])
     await result = within uncertain (amiActionMicros rules) (takeMVar result)
     remove :: IO ()
@@ -189,11 +192,11 @@ startAMI rules connection username password observe = do
     Right _ -> pure (Right client)
 
 connectAMI :: AMIRules -> Text -> Text -> (Message -> IO ()) -> IO (Result AMI)
-connectAMI rules username password observe = do
+connectAMI rules username password observe = runExceptT $ do
   let deadline = failure "ami_connection_timeout"
       open = ioResult "ami_disconnected" (openSocket rules)
-  connected <- within deadline (amiConnectMicros rules) open
-  continue (\connection -> verify connection `onException` close connection) connected
+  connection <- ExceptT (within deadline (amiConnectMicros rules) open)
+  ExceptT (verify connection `onException` close connection)
   where
     verify :: Socket -> IO (Result AMI)
     verify connection = do

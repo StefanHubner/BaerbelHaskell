@@ -7,17 +7,17 @@ import Baerbel.Core.JSON ( decodeValue )
 import Baerbel.Core.MapTypes ( Place )
 import Baerbel.Core.MapsRoute
 import Baerbel.Core.ProviderConfig ( RouteRules(..) )
-import Baerbel.Runtime.Effects ( continue )
 import Baerbel.Runtime.HTTP ( Send, requestJSON )
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import Data.Aeson hiding (Result, pairs)
 import System.Timeout ( timeout )
 
 route :: RouteRules -> Send -> Bool -> Place -> Place -> IO (Result Value)
-route rules send elevation origin destination = case routeRequest rules origin destination of
-  Left issue -> pure (Left issue)
-  Right request -> do
-    response <- requestJSON send request (decodeValue "maps_invalid_route_response")
-    continue complete (response >>= normalize rules origin destination)
+route rules send elevation origin destination = runExceptT $ do
+  request <- except (routeRequest rules origin destination)
+  response <- ExceptT (requestJSON send request (decodeValue "maps_invalid_route_response"))
+  found <- except (normalize rules origin destination response)
+  ExceptT (complete found)
   where
     complete (value, path)
       | not elevation = pure (finishRoute rules value (unavailable "not_enabled", resultSteps value))

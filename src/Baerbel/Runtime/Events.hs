@@ -5,7 +5,6 @@ import Baerbel.Core.Events
 import Baerbel.Runtime.Logging ( Report )
 import Baerbel.Runtime.Messages ( Messages(..) )
 import Baerbel.Runtime.SMS ( Receipt(..) )
-import Baerbel.Runtime.Error ( ioResult )
 import Baerbel.Runtime.Store.Database ( AccountStore )
 import Baerbel.Runtime.Store.Receipts ( loadCursor, saveCursor )
 import Control.Concurrent ( threadDelay )
@@ -30,6 +29,8 @@ import qualified System.Posix.IO
 import qualified System.Posix.Types
 import qualified Data.ByteString as Bytes
 import qualified Baerbel.Runtime.Effects as Effects
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (ExceptT(..), runExceptT)
 import qualified Data.Text as Text
 
 withAccountEvents :: EventRules -> Report -> Messages -> FilePath -> AccountStore -> IO (Result a) -> IO (Result a)
@@ -40,22 +41,19 @@ withAccountEvents rules output messages source store action = withAsync (forever
       either (const (output "incoming_events_unavailable" [])) (const (pure ())) result
 
 pollEvents :: EventRules -> Report -> Messages -> FilePath -> AccountStore -> IO (Result Int)
-pollEvents rules output messages source store = Effects.mapResult id (ioResult "incoming_events_unavailable" (visit 0 paths))
+pollEvents rules output messages source store = Effects.attempt "incoming_events_unavailable" (runExceptT (visit 0 paths))
   where
   paths = [source ++ "." ++ show number | number <- [eventRotations rules, eventRotations rules - 1 .. 1]] ++ [source]
-  visit count [] = pure (Right count)
+  visit count [] = pure count
   visit count (path : rest) = do
-    exists <- doesFileExist path
-    let readPresent | exists = readBatch rules store path
-                    | otherwise = pure (Right [])
-    batch <- readPresent
-    Effects.continue (consumeBatch count rest) batch
-  consumeBatch count remaining rows = do
-    result <- consumeRows output messages store count rows
-    case result of
-      Left err -> pure (Left err)
-      Right (done, True) -> visit done remaining
-      Right (done, False) -> pure (Right done)
+    exists <- lift (doesFileExist path)
+    rows <- ExceptT (readPresent exists path)
+    consumed <- ExceptT (consumeRows output messages store count rows)
+    advance consumed rest
+  readPresent True path = readBatch rules store path
+  readPresent False _ = pure (Right [])
+  advance (count, True) rest = visit count rest
+  advance (count, False) _ = pure count
 
 readBatch :: EventRules -> AccountStore -> FilePath -> IO (Result [Row])
 readBatch rules store path = either unavailable id <$> tryIOError opened
@@ -71,7 +69,7 @@ readBatch rules store path = either unavailable id <$> tryIOError opened
     | otherwise = pure (Left (failure "incoming_events_invalid_source"))
 
 readSource :: EventRules -> AccountStore -> System.Posix.Types.Fd -> System.Posix.Files.FileStatus -> IO (Result [Row])
-readSource rules store descriptor metadata = loadCursor store key >>= Effects.continue resume
+readSource rules store descriptor metadata = runExceptT (ExceptT (loadCursor store key) >>= ExceptT . resume)
   where
   resume rows = do
     copied <- System.Posix.IO.dup descriptor
@@ -121,7 +119,7 @@ consumeRows output messages store count (Row event cursor : rows) = do
   where
   invalid = output "incoming_event_invalid" [] >> pure Nothing
   deliver value = deliverOutcome messages (eventIdentifier value) (eventReason value) (eventCallback value) (eventAnswered value)
-  advance = do
-    saved <- saveCursor store cursor
+  advance = runExceptT $ do
+    ExceptT (saveCursor store cursor)
     let next = count + maybe 0 (const 1) event
-    Effects.continue (const (consumeRows output messages store next rows)) saved
+    ExceptT (consumeRows output messages store next rows)

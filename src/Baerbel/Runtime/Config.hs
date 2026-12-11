@@ -26,9 +26,8 @@ import Baerbel.Core.Config
 import Baerbel.Core.Error (failure)
 import Baerbel.Core.JSON ( decodeBytes )
 import Baerbel.Runtime.Error ( Result, ioResult )
-import Baerbel.Runtime.Effects (continue)
 import Baerbel.Runtime.Storage (atomicWrite)
-import Control.Monad (join)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import Data.Aeson (FromJSON, object, (.=))
 import Data.Char (isSpace)
 import Data.Maybe (catMaybes)
@@ -54,17 +53,14 @@ loadGlobal path = do
   pure (withPhoneNumbers <$> phones <*> global)
 
 readGlobal :: FilePath -> IO (Result Global)
-readGlobal path = do
-  global <- readYaml "global_config" path
-  case global >>= baseLanguage of
-    Left err -> pure (Left err)
-    Right base -> do
-      instructions <- readYaml "instructions" (instructionPath base)
-      tools <- traverse readProvider providers
-      case withToolSettings <$> (withInstructions <$> global <*> instructions) <*> sequenceA tools of
-        Left err -> pure (Left err)
-        Right assembled -> fmap (applyLanguages assembled) . sequenceA
-          <$> traverse loadLanguage (filter (/= base) (languageIds assembled))
+readGlobal path = runExceptT $ do
+  global <- ExceptT (readYaml "global_config" path)
+  base <- except (baseLanguage global)
+  instructions <- ExceptT (readYaml "instructions" (instructionPath base))
+  tools <- traverse (ExceptT . readProvider) providers
+  let assembled = withToolSettings (withInstructions global instructions) tools
+  languages <- traverse (ExceptT . loadLanguage) (filter (/= base) (languageIds assembled))
+  pure (applyLanguages assembled languages)
   where
     instructionPath code = takeDirectory path </> "instructions" </> (unpack code <> ".yaml")
     providers = ["assistant", "google", "windguru", "mail"]
@@ -81,12 +77,13 @@ readGlobal path = do
 
 -- The release's global configuration followed by the installed installation block.
 mergeConfig :: FilePath -> FilePath -> FilePath -> IO (Result ())
-mergeConfig release installed target = do
-  template <- ioResult "global_config_unavailable" (BS.readFile release)
-  previous <- readYaml "installed_config" installed
-  let current = template >>= decodeYaml "global_config_invalid"
-      installation = join (releaseInstallation <$> current <*> previous)
-  continue (atomicWrite target) (withInstallation <$> template <*> installation)
+mergeConfig release installed target = runExceptT $ do
+  template <- ExceptT (ioResult "global_config_unavailable" (BS.readFile release))
+  previous <- ExceptT (readYaml "installed_config" installed)
+  current <- except (decodeYaml "global_config_invalid" template)
+  installation <- except (releaseInstallation current previous)
+  let merged = withInstallation template installation
+  ExceptT (atomicWrite target merged)
 
 withInstallation :: BS.ByteString -> Installation -> BS.ByteString
 withInstallation template installation = BS8.dropWhileEnd isSpace template <> "\n\n" <> block

@@ -4,14 +4,14 @@ module Baerbel.Runtime.OutboundCall
 
 import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.Call (Call(..), CallRules(..), OutboundRules(..), callTelephony)
-import Baerbel.Core.Error (Failure(..), Result, failure)
+import Baerbel.Core.Error (failure, Failure(..), orFailure, Result)
 import Baerbel.Core.JSON (textField)
 import Baerbel.Core.CallTranscript (addDelta, answeredStatus, noTurns, renderTurns)
 import Baerbel.Core.Session (CallPurpose, announcementConfig, outboundConversation)
 import Baerbel.Core.Telephony (CallReport(..), TelephonyConfig(..))
 import Baerbel.Runtime.AMI (AMI(..), AMIRules(..), Message, connectAMI, field)
 import Baerbel.Runtime.Concurrent (stateMVar, updateMVar)
-import Baerbel.Runtime.Effects (continue, withResult, within)
+import Baerbel.Runtime.Effects (withResult, within)
 import Baerbel.Runtime.EndCall
 import Baerbel.Runtime.Live (LiveConfig, LiveControls(..), Media(..), runLiveSession)
 import Baerbel.Runtime.Logging (Report, reportOwnerEvent)
@@ -24,6 +24,8 @@ import Control.Concurrent (MVar, newMVar)
 import Control.Concurrent.STM (atomically, modifyTVar', newEmptyTMVarIO, newTVarIO, putTMVar, readTVarIO, takeTMVar, writeTVar)
 import Control.Exception (bracket_)
 import Control.Monad (when)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import Data.Aeson (Value, (.=))
 import Data.Either (fromRight)
 import qualified Data.Map.Strict as Map
@@ -47,9 +49,8 @@ claimOutbound (OutboundCalls pending) ident = stateMVar pending remove
 
 -- Answered calls come back to the owner socket (host:port).
 placeOutboundCall :: Report -> OutboundCalls -> Text -> PlaceCall
-placeOutboundCall report (OutboundCalls pending) socket call purpose store number brief = do
-  owner <- outboundOwnerName store
-  continue prepare owner
+placeOutboundCall report (OutboundCalls pending) socket call purpose store number brief =
+  runExceptT (ExceptT (outboundOwnerName store) >>= ExceptT . prepare)
   where
     prepare name = do
       let (cfg, ending) = outboundConversation call purpose name brief
@@ -66,8 +67,7 @@ placeOutboundCall report (OutboundCalls pending) socket call purpose store numbe
           launch = originate timing (callTelephony call) (accountStoreId store) socket ident number
       bracket_ start forget $ do
         report "outbound_call_started" ["call_id" .= ident]
-        dialled <- launch
-        result <- continue (completed ended) dialled
+        result <- runExceptT (ExceptT launch >>= lift . completed ended)
         let status = either failureCode callStatus result
             hasTranscript = either (const False) (not . T.null . callTranscript) result
         report "outbound_call_finished" ["call_id" .= ident, "status" .= status, "has_transcript" .= hasTranscript]
@@ -75,8 +75,8 @@ placeOutboundCall report (OutboundCalls pending) socket call purpose store numbe
     completed ended "answered" = do
       let missing = CallReport "audio_unavailable" ""
       outcome <- within (failure "outbound_audio_unavailable") (secondsToMicros (audioSeconds timing)) (Right <$> atomically (takeTMVar ended))
-      pure (Right (fromRight missing outcome))
-    completed _ status = pure (Right (CallReport status ""))
+      pure (fromRight missing outcome)
+    completed _ status = pure (CallReport status "")
     timing = outboundRules (callRules call)
 
 originate :: OutboundRules -> TelephonyConfig -> Text -> Text -> Text -> Text -> IO (Result Text)
@@ -117,16 +117,15 @@ conversation call cfg ending closed client = do
   let observe event = atomically (modifyTVar' transcript (addDelta event)) >> closed event
       media = (socketMedia (socketRules (callRules call)) client (const (pure ())) observe)
         {installControls = atomically . writeTVar controls . Just}
-      execute "end_call" args request = do
-        installed <- readTVarIO controls
-        let ready = maybe (Left (failure "end_call_unavailable")) Right installed
-            end current = continue (finish current request) (parseEndReason args)
-            finish current key = executeEndCall ending (snapshot current key) (effects current)
-            snapshot current key = EndContext True False False False <$> hasPendingTools current key
-            effects current = EndEffects (farewell current) (finishCall media) (stopSession current)
-            farewell current line completion =
+      execute "end_call" args request = runExceptT $ do
+        installed <- lift (readTVarIO controls)
+        current <- except (orFailure "end_call_unavailable" installed)
+        reason <- except (parseEndReason args)
+        let snapshot = EndContext True False False False <$> hasPendingTools current request
+            effects = EndEffects farewell (finishCall media) (stopSession current)
+            farewell line completion =
               playAnnouncement current (announcementConfig call line) completion (ownerQuietMicros (callRules call)) False
-        continue end ready
+        ExceptT (executeEndCall ending snapshot effects reason)
       execute _ _ _ = pure (Left (failure "tool_unavailable"))
       live = runLiveSession cfg execute media
   result <- within (failure "outbound_conversation_timeout") (secondsToMicros (conversationSeconds (outboundRules (callRules call)))) live

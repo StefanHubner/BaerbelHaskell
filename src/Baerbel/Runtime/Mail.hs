@@ -6,7 +6,7 @@ import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Core.JSON (decodeValue)
 import Baerbel.Core.Mail
 import Baerbel.Core.MailConfig (MailConfig(..))
-import Baerbel.Runtime.Effects (continue, within)
+import Baerbel.Runtime.Effects (within)
 import Baerbel.Runtime.HTTP (newRawSender)
 import Baerbel.Runtime.InboundMime (TextPart(PlainText), withMimeReader)
 import Baerbel.Runtime.Logging (Report)
@@ -20,7 +20,9 @@ import Baerbel.Runtime.Store.Database (AccountStore(..), Database)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (atomically, modifyTVar', newTQueueIO, newTVarIO, readTQueue, stateTVar, writeTQueue)
-import Control.Monad (forever)
+import Control.Monad (forever, unless)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import Data.Aeson (FromJSON(..), Value, object, withObject, (.:), (.:?), (.!=), (.=))
 import Data.ByteString (ByteString)
 import Data.Text (Text)
@@ -57,29 +59,30 @@ withMail (Just conf) database report place callFor contacts action = withMimeRea
       let command = phoneCommand callFor contacts domain limit report send aws place now task
       result <- within (failure "phone_task_deadline") (secondsToMicros phoneLimit) command
       either (\err -> report "phone_task_failed" ["error" .= failureCode err]) (const (report "phone_task_finished" [])) result
-    pruneAndPoll aws send parse = do
-      now <- getCurrentTime
-      pruned <- pruneMail database now
-      let index time message = do
-            indexed <- indexMail database domain time message
-            dispatched <- continue (dispatch time message) indexed
-            continue (\count -> fmap (fmap (const count)) (forwardMail aws parse message)) dispatched
-          dispatch time message count
-            | count == 0 = pure (Right count)
-            | otherwise = do
-                let command = emailCommand callFor contacts database domain limit report send aws place parse time message
-                    deadline = failure "mail_task_deadline"
-                fmap (fmap (const count)) (within deadline (secondsToMicros taskLimit) command)
-      continue (const (pollMail aws bucket index report)) pruned
+    pruneAndPoll aws send parse = runExceptT $ do
+      now <- lift getCurrentTime
+      ExceptT (pruneMail database now)
+      ExceptT (pollMail aws bucket index report)
+      where
+        deadline = failure "mail_task_deadline"
+        index time message = runExceptT $ do
+          count <- ExceptT (indexMail database domain time message)
+          unless (count == 0) (dispatch time message)
+          ExceptT (forwardMail aws parse message)
+          pure count
+        dispatch time message = do
+          let command = emailCommand callFor contacts database domain limit report send aws place parse time message
+          ExceptT (within deadline (secondsToMicros taskLimit) command)
     -- Mail to a forwarded username goes on as text to the forwarding address,
     -- sent from the first forwarded address it was written to.
     forwardMail aws parse message = case forwardedPrefixes names domain message of
       [] -> pure (Right ())
-      alias : _ -> do
-        raw <- fetchMail aws (mailKey message)
-        text <- continue (messageText parse) raw
-        sent <- continue (submitMail aws (forwardSender domain alias message) . forwardDraft target message) text
-        continue (const (report "mail_forwarded" [] >> pure (Right ()))) sent
+      alias : _ -> runExceptT $ do
+        raw <- ExceptT (fetchMail aws (mailKey message))
+        text <- ExceptT (messageText parse raw)
+        let draft = forwardDraft target message text
+        _ <- ExceptT (submitMail aws (forwardSender domain alias message) draft)
+        lift (report "mail_forwarded" [])
     stopped err = report "mail_worker_unavailable" ["error" .= failureCode err] >> action Nothing
     logFailure err = report "mail_worker_retry" ["error" .= failureCode err]
 
@@ -97,23 +100,19 @@ runMailWorker poll wait report = next 1
           next slower
 
 pollMail :: MailAWS -> Text -> (UTCTime -> Notification -> IO (Result Int)) -> Report -> IO (Result ())
-pollMail aws bucket index report = receiveMail aws >>= continue each
+pollMail aws bucket index report = runExceptT (ExceptT (receiveMail aws) >>= mapM_ handle)
   where
-    each [] = pure (Right ())
-    each (message : rest) = do
-      processed <- process message
-      saved <- continue (acknowledge message) processed
-      continue (const (each rest)) saved
-    acknowledge message outcome = do
-      ack <- acknowledgeMail aws (queueReceipt message)
-      continue (const (logOutcome outcome >> pure (Right ()))) ack
+    handle message = do
+      outcome <- process message
+      ExceptT (acknowledgeMail aws (queueReceipt message))
+      lift (logOutcome outcome)
     logOutcome Nothing = report "mail_notification_rejected" []
     logOutcome (Just accounts) = report "mail_notification_indexed" ["matched_accounts" .= accounts]
     process message = case notification bucket (queueBody message) of
-      Left _ -> pure (Right Nothing)
+      Left _ -> pure Nothing
       Right mail -> do
-        now <- getCurrentTime
-        fmap (fmap Just) (index now mail)
+        now <- lift getCurrentTime
+        Just <$> ExceptT (index now mail)
 
 ownerMailTools :: Mail -> AccountStore -> IO (Execute, Value -> IO (), Text -> Text -> IO ())
 ownerMailTools mail store = do
@@ -145,46 +144,42 @@ instance FromJSON ReadArgs where
   parseJSON = withObject "mail read" (fmap ReadArgs . (.: "reference"))
 
 ownerTool :: Mail -> AccountStore -> (Text -> IO Bool) -> Execute
-ownerTool mail store consume name args ident = case name of
-  "mail_address" -> fmap (fmap address) (mailPrefix store)
-  "mail_list" -> withAddress $ do
-    now <- getCurrentTime
-    fmap (fmap summaries) (listMail store now)
-  "mail_read" -> withAddress (continue readMessage (decodeValue "mail_reference_invalid" args))
-  "mail_send" -> continue send (decodeValue "mail_draft_invalid" args)
-  "task_delegate" -> continue delegate (decodeValue "task_invalid" args)
-  _ -> pure (Left (failure "tool_unavailable"))
+ownerTool mail store consume name args ident = runExceptT $ case name of
+  "mail_address" -> address <$> ExceptT (mailPrefix store)
+  "mail_list" -> addressed >> list
+  "mail_read" -> addressed >> except (decodeValue "mail_reference_invalid" args) >>= readMessage
+  "mail_send" -> except (decodeValue "mail_draft_invalid" args) >>= send
+  "task_delegate" -> except (decodeValue "task_invalid" args) >>= delegate
+  _ -> except (Left (failure "tool_unavailable"))
   where
+    addressed = ExceptT (mailPrefix store)
+    instructed quote = do
+      allowed <- lift (consume quote)
+      unless allowed (except (Left (failure "mail_owner_instruction_required")))
     delegate (TaskArgs quote task channel) = do
-      allowed <- consume quote
-      if allowed
-        then mailDelegate mail (PhoneTask store ident (T.take 2000 task) channel) >> pure (Right (result ["queued" .= True]))
-        else pure (Left (failure "mail_owner_instruction_required"))
-    withAddress action = mailPrefix store >>= continue (const action)
+      instructed quote
+      lift (mailDelegate mail (PhoneTask store ident (T.take 2000 task) channel))
+      pure (result ["queued" .= True])
     address prefix = result ["address" .= emailAddress (mailDomain mail) prefix]
-    summaries messages = result ["messages" .= map mailSummary messages]
+    list = do
+      now <- lift getCurrentTime
+      messages <- ExceptT (listMail store now)
+      pure (result ["messages" .= map mailSummary messages])
     readMessage (ReadArgs ref) = do
-      now <- getCurrentTime
-      located <- mailObject store now ref
-      continue readObject located
-    readObject (bucket, key)
-      | bucket == mailConfigBucket mail = do
-          raw <- fetchMail (mailAPI mail) key
-          text <- continue (parseMIME mail) raw
-          pure (fmap (\body -> result ["untrusted_plain_text" .= body]) text)
-      | otherwise = pure (Left (failure "mail_message_unavailable"))
+      now <- lift getCurrentTime
+      (bucket, key) <- ExceptT (mailObject store now ref)
+      unless (bucket == mailConfigBucket mail) (except (Left (failure "mail_message_unavailable")))
+      raw <- ExceptT (fetchMail (mailAPI mail) key)
+      body <- ExceptT (parseMIME mail raw)
+      pure (result ["untrusted_plain_text" .= body])
     send (SendArgs quote draft) = do
-      allowed <- consume quote
-      if allowed then submit draft else pure (Left (failure "mail_owner_instruction_required"))
-    submit draft = do
-      now <- getCurrentTime
-      sent <- sendFromOwner (mailAPI mail) (mailDomain mail) (mailDailyLimit mail) store now ident draft
-      pure (fmap (\message -> result ["accepted_by_ses" .= True, "message_id" .= message]) sent)
+      instructed quote
+      now <- lift getCurrentTime
+      message <- ExceptT (sendFromOwner (mailAPI mail) (mailDomain mail) (mailDailyLimit mail) store now ident draft)
+      pure (result ["accepted_by_ses" .= True, "message_id" .= message])
     result fields = object (("status" .= ("ok" :: Text)) : fields)
 
 sendFromOwner :: MailAWS -> Text -> Int -> AccountStore -> UTCTime -> Text -> Draft -> IO (Result Text)
-sendFromOwner aws domain limit store now ident draft = do
-  reserved <- reserveMail store limit now ident
-  continue send reserved
-  where
-    send prefix = submitMail aws (baerbelSender domain prefix) draft
+sendFromOwner aws domain limit store now ident draft = runExceptT $ do
+  prefix <- ExceptT (reserveMail store limit now ident)
+  ExceptT (submitMail aws (baerbelSender domain prefix) draft)

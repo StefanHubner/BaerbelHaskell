@@ -4,7 +4,6 @@ module Baerbel.Runtime.HTTP
 
 import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.Error ( Failure(..), Result, failure )
-import Baerbel.Runtime.Effects ( continue, mapResult )
 import Control.Exception ( try )
 import Data.Aeson ( Value(..), encode )
 import Data.Bifunctor ( first )
@@ -20,6 +19,7 @@ import Baerbel.Core.HTTP as Core
       responseStatusResult,
       decodeBody,
       jsonObject )
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import qualified Data.ByteString as BS ( concat, length, null )
 import qualified Data.CaseInsensitive as CI ( CI(original), mk )
 import qualified Network.HTTP.Client as HTTP
@@ -47,7 +47,7 @@ type RawSend = Request -> IO (Result Response)
 type Send = Request -> IO (Result Value)
 
 requestJSON :: Send -> Request -> (Value -> Result a) -> IO (Result a)
-requestJSON sender request parse = mapResult parse (sender request)
+requestJSON sender request parse = (>>= parse) <$> sender request
 
 newSender :: IO Send
 newSender = newSenderWith (const Nothing)
@@ -74,11 +74,10 @@ sendWith mutation manager spec = withResponse uncertain manager spec consumeJSON
   where
   policy = mutation spec
   uncertain = isJust policy
-  consumeJSON response = continue readJSON checked
-    where
-    checked = responseStatusResult (fromMaybe (const False) policy) (statusCode (HTTP.responseStatus response))
-    body = readBounded (requestLimit spec) (HTTP.responseBody response)
-    readJSON () = first mark <$> mapResult decodeBody body
+  consumeJSON response = runExceptT $ do
+    except (responseStatusResult (fromMaybe (const False) policy) (statusCode (HTTP.responseStatus response)))
+    body <- ExceptT (first mark <$> readBounded (requestLimit spec) (HTTP.responseBody response))
+    except (first mark (decodeBody body))
   mark err = err {failureUncertain = uncertain}
 
 rawSend :: HTTP.Manager -> RawSend
@@ -87,7 +86,7 @@ rawSend manager spec = withResponse True manager spec readRaw
   readRaw response = readResponse response <$> readBounded (requestLimit spec) (HTTP.responseBody response)
 
 withResponse :: Bool -> HTTP.Manager -> Request -> (HTTP.Response HTTP.BodyReader -> IO (Result a)) -> IO (Result a)
-withResponse uncertain manager spec consumeResponse = continue exchange (prepare spec)
+withResponse uncertain manager spec consumeResponse = runExceptT (except (prepare spec) >>= ExceptT . exchange)
   where
   exchange request = do
     outcome <- try (HTTP.withResponse request manager consumeResponse)
@@ -134,25 +133,18 @@ readResponse response body = Response status headers <$> body
   headers = map (first CI.original) (HTTP.responseHeaders response)
 
 readBounded :: Int -> HTTP.BodyReader -> IO (Result ByteString)
-readBounded limit reader = fmap (BS.concat . reverse <$>) (consume collect [] limit reader)
-  where collect chunks chunk = pure (Right (chunk : chunks))
-
-consume :: (a -> ByteString -> IO (Result a)) -> a -> Int -> HTTP.BodyReader -> IO (Result a)
-consume step state limit reader = HTTP.brRead reader >>= advance
+readBounded limit reader = collect limit []
   where
-  advance chunk
-    | BS.null chunk = pure (Right state)
-    | BS.length chunk > limit = pure (Left (failure "response_too_large"))
-    | otherwise = advanceState chunk
-  advanceState chunk = do
-    next <- step state chunk
-    let remaining = limit - BS.length chunk
-    continue (\value -> consume step value remaining reader) next
+  collect remaining chunks = HTTP.brRead reader >>= add remaining chunks
+  add remaining chunks chunk
+    | BS.null chunk = pure (Right (BS.concat (reverse chunks)))
+    | BS.length chunk > remaining = pure (Left (failure "response_too_large"))
+    | otherwise = do
+        let left = remaining - BS.length chunk
+        collect left (chunk : chunks)
 
 authenticated :: IO (Result Text) -> (Request -> IO (Result a)) -> Request -> IO (Result a)
-authenticated token base request = do
-  credential <- token
-  continue (base . authorize) credential
+authenticated token base request = runExceptT (ExceptT token >>= ExceptT . base . authorize)
   where
   authorize value = request
     { requestHeaders = ("Authorization", "Bearer " <> Text.encodeUtf8 value) : requestHeaders request }

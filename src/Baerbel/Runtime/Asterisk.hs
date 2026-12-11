@@ -2,17 +2,16 @@ module Baerbel.Runtime.Asterisk (InstallStatus(..), preview, install, restore, b
 
 import Baerbel.Core.Accounts (validId)
 import Baerbel.Core.Asterisk
-import Baerbel.Core.Error (Result, failure)
+import Baerbel.Core.Error (failure, orFailure, Result)
 import Baerbel.Core.PhoneNumber (CallingCodes, callingCode)
 import Baerbel.Core.Routing (isE164)
 import Baerbel.Runtime.Config (readConfig)
-import Baerbel.Runtime.Effects (continue, mapResult)
 import Baerbel.Runtime.Error (ioResult)
 import Baerbel.Runtime.Storage (atomicWrite)
 import Baerbel.Runtime.Store.Accounts (sipLines)
 import Baerbel.Runtime.Store.Database (withDatabase)
 import Control.Monad (filterM, unless, void, when)
-import Control.Monad.Trans.Except (ExceptT(..), except, runExceptT)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import qualified Data.ByteString as Bytes
 import qualified Data.ByteString.Char8 as Bytes8
 import Data.List (sort)
@@ -32,12 +31,12 @@ import System.Process (readProcessWithExitCode)
 
 -- The calling codes from the phone data, which ships next to the templates.
 readCallingCodes :: FilePath -> IO (Result CallingCodes)
-readCallingCodes templates = mapResult metadata (readConfig "phone_config" (replaceFileName templates "phone-numbers.json"))
-  where metadata = maybe (Left (failure "phone_config_invalid")) Right . Map.lookup ("metadata" :: Text)
+readCallingCodes templates = (>>= metadata) <$> readConfig "phone_config" (replaceFileName templates "phone-numbers.json")
+  where metadata = orFailure "phone_config_invalid" . Map.lookup ("metadata" :: Text)
 
 -- The schema ships next to the templates.
 readRoster :: CallingCodes -> Text -> FilePath -> IO (Result Roster)
-readRoster codes info templates = mapResult (buildRoster codes) (withDatabase info (replaceFileName templates "schema.sql") sipLines)
+readRoster codes info templates = (>>= buildRoster codes) <$> withDatabase info (replaceFileName templates "schema.sql") sipLines
 
 buildRoster :: CallingCodes -> ([(Text, Text, Text)], [(Text, Text, Maybe Text, Maybe Text, Maybe Text, Maybe Text)]) -> Result Roster
 buildRoster codes ([(number, user, secret)], dedicated) = Roster <$> sip codes number user secret <*> (Map.fromList <$> traverse row dedicated)
@@ -54,7 +53,7 @@ sip codes number user secret
   where singleLine value = not (Text.null value || Text.any (\char -> char == '\n' || char == '\r') value)
 
 readYaml :: Yaml.FromJSON a => FilePath -> IO (Result a)
-readYaml config = mapResult decode loaded
+readYaml config = (>>= decode) <$> loaded
   where
     loaded = ioResult "asterisk_yaml_unavailable" (Yaml.decodeFileEither config)
     decode = either (const (Left (failure "invalid_asterisk_yaml"))) Right
@@ -91,7 +90,7 @@ completePlan root files wire endpoints = do
       where new = Bytes8.pack (Text.unpack (wire name (Text.decodeLatin1 old)))
 
 preview :: FilePath -> String -> FilePath -> FilePath -> IO (Result ())
-preview config database templates destination = readPlan config database templates >>= continue (savePlan destination)
+preview config database templates destination = runExceptT (ExceptT (readPlan config database templates) >>= ExceptT . savePlan destination)
 
 savePlan :: FilePath -> Plan -> IO (Result ())
 savePlan destination plan = saveBytes destination (stagedFiles (planFiles plan) (planParents plan))
@@ -108,7 +107,7 @@ saveBytes folder files = runExceptT $ do
 data InstallStatus = Updated | Current
 
 install :: FilePath -> String -> FilePath -> FilePath -> IO (Result InstallStatus)
-install config database templates backup = readPlan config database templates >>= continue (applyPlan backup)
+install config database templates backup = runExceptT (ExceptT (readPlan config database templates) >>= ExceptT . applyPlan backup)
 
 applyPlan :: FilePath -> Plan -> IO (Result InstallStatus)
 applyPlan backup plan = runExceptT $ do
@@ -160,20 +159,19 @@ backupPaths root backup names parents = runExceptT $ do
 copyPresent :: FilePath -> FilePath -> [FilePath] -> IO (Result ())
 copyPresent from to paths = fmap sequence_ (traverse copy paths)
   where
-    copy name = do
+    copy name = runExceptT $ do
       let source = from </> name
-      exists <- ioResult "asterisk_backup_unavailable" (present source)
-      continue (transfer source) exists
-    transfer source True = command "cp" ["-a", "--", source, to]
-    transfer _ False = pure (Right ())
+      exists <- ExceptT (ioResult "asterisk_backup_unavailable" (present source))
+      when exists (ExceptT (command "cp" ["-a", "--", source, to]))
     present path = (||) <$> doesFileExist path <*> doesDirectoryExist path
 
 applyOrRestore :: FilePath -> Plan -> IO (Result ())
 applyOrRestore backup plan = do
-  result <- withSystemTempDirectory "baerbel-asterisk" (installFiles root files (planParents plan))
-  archived <- continue (const (removeOld root (Map.keys files))) result
-  finished <- continue (const (restart (planEndpoints plan))) archived
-  case finished of
+  result <- runExceptT $ do
+    ExceptT (withSystemTempDirectory "baerbel-asterisk" (installFiles root files (planParents plan)))
+    ExceptT (removeOld root (Map.keys files))
+    ExceptT (restart (planEndpoints plan))
+  case result of
     Right () -> pure (Right ())
     Left issue -> restore root backup >> pure (Left issue)
   where
@@ -206,6 +204,7 @@ restore root backup = runExceptT $ do
   ExceptT (ioResult "asterisk_restore_unavailable" (clearManaged root))
   ExceptT (copyPresent backup root paths)
   ExceptT (restart [])
+
 clearManaged :: FilePath -> IO ()
 clearManaged root = do
   let installed = root </> "phone-assistant"
@@ -213,7 +212,7 @@ clearManaged root = do
   when exists (removeDirectoryRecursive installed)
 
 idle :: IO (Result ())
-idle = mapResult check (run "asterisk" ["-rx", "core show channels concise"])
+idle = (>>= check) <$> run "asterisk" ["-rx", "core show channels concise"]
   where
     check output | null output = Right ()
                  | otherwise = Left (failure "asterisk_has_active_calls")
@@ -229,7 +228,7 @@ restart endpoints = runExceptT $ do
   except (checkIdentifierOrder identifiers)
 
 endpoint :: String -> IO (Result ())
-endpoint name = mapResult validate (run "asterisk" ["-rx", "pjsip show endpoint " <> name])
+endpoint name = (>>= validate) <$> run "asterisk" ["-rx", "pjsip show endpoint " <> name]
   where
     validate output = unless (any matches (lines output)) (Left (failure "asterisk_sip_endpoint_missing"))
     matches line = case words line of
@@ -246,7 +245,7 @@ command :: FilePath -> [String] -> IO (Result ())
 command file args = fmap void (run file args)
 
 run :: FilePath -> [String] -> IO (Result String)
-run file args = mapResult status (ioResult "asterisk_command_unavailable" (readProcessWithExitCode file args ""))
+run file args = (>>= status) <$> ioResult "asterisk_command_unavailable" (readProcessWithExitCode file args "")
   where
     status (ExitSuccess, output, _) = Right output
     status _ = Left (failure "asterisk_command_failed")

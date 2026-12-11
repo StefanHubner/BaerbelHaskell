@@ -7,11 +7,13 @@ import Baerbel.Core.MapTypes ( Place )
 import Baerbel.Core.Maps
 import Baerbel.Core.ProviderConfig ( MapsRules(..), RouteRules )
 import Baerbel.Runtime.Concurrent ( stateMVar )
-import Baerbel.Runtime.Effects ( continue )
+import Baerbel.Runtime.Effects (Run)
 import Baerbel.Runtime.HTTP ( Send, requestJSON )
 import Baerbel.Runtime.MapsRoute ( route )
 import Baerbel.Runtime.Provider ( Execute )
 import Control.Concurrent.MVar ( MVar, newMVar, readMVar )
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import Crypto.Random ( getRandomBytes )
 import Data.Aeson hiding (Result)
 import Data.ByteString ( ByteString )
@@ -32,10 +34,11 @@ lookupArea rules redact send state text = do
   current <- readMVar state
   case Map.lookup key (fst (storedAreas current)) of
     Just value -> pure (Right (ResolvedArea value))
-    Nothing -> do
+    Nothing -> runExceptT $ do
       let request = geocodeRequest rules text
-      response <- requestJSON send request geocode
-      continue remember (response >>= resolveArea rules redact)
+      response <- ExceptT (requestJSON send request geocode)
+      area <- except (resolveArea rules redact response)
+      ExceptT (remember area)
   where
     key = Text.toCaseFold text
     remember result@(ResolvedArea value) = stateMVar state (cacheArea rules key value result)
@@ -45,24 +48,22 @@ findPlace :: MapsRules -> (Text -> Text) -> Send -> Places -> FindArgs -> IO (Re
 findPlace rules redact send places args = case planFind rules args of
   Left issue -> pure (Left issue)
   Right (FindContext result) -> pure (Right (toJSON result))
-  Right (FindQuery area query) -> do
-    found <- lookupArea rules redact send places area
-    continue (searchArea rules redact send places query) found
+  Right (FindQuery area query) -> runExceptT $ do
+    found <- ExceptT (lookupArea rules redact send places area)
+    ExceptT (searchArea rules redact send places query found)
 
 searchArea :: MapsRules -> (Text -> Text) -> Send -> Places -> Text -> AreaResolution -> IO (Result Value)
 searchArea rules _ _ _ _ (AreaChoices candidates) = pure (Right (toJSON result))
   where result = NeedsContext "error" "needs_context" (mapsAreaPrompt rules) (Just candidates)
-searchArea rules redact send places query (ResolvedArea area) = do
-  let request = searchRequest rules query area
-  response <- requestJSON send request (decodeValue "maps_invalid_place_response")
-  continue resolve (response >>= placeCandidates rules redact)
+searchArea rules redact send places query (ResolvedArea area) = runExceptT $ do
+  response <- ExceptT (requestJSON send request (decodeValue "maps_invalid_place_response"))
+  found <- except (placeCandidates rules redact response)
+  candidates <- maybe geocoded pure found
+  ExceptT (savePlaces rules redact places area candidates)
   where
-    resolve Nothing = do
-      let request = geocodeRequest rules query
-      fallback <- requestJSON send request geocode
-      continue save (fallback >>= geocodeCandidates rules redact)
-    resolve (Just candidates) = save candidates
-    save = savePlaces rules redact places area
+    request = searchRequest rules query area
+    fallback = geocodeRequest rules query
+    geocoded = ExceptT (requestJSON send fallback geocode) >>= except . geocodeCandidates rules redact
 
 savePlaces :: MapsRules -> (Text -> Text) -> Places -> Geocode -> (Bool, [(Place, Candidate)]) -> IO (Result Value)
 savePlaces rules redact places area (more, candidates) = do
@@ -75,27 +76,28 @@ maps rules routeRules redact send elevation clock = do
   pure (execute rules routeRules redact (apiSend rules send) elevation clock places)
 
 execute :: MapsRules -> RouteRules -> (Text -> Text) -> Send -> Bool -> IO UTCTime -> Places -> Execute
-execute rules routeRules redact send elevation clock places name arguments _ = case name of
-  "maps_find_place" -> continue (findPlace rules redact send places) (decodeValue "maps_invalid_arguments" arguments)
-  "maps_place_details" -> continue details (decodeValue "maps_invalid_arguments" arguments)
-  "maps_route" -> continue directions (decodeValue "maps_invalid_arguments" arguments)
-  _ -> pure (Left (failure "maps_unsupported_tool"))
+execute rules routeRules redact send elevation clock places name arguments _ = runExceptT $ case name of
+  "maps_find_place" -> decoded >>= ExceptT . findPlace rules redact send places
+  "maps_place_details" -> decoded >>= details
+  "maps_route" -> decoded >>= directions
+  _ -> except (Left (failure "maps_unsupported_tool"))
   where
+    decoded :: FromJSON a => Run a
+    decoded = except (decodeValue "maps_invalid_arguments" arguments)
+    resolved reference = do
+      known <- lift (fst . storedPlaces <$> readMVar places)
+      except (resolvePlace known reference)
     details args = do
-      known <- fmap (fst . storedPlaces) (readMVar places)
-      let place = resolvePlace known (detailsPlaceRef args)
-      continue (retrieve (detailsPlaceRef args)) place
-    retrieve reference place = do
+      let reference = detailsPlaceRef args
+      place <- resolved reference
       let request = detailsRequest rules place
-      response <- requestJSON send request (decodeValue "maps_invalid_place_response")
-      now <- clock
-      pure (response >>= placeDetails rules redact now reference place)
+      response <- ExceptT (requestJSON send request (decodeValue "maps_invalid_place_response"))
+      now <- lift clock
+      except (placeDetails rules redact now reference place response)
     directions args = do
-      known <- fmap (fst . storedPlaces) (readMVar places)
-      let origin = resolvePlace known (routeOriginRef args)
-          destination = resolvePlace known (routeDestinationRef args)
-          resolved = (,) <$> origin <*> destination
-      continue (uncurry (route routeRules send elevation)) resolved
+      origin <- resolved (routeOriginRef args)
+      destination <- resolved (routeDestinationRef args)
+      ExceptT (route routeRules send elevation origin destination)
 
 
 apiSend :: MapsRules -> Send -> Send

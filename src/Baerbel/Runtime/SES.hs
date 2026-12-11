@@ -1,6 +1,6 @@
 module Baerbel.Runtime.SES (sendEmail, deliverEmail) where
 
-import Baerbel.Core.Error (Failure(..), Result, failure)
+import Baerbel.Core.Error (failure, Failure(..), orFailure, Result)
 import Baerbel.Core.HTTP (Response(..), decodeBody)
 import Baerbel.Core.JSON (textField)
 import Baerbel.Core.Mail (Draft(..))
@@ -31,7 +31,7 @@ deliverEmail deliver region auth sender draft = do
             Right ident -> Right ident
       | responseStatus response >= 500 = uncertain
       | otherwise = Left (rejection response)
-    messageId value = maybe (Left (failure "ses_response_invalid")) Right (textField "MessageId" value)
+    messageId value = orFailure "ses_response_invalid" (textField "MessageId" value)
 
 rejection :: Response -> Failure
 rejection response

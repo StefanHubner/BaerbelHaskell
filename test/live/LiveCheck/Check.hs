@@ -1,5 +1,5 @@
 module LiveCheck.Check
-  ( CheckResult(..), check, skip, ensure, metered, measured, emit, successful ) where
+  ( CheckResult(..), check, continue, skip, ensure, metered, measured, emit, successful ) where
 
 import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Core.JSON (jsonOptions)
@@ -25,6 +25,9 @@ check name action = do
   let report = outcome name seconds result
   emit report
   pure report
+
+continue :: (a -> IO (Result b)) -> Result a -> IO (Result b)
+continue = either (pure . Left)
 
 measured :: IO (Result a) -> IO (Double, Result a)
 measured action = do

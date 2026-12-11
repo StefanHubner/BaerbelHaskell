@@ -5,7 +5,6 @@ import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.HTTP (Request(..), Response(..), responseStatusResult)
 import Baerbel.Core.JSON (jsonOptions)
 import Baerbel.Core.Provider (post)
-import Baerbel.Runtime.Effects (continue)
 import Baerbel.Runtime.HTTP (RawSend)
 import Baerbel.Runtime.Speech (resample, withResampler)
 import Data.Aeson (ToJSON(..), genericToJSON)
@@ -15,6 +14,7 @@ import GHC.Generics (Generic)
 import LiveCheck.Config (SpeechSettings(..))
 import qualified Data.Text.Encoding as Text
 import qualified Data.ByteString as Bytes
+import LiveCheck.Check (continue)
 
 type Speech = Text -> IO (Result ByteString)
 

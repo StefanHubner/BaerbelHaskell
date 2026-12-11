@@ -28,8 +28,8 @@ import System.Posix.IO
 import System.Posix.Unistd ( fileSynchronise )
 import System.Posix.User ( getEffectiveUserID )
 import qualified Data.ByteString as Bytes ( ByteString, hPut )
-import qualified Baerbel.Runtime.Effects as Effects
-    ( continue, attempt )
+import qualified Baerbel.Runtime.Effects as Effects (attempt)
+import Control.Monad.Trans.Except (ExceptT(..), runExceptT)
 
 privateFile :: FilePath -> IO (Result ())
 privateFile path = Effects.attempt "private_file_unavailable" prepare
@@ -50,19 +50,18 @@ privateDirectory path = do
   unless exists (createDirectoryIfMissing True path >> setFileMode path 0o700)
 
 atomicWrite :: FilePath -> Bytes.ByteString -> IO (Result ())
-atomicWrite path content = do
-  created <- ioResult "storage_unavailable" (openBinaryTempFile parent ".baerbel-")
-  Effects.continue write created
+atomicWrite path content = runExceptT (ExceptT create >>= ExceptT . write)
   where
+  create = ioResult "storage_unavailable" (openBinaryTempFile parent ".baerbel-")
   parent = takeDirectory path
   write (temporary, handle) = finally (prepare temporary handle) (cleanup temporary handle)
   cleanup temporary handle = do
     _ <- ioResult "cleanup_failed" (hClose handle)
     _ <- ioResult "cleanup_failed" (removeFile temporary)
     pure ()
-  prepare temporary handle = do
-    ready <- ioResult "storage_unavailable" (flush temporary handle)
-    Effects.continue (const (commit temporary)) ready
+  prepare temporary handle = runExceptT $ do
+    ExceptT (ioResult "storage_unavailable" (flush temporary handle))
+    ExceptT (commit temporary)
   flush temporary handle = do
     setFileMode temporary 0o600
     Bytes.hPut handle content

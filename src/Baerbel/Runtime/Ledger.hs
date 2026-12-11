@@ -5,6 +5,7 @@ import Baerbel.Core.Ledger ( resolve, failureValue, fingerprint )
 import Baerbel.Runtime.Error ( Result, Failure(Failure) )
 import Baerbel.Runtime.Store.Database ( AccountStore )
 import Baerbel.Runtime.Store.Receipts ( readDelivery, reserveDelivery, writeDelivery )
+import Control.Monad.Trans.Except (ExceptT(..), runExceptT)
 import Data.Aeson ( Value )
 import Data.Text ( Text )
 import qualified Data.Text.Encoding ( decodeUtf8 )
@@ -16,12 +17,9 @@ accountLedger :: AccountStore -> Text -> Ledger
 accountLedger = Ledger
 
 durable :: Ledger -> Text -> Text -> Value -> IO (Result Value) -> IO (Result Value)
-durable ledger ident name arguments operation = do
-  reserved <- reserve ledger ident name arguments
-  case reserved of
-    Left err -> pure (Left err)
-    Right (Just previous) -> pure (Right previous)
-    Right Nothing -> deliver ledger ident operation
+durable ledger ident name arguments operation = runExceptT $ do
+  previous <- ExceptT (reserve ledger ident name arguments)
+  maybe (ExceptT (deliver ledger ident operation)) pure previous
 
 deliver :: Ledger -> Text -> IO (Result Value) -> IO (Result Value)
 deliver ledger ident operation = do

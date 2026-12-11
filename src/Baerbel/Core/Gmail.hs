@@ -3,7 +3,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Baerbel.Core.Gmail where
 
-import Baerbel.Core.Error ( Failure(..), Result, failure )
+import Baerbel.Core.Error (failure, Failure(..), orFailure, Result)
 import Baerbel.Core.GoogleValidation
     ( address, identifier, textValue )
 import Baerbel.Core.HTTP ( Request(..) )
@@ -276,7 +276,7 @@ searchResult rules page items = do
   Right (toJSON (SearchResult "ok" items (length items) (isJust token) token (gmailSearchScope rules) True))
 
 internalDate :: Message -> Result Integer
-internalDate message = maybe (Left (failure "gmail_invalid_response")) Right (messageInternalDate message >>= readMaybe . Text.unpack)
+internalDate message = orFailure "gmail_invalid_response" (messageInternalDate message >>= readMaybe . Text.unpack)
 
 orderMessages :: [Message] -> Result [Message]
 orderMessages messages = map snd . sortOn (Down . fst) <$> traverse dated messages

@@ -7,7 +7,7 @@ import Baerbel.Core.Live (LiveConfig(..))
 import Baerbel.Core.Session (buildSessionWithProfile, liveConfiguration)
 import Baerbel.Core.Speech (audiblePCM, splitFrames)
 import Baerbel.Runtime.Concurrent (paceStream)
-import Baerbel.Runtime.Effects (continue, within)
+import Baerbel.Runtime.Effects (within)
 import Baerbel.Runtime.Live (Media(..), LiveControls(..), AudioDelivery(..), runLiveSession)
 import Baerbel.Runtime.Provider (Execute)
 import Control.Concurrent (threadDelay)
@@ -22,7 +22,7 @@ import Data.Text (Text)
 import Data.Time (UTCTime, getCurrentTime)
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
-import LiveCheck.Check (ensure, emit)
+import LiveCheck.Check (continue, emit, ensure)
 import LiveCheck.Conversation.Model
 import qualified Data.ByteString as Bytes
 

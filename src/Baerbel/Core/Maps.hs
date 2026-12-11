@@ -4,7 +4,7 @@
 module Baerbel.Core.Maps where
 
 import Baerbel.Core.Cache ( insertBounded )
-import Baerbel.Core.Error ( Result, failure )
+import Baerbel.Core.Error (failure, orFailure, Result)
 import Baerbel.Core.HTTP ( Request(..), Body(..) )
 import Baerbel.Core.JSON
     ( argumentOptions, camelOptions, jsonOptions, decodeValue )
@@ -294,7 +294,7 @@ canonical supplied = case Text.uncons value of
   where value = Text.filter (`notElem` (" ().-\t\r\n" :: String)) supplied
 
 resolvePlace :: Map Text Place -> Text -> Result Place
-resolvePlace known reference = maybe (Left (failure "maps_unknown_place_reference")) Right (Map.lookup reference known)
+resolvePlace known reference = orFailure "maps_unknown_place_reference" (Map.lookup reference known)
 
 
 data ApiEnvelope = ApiEnvelope {apiStatus :: Maybe Value, apiError :: Maybe Value} deriving (Generic)

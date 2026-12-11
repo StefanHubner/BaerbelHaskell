@@ -5,10 +5,9 @@ module Baerbel.Runtime.Authorize
 import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.Error ( Result, failure )
 import Baerbel.Core.JSON ( decodeBytes, encodeBytes )
-import Baerbel.Runtime.Effects
-    ( attempt, continue, mapResult, within )
+import Baerbel.Runtime.Effects (attempt, within)
 import Baerbel.Runtime.Error ( ioResult )
-import Baerbel.Runtime.HTTP ( Request, RawSend )
+import Baerbel.Runtime.HTTP (RawSend)
 import Baerbel.Runtime.Storage ( atomicWrite )
 import Control.Concurrent.Async ( race )
 import Control.Concurrent.STM
@@ -17,7 +16,6 @@ import Control.Exception
     ( bracket, bracketOnError, try, IOException )
 import Control.Monad ( (>=>), void, unless )
 import Crypto.Random ( getRandomBytes )
-import Data.Aeson ( Value )
 import Data.Bits ( (.&.) )
 import Data.Maybe ( fromMaybe )
 import Data.Text ( Text )
@@ -78,6 +76,8 @@ import Baerbel.Core.Authorize as Core
       consentResult,
       defaultTokenPath,
       parseOptions )
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import qualified Data.ByteString.Lazy as BL ( fromStrict )
 import qualified Data.ByteString as BS ( ByteString, readFile )
 import qualified Data.ByteString.Base64.URL as Base64
@@ -104,7 +104,7 @@ readClient rules path = do
   expanded <- expandPath path
   let readBytes = ioResult "authorization_client_unreadable" (BS.readFile expanded)
       decode = decodeBytes "authorization_client_invalid" >=> clientDocument rules
-  mapResult decode readBytes
+  (>>= decode) <$> readBytes
 
 randomText :: Int -> IO Text
 randomText count = T.decodeUtf8 . Base64.encodeUnpadded <$> (getRandomBytes count :: IO BS.ByteString)
@@ -132,10 +132,11 @@ prepareTokenPath raw = do
       inspectPath path parent
 
 inspectPath :: FilePath -> FilePath -> IO (Result FilePath)
-inspectPath path parent = do
-  metadata <- getSymbolicLinkStatus parent
-  owner <- getEffectiveUserID
-  continue (const (inspectToken path)) (privateDirectory owner metadata)
+inspectPath path parent = runExceptT $ do
+  metadata <- lift (getSymbolicLinkStatus parent)
+  owner <- lift getEffectiveUserID
+  except (privateDirectory owner metadata)
+  ExceptT (inspectToken path)
 
 privateDirectory :: UserID -> FileStatus -> Result ()
 privateDirectory owner metadata
@@ -160,13 +161,11 @@ expandPath ('~':'/':rest) = (</> rest) <$> getHomeDirectory
 expandPath path = pure path
 
 authorize :: AuthorizationRules -> ScopeGroups -> AuthorizationOptions -> DesktopClient -> AuthorizationEffects -> IO (Result ())
-authorize rules groups options client effects = continue prepare (selectedScopes groups options)
-  where
-    prepare :: [Text] -> IO (Result ())
-    prepare scopes = do
-      let path = fromMaybe (defaultTokenPath options) (authTokenFile options)
-      prepared <- prepareTokenPath path
-      continue (startAuthorization rules groups options client effects scopes) prepared
+authorize rules groups options client effects = runExceptT $ do
+  scopes <- except (selectedScopes groups options)
+  path <- ExceptT (prepareTokenPath selected)
+  ExceptT (startAuthorization rules groups options client effects scopes path)
+  where selected = fromMaybe (defaultTokenPath options) (authTokenFile options)
 
 startAuthorization :: AuthorizationRules -> ScopeGroups -> AuthorizationOptions -> DesktopClient -> AuthorizationEffects -> [Text] -> FilePath -> IO (Result ())
 startAuthorization rules groups options client effects scopes tokenPath = do
@@ -194,13 +193,13 @@ consent rules groups options client effects scopes tokenPath verifier state conn
     _ -> pure (Left (failure "authorization_callback_unavailable"))
   where
     consentAt :: Text -> IO (Result ())
-    consentAt redirect = do
+    consentAt redirect = runExceptT $ do
       let challenge = pkceChallenge verifier
           url = authorizationURL rules client scopes redirect state challenge
-      announceAuthorization effects (T.replace "{url}" url (message rules "openURL"))
-      unless (authNoBrowser options) (openAuthorizationBrowser effects url)
-      received <- awaitConsent rules options state connection
-      continue (exchangeAndSave rules groups client scopes verifier redirect effects tokenPath) received
+      lift (announceAuthorization effects (T.replace "{url}" url (message rules "openURL")))
+      lift (unless (authNoBrowser options) (openAuthorizationBrowser effects url))
+      received <- ExceptT (awaitConsent rules options state connection)
+      ExceptT (exchangeAndSave rules groups client scopes verifier redirect effects tokenPath received)
 
 awaitConsent :: AuthorizationRules -> AuthorizationOptions -> Text -> Socket -> IO (Result Text)
 awaitConsent rules options state connection = do
@@ -213,21 +212,12 @@ awaitConsent rules options state connection = do
   within deadline micros (consentResult <$> race server waitCode)
 
 exchangeAndSave :: AuthorizationRules -> ScopeGroups -> DesktopClient -> [Text] -> Text -> Text -> AuthorizationEffects -> FilePath -> Text -> IO (Result ())
-exchangeAndSave rules groups client scopes verifier redirect effects path code = continue exchange prepared
-  where
-    prepared = codeRequest rules groups client scopes code verifier redirect
-    exchange :: Request -> IO (Result ())
-    exchange request = do
-      response <- authorizationSend effects request
-      now <- authorizationClock effects
-      continue save (exchangeCode rules client scopes now response)
-    save :: Value -> IO (Result ())
-    save token = do
-      checked <- prepareTokenPath path
-      continue (const (persist token)) checked
-    persist :: Value -> IO (Result ())
-    persist token = do
-      result <- atomicWrite path (encodeBytes token <> "\n")
-      continue (const saved) result
-    saved :: IO (Result ())
-    saved = announceAuthorization effects (T.replace "{path}" (T.pack path) (message rules "saved")) >> pure (Right ())
+exchangeAndSave rules groups client scopes verifier redirect effects path code = runExceptT $ do
+  request <- except (codeRequest rules groups client scopes code verifier redirect)
+  response <- lift (authorizationSend effects request)
+  now <- lift (authorizationClock effects)
+  token <- except (exchangeCode rules client scopes now response)
+  _ <- ExceptT (prepareTokenPath path)
+  ExceptT (atomicWrite path (encodeBytes token <> "\n"))
+  lift (announceAuthorization effects saved)
+  where saved = T.replace "{path}" (T.pack path) (message rules "saved")

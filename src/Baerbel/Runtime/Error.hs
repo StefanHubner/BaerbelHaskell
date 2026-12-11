@@ -1,6 +1,6 @@
-module Baerbel.Runtime.Error (Failure (..), Result, failure, ioResult) where
+module Baerbel.Runtime.Error (Failure (..), Result, failure, orFailure, ioResult) where
 
-import Baerbel.Core.Error ( Result, Failure(..), failure )
+import Baerbel.Core.Error ( Result, Failure(..), failure, orFailure )
 import Control.Exception ( IOException, try )
 import Data.Text ( Text )
 

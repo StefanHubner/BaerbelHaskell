@@ -6,7 +6,7 @@ module Baerbel.Core.Incoming
 
 import qualified Baerbel.Core.JSON as JSON
 import Baerbel.Core.AMI (Channel(..), incomingEndpoint)
-import Baerbel.Core.Error (Result, failure)
+import Baerbel.Core.Error (failure, orFailure, Result)
 import Data.Aeson (Value(..), FromJSON(..), genericParseJSON)
 import Baerbel.Core.JSON (camelOptions)
 import GHC.Generics (Generic)
@@ -35,7 +35,7 @@ messageText limit multiline text = not (T.null (T.strip text))
       && not (ord char >= 0xd800 && ord char <= 0xdfff)
 
 textField :: Text -> KM.KeyMap Value -> Result Text
-textField key fields = maybe (Left (failure "invalid_screening_decision")) Right value
+textField key fields = orFailure "invalid_screening_decision" value
   where value = JSON.textField key (Object fields)
 
 optionalText :: Text -> Int -> KM.KeyMap Value -> Result Text

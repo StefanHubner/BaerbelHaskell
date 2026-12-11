@@ -50,7 +50,8 @@ import Data.Word ( Word64 )
 import GHC.Clock ( getMonotonicTimeNSec )
 import Network.Socket ( Socket )
 import System.Timeout ( timeout )
-import qualified Baerbel.Runtime.Effects as Effects
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 
 data IncomingServices = IncomingServices
   { lookupIncomingCaller :: Text -> IO (Maybe Text)
@@ -66,16 +67,16 @@ data IncomingScope = IncomingScope
 data Selected = Selected Decision (Maybe (Async Receipt))
 
 incomingSession :: Call -> IncomingServices -> Report -> Registry -> Handoffs -> Text -> Socket -> IO (Result ())
-incomingSession call services output registry handoffs identifier connection = do
-  claimed <- claimHandoff native handoffs identifier
+incomingSession call services output registry handoffs identifier connection = runExceptT $ do
+  claimed <- ExceptT (claimHandoff native handoffs identifier)
   let screen = withManaged registry identifier connection (bindSession call services output native handoffs identifier)
-  Effects.continue (maybe screen (playHandoff call connection)) claimed
+  ExceptT (maybe screen (playHandoff call connection) claimed)
   where native = callTelephony call
 
 bindSession :: Call -> IncomingServices -> Report -> TelephonyConfig -> Handoffs -> Text -> ManagedCall -> IO (Result ())
-bindSession call services output native handoffs identifier managed = do
-  opened <- openIncoming native handoffs identifier (pauseManaged managed)
-  Effects.continue run opened
+bindSession call services output native handoffs identifier managed = runExceptT $ do
+  control <- ExceptT (openIncoming native handoffs identifier (pauseManaged managed))
+  ExceptT (run control)
   where
     run :: IncomingControl -> IO (Result ())
     run control = boundSession call services output identifier control (managedMedia managed) `finally` closeIncoming control
@@ -147,9 +148,9 @@ screenUnknown scope started = do
     micros -> decideUnknown scope micros
 
 decideUnknown :: IncomingScope -> Int -> IO (Result ())
-decideUnknown scope micros = do
-  selected <- selectDecision scope micros (restrictedSettings (scopeCall scope) (scopeAllowsMessages scope) messageOnly)
-  Effects.continue (completeDecision scope) selected
+decideUnknown scope micros = runExceptT $ do
+  selected <- ExceptT (selectDecision scope micros (restrictedSettings (scopeCall scope) (scopeAllowsMessages scope) messageOnly))
+  ExceptT (completeDecision scope selected)
   where
     messageOnly :: Bool
     messageOnly = channelMessageOnly (incomingNativeChannel (scopeNative scope))
@@ -173,19 +174,15 @@ selectedResult (Just (Left (Left problem))) = Left problem
 selectedResult (Just (Left (Right ()))) = Left (failure "incoming_screening_ended_without_decision")
 
 submitDecision :: IncomingScope -> TMVar Selected -> Text -> Value -> IO (Result Value)
-submitDecision scope selected name arguments = do
-  previous <- atomically (tryReadTMVar selected)
+submitDecision scope selected name arguments = runExceptT $ do
+  previous <- lift (atomically (tryReadTMVar selected))
   let prior = fmap (\(Selected decision _) -> decision) previous
       messageOnly = channelMessageOnly (incomingNativeChannel (scopeNative scope))
-      evaluated = evaluateDecision (scopeAllowsMessages scope) messageOnly prior name arguments
-  Effects.continue submit evaluated
-  where
-    submit :: Decision -> IO (Result Value)
-    submit decision = do
-      delivery <- startDelivery scope decision
-      observeDecision scope decision
-      atomically (putTMVar selected (Selected decision delivery))
-      pure (Right (resultValue "decision_received"))
+  decision <- except (evaluateDecision (scopeAllowsMessages scope) messageOnly prior name arguments)
+  delivery <- lift (startDelivery scope decision)
+  lift (observeDecision scope decision)
+  lift (atomically (putTMVar selected (Selected decision delivery)))
+  pure (resultValue "decision_received")
 
 startDelivery :: IncomingScope -> Decision -> IO (Maybe (Async Receipt))
 startDelivery scope (LeaveMessage name body) = case incomingMessages (scopeServices scope) of

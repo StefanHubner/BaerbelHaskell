@@ -1,6 +1,6 @@
 module EffectsSpec (spec) where
 
-import Baerbel.Runtime.Effects (attempt, continue, runAll, withResult, within)
+import Baerbel.Runtime.Effects (attempt, runAll, withResult, within)
 import Baerbel.Core.Error (Failure(..), Result, failure)
 import Control.Concurrent.Async (withAsync, cancel, waitCatch)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
@@ -10,12 +10,6 @@ import Test.Hspec
 
 spec :: Spec
 spec = describe "shared execution boundaries" $ do
-  it "does not execute a continuation after failure" $ do
-    calls <- newIORef (0 :: Int)
-    let issue = Failure "unconfirmed_delivery" True
-        operation () = modifyIORef' calls (+ 1) >> pure (Right ())
-    continue operation (Left issue) `shouldReturn` Left issue
-    readIORef calls `shouldReturn` 0
   it "stops a sequence before later effects and retains uncertainty" $ do
     calls <- newIORef []
     let issue = Failure "unconfirmed_delivery" True

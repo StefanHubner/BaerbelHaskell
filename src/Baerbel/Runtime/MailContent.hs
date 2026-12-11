@@ -3,11 +3,9 @@ module Baerbel.Runtime.MailContent
   ( module Core, decodeWords, decodeCharset ) where
 
 import Baerbel.Core.Error ( Result, failure )
-import Baerbel.Runtime.Effects ( continue )
 import Baerbel.Runtime.Error ( ioResult )
 import Control.Exception ( evaluate, try )
-import Control.Monad.Trans.Except
-    ( ExceptT(..), except, runExceptT )
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import Data.ByteString ( ByteString )
 import Data.Either ( fromRight )
 import Data.Text ( Text )
@@ -31,6 +29,7 @@ import Baerbel.Core.MailContent as Core
       parseWord,
       decodeTransfer,
       quotedPrintable )
+import Control.Monad ((>=>))
 import qualified Data.ByteString as Bytes ( useAsCStringLen )
 import qualified GHC.Foreign as Foreign ( peekCStringLen )
 import qualified Data.Text.ICU.Convert as ICU ( open, toUnicode )
@@ -40,7 +39,7 @@ import qualified Data.Text.Encoding as Text ( decodeUtf8With )
 -- Fresh converters stay inside IO: ICU converters carry mutable decoding state.
 decodeCharset :: Text -> ByteString -> IO Text
 decodeCharset charset bytes = do
-  result <- continue decode (bodyDecoder charset bytes)
+  result <- runExceptT (except (bodyDecoder charset bytes) >>= ExceptT . decode)
   either (const (fallbackBody bytes)) pure result
 
 -- ICU groups malformed UTF-8 sequences differently from the lenient text decoder.
@@ -77,5 +76,5 @@ convertUnicode name bytes = do
 decodeWords :: Text -> IO (Result Text)
 decodeWords input = runExceptT $ do
   pieces <- except (parseWords input)
-  decoded <- traverse (ExceptT . continue decode . renderPiece) pieces
+  decoded <- traverse (except . renderPiece >=> ExceptT . decode) pieces
   pure (Text.concat decoded)

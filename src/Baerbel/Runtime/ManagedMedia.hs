@@ -36,6 +36,7 @@ import GHC.Clock ( getMonotonicTimeNSec )
 import Network.Socket ( Socket )
 import System.Timeout ( timeout )
 import qualified Baerbel.Runtime.Effects as Effects
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import qualified Data.Map.Strict as M
 
 data Attachment = Attachment { attachmentSocket :: Socket, attachmentSerial :: Int }
@@ -110,12 +111,10 @@ reattached now connection state
       stateEpoch = stateEpoch state + 1, stateDeadline = Nothing}
 
 withManaged :: Registry -> Text -> Socket -> (ManagedCall -> IO (Result ())) -> IO (Result ())
-withManaged registry identifier connection action = do
-  result <- register registry identifier connection
-  case result of
-    Left problem -> pure (Left problem)
-    Right (entry, True, _) -> withAsync (watchPause entry) (const (action (managed entry))) `finally` unregister registry identifier entry
-    Right (entry, False, serial) -> atomically (waitDetached entry serial) >> pure (Right ())
+withManaged registry identifier connection action = runExceptT (ExceptT (register registry identifier connection) >>= ExceptT . run)
+  where
+    run (entry, True, _) = withAsync (watchPause entry) (const (action (managed entry))) `finally` unregister registry identifier entry
+    run (entry, False, serial) = Right <$> atomically (waitDetached entry serial)
 
 unregister :: Registry -> Text -> Entry -> IO ()
 unregister (Registry _ _ registry) identifier entry = atomically $ do
@@ -227,9 +226,9 @@ attached state
   | otherwise = Right (Just (activeAttachment state))
 
 receive :: Entry -> IO (Result (Maybe ByteString))
-receive entry = do
-  attachment <- attached <$> readTVarIO (entryState entry)
-  Effects.continue (maybe (pure (Right Nothing)) (receiveFrom entry)) attachment
+receive entry = runExceptT $ do
+  attachment <- ExceptT (attached <$> readTVarIO (entryState entry))
+  ExceptT (maybe (pure (Right Nothing)) (receiveFrom entry) attachment)
 
 receiveFrom :: Entry -> Attachment -> IO (Result (Maybe ByteString))
 receiveFrom entry attachment = do
@@ -239,7 +238,7 @@ receiveFrom entry attachment = do
   let action
         | mediaEnded latest || attachmentSerial (activeAttachment latest) /= attachmentSerial attachment = Right ReceiveNext
         | otherwise = either (readPaused state latest) (const (Right ReceiveNext)) packet
-  Effects.continue perform action
+  runExceptT (except action >>= ExceptT . perform)
   where
     perform ReceiveNext = receive entry
     perform (AwaitResume epoch) = atomically (awaitEpoch entry epoch) >> receive entry

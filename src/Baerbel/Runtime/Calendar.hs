@@ -5,10 +5,12 @@ import Baerbel.Core.Calendar
 import Baerbel.Core.Error ( Result )
 import Baerbel.Core.JSON ( decodeValue )
 import Baerbel.Core.ProviderConfig ( CalendarRules(..) )
-import Baerbel.Runtime.Effects ( continue )
+import Baerbel.Runtime.Effects (Run)
 import Baerbel.Runtime.HTTP ( Send, requestJSON )
 import Baerbel.Runtime.Provider
     ( Existing, Durable, Execute, boundedMap )
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import Data.Aeson hiding (Result)
 import Data.Text ( Text )
 import Data.Time ( UTCTime )
@@ -50,33 +52,33 @@ scan rules send zones period query selection = do
       pure (scannedCalendar rules entry result)
 
 createEvent :: CalendarRules -> Send -> Durable -> Existing -> TimeZones -> Text -> CreateRequest -> IO (Result Value)
-createEvent rules send durable existing zones requestId request = do
-  previous <- existing requestId "calendar_create" normalized
-  continue (maybe create (pure . Right)) previous
+createEvent rules send durable existing zones requestId request = runExceptT $ do
+  previous <- ExceptT (existing requestId "calendar_create" normalized)
+  maybe create pure previous
   where
     args = createArguments request
     normalized = toJSON args
     resource = creationResource rules requestId args
-    commit = durable requestId "calendar_create" normalized operation
-    create :: IO (Result Value)
+    commit = ExceptT (durable requestId "calendar_create" normalized operation)
+    create :: Run Value
     create
       | createAllowConflicts args = commit
       | otherwise = checkConflicts
-    checkConflicts :: IO (Result Value)
+    checkConflicts :: Run Value
     checkConflicts = do
-      result <- scan rules send zones (createPeriod request) "" ""
-      maybe commit (pure . Right) (conflictResult rules result)
+      result <- lift (scan rules send zones (createPeriod request) "" "")
+      maybe commit pure (conflictResult rules result)
     operation = do
       let wire = creationRequest rules resource
       requestJSON send wire (creationReceipt rules zones (createPeriod request) resource)
 
 calendar :: CalendarRules -> Send -> Durable -> Existing -> TimeZones -> Execute
-calendar rules send durable existing zones name arguments requestId = continue execute prepared
+calendar rules send durable existing zones name arguments requestId = runExceptT (except prepared >>= execute)
   where
     prepared = prepareCommand rules zones name arguments
-    execute :: CalendarCommand -> IO (Result Value)
+    execute :: CalendarCommand -> Run Value
     execute (ReadAgenda request) = do
       let args = agendaArguments request
-      result <- scan rules send zones (agendaPeriod request) (searchQuery args) (searchCalendar args)
-      pure (Right (agenda rules request result))
-    execute (CreateEvent request) = createEvent rules send durable existing zones requestId request
+      result <- lift (scan rules send zones (agendaPeriod request) (searchQuery args) (searchCalendar args))
+      pure (agenda rules request result)
+    execute (CreateEvent request) = ExceptT (createEvent rules send durable existing zones requestId request)

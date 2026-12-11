@@ -4,7 +4,7 @@ module Baerbel.Runtime.Store.Accounts
   , removeGoogleConnection, accountMemory, saveOutboundSip, outboundOwnerName, sipLines ) where
 
 import Baerbel.Core.Accounts (Account(..), Plan(..))
-import Baerbel.Core.Error (Result, failure)
+import Baerbel.Core.Error (failure, orFailure, Result)
 import Baerbel.Core.OAuth (Credentials(..))
 import Baerbel.Core.Profile (ProfileState(..))
 import Baerbel.Core.Store (StoreRules, saveContent)
@@ -59,7 +59,7 @@ readAccounts database = join <$> transact "user_database_unavailable" database r
       pure (Map.fromList <$> traverse (account values) users)
 
 account :: Map Text (Map Text Text) -> (UserT Identity, Bool, Maybe Text) -> Result (Text, Account)
-account settings (user, enterprise, line) = build <$> plan <*> maybe (Left (failure "account_line_required")) Right line
+account settings (user, enterprise, line) = build <$> plan <*> orFailure "account_line_required" line
   where
     ident = userId user
     values = Map.insert "PHONE_ASSISTANT_PRIVATE_PIN_HASH" (userPinHash user) (Map.findWithDefault Map.empty ident settings)

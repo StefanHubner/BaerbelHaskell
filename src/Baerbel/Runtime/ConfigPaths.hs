@@ -2,19 +2,20 @@ module Baerbel.Runtime.ConfigPaths (validatePaths) where
 
 import Baerbel.Core.Config ( Settings )
 import Baerbel.Core.ConfigPaths ( PathCheck(checkDistinct, checkFile), preparePaths, pathResult )
-import Baerbel.Runtime.Error ( Result, ioResult )
+import Baerbel.Runtime.Effects (attempt)
+import Baerbel.Runtime.Error (Result)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import System.Directory
     ( canonicalizePath, doesFileExist, getHomeDirectory )
-import qualified Baerbel.Runtime.Effects as Effects ( continue )
 
 validatePaths :: FilePath -> FilePath -> Settings -> IO (Result Settings)
-validatePaths globalPath userPath settings = do
-  home <- getHomeDirectory
-  Effects.continue inspect (preparePaths globalPath userPath home settings)
-  where
-    inspect (prepared, checks) = do
-      result <- ioResult "configuration_path_unavailable" (traverse (Effects.continue inspectPath) checks)
-      pure (prepared <$ (result >>= sequence_))
+validatePaths globalPath userPath settings = runExceptT $ do
+  home <- lift getHomeDirectory
+  (prepared, checks) <- except (preparePaths globalPath userPath home settings)
+  ExceptT (attempt "configuration_path_unavailable" (runExceptT (mapM_ inspect checks)))
+  pure prepared
+  where inspect check = except check >>= ExceptT . inspectPath
 
 inspectPath :: PathCheck -> IO (Result ())
 inspectPath check = do

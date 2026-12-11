@@ -5,8 +5,9 @@ import Baerbel.Core.Cache
 import Baerbel.Runtime.Concurrent ( stateMVar )
 import Baerbel.Runtime.Error ( Result )
 import Control.Concurrent.MVar ( MVar, modifyMVar, newMVar )
-import qualified Baerbel.Runtime.Effects as Effects
-    ( continue, monotonicSeconds )
+import qualified Baerbel.Runtime.Effects as Effects (monotonicSeconds)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (ExceptT(..), runExceptT)
 import qualified Data.Map.Strict as Map ( empty )
 
 memoize :: Ord key => Int -> Double -> (query -> key) -> (query -> IO (Result a)) -> IO (query -> IO (Result a))
@@ -22,11 +23,10 @@ cachedRequest state capacity ttl keyOf operation query = do
   maybe (loadEntry state capacity key (operation query)) (pure . Right) cached
 
 loadEntry :: Ord key => MVar (Cache key a) -> Int -> key -> IO (Result a) -> IO (Result a)
-loadEntry state capacity key operation = do
-  result <- operation
-  now <- Effects.monotonicSeconds
-  let store value = stateMVar state (\cache -> (insertEntry capacity now key value cache, Right value))
-  Effects.continue store result
+loadEntry state capacity key operation = runExceptT $ do
+  value <- ExceptT operation
+  now <- lift Effects.monotonicSeconds
+  lift (stateMVar state (\cache -> (insertEntry capacity now key value cache, value)))
 
 onceSuccess :: IO (Result a) -> IO (IO (Result a))
 onceSuccess operation = do

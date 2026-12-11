@@ -77,6 +77,8 @@ import Data.Word ( Word64 )
 import GHC.Clock ( getMonotonicTimeNSec )
 import qualified Data.ByteString as BS
 import qualified Baerbel.Runtime.Effects as Effects
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as T
@@ -172,7 +174,7 @@ closeSession cfg started False conn publish = socketResult limited
            | otherwise = pure (Right Nothing)
 
 awaitFinal :: LiveConfig -> WS.Connection -> (Value -> IO ()) -> IO (Result (Maybe Value))
-awaitFinal cfg conn publish = receiveMessage cfg conn >>= Effects.continue observe
+awaitFinal cfg conn publish = runExceptT (ExceptT (receiveMessage cfg conn) >>= ExceptT . observe)
   where
     observe event
       | textField "type" event == Just "session.closed" = pure (Right (Just event))
@@ -204,25 +206,23 @@ newRuntime cfg transport startedAt input started conn = do
   pure (Runtime conn cfg transport input output queue state started sent lock previewing interrupt playingNow epoch stop sequenceNumber clock mutedPreview lastSpeech metrics startedAt final transcriptTime notices notice)
 
 beginSession :: Runtime -> Execute -> IO (Result ())
-beginSession runtime execute = do
+beginSession runtime execute = runExceptT $ do
   let cfg = config runtime
       start = startCommand (liveSession cfg)
-  sent <- sendEvent runtime start
-  case sent of
-    Left err -> pure (Left err)
-    Right () -> do
-      atomically (writeTVar (startSent runtime) True)
-      result <- Effects.within (failure "live_setup_timeout") (liveSetupMicros cfg) (awaitStarted runtime)
-      Effects.continue (const (runBridge runtime execute)) result
+  ExceptT (sendEvent runtime start)
+  lift (atomically (writeTVar (startSent runtime) True))
+  ExceptT (Effects.within (failure "live_setup_timeout") (liveSetupMicros cfg) (awaitStarted runtime))
+  ExceptT (runBridge runtime execute)
 
 awaitStarted :: Runtime -> IO (Result ())
-awaitStarted runtime = receiveEvent runtime >>= Effects.continue dispatch
+awaitStarted runtime = runExceptT $ do
+  event <- ExceptT (receiveEvent runtime)
+  begun <- except (observeStarted event)
+  ExceptT (dispatch event begun)
   where
-    dispatch :: Value -> IO (Result ())
-    dispatch event = case observeStarted event of
-      Left err -> pure (Left err)
-      Right False -> observeEvent (media runtime) event >> awaitStarted runtime
-      Right True -> started
+    dispatch :: Value -> Bool -> IO (Result ())
+    dispatch event False = observeEvent (media runtime) event >> awaitStarted runtime
+    dispatch _ True = started
     started :: IO (Result ())
     started = do
       atomically (writeTVar (ready runtime) True)
@@ -253,19 +253,15 @@ bridgeWorkers runtime execute = withResampler inputRate providerRate $ \up ->
     providerRate = liveProviderRate (config runtime)
 
 pumpAudio :: LiveConfig -> Media -> TBQueue InputFrame -> TVar Bool -> BS.ByteString -> IO (Result ())
-pumpAudio cfg transport queue started pending = do
-  received <- receiveAudio transport
-  case received of
-    Left err -> pure (Left err)
-    Right Nothing -> pure (Right ())
-    Right (Just bytes) -> do
-      stamp <- realToFrac <$> getPOSIXTime
+pumpAudio cfg transport queue started pending = runExceptT (ExceptT (receiveAudio transport) >>= mapM_ forward)
+  where
+    forward bytes = do
+      stamp <- lift (realToFrac <$> getPOSIXTime)
       let combined = pending <> bytes
           (frames, rest) = timedInput cfg stamp combined
-      accepted <- atomically (enqueueInput cfg queue started frames)
-      let continue | accepted = pumpAudio cfg transport queue started rest
-                   | otherwise = pure (Left (failure "live_input_overflow"))
-      continue
+      accepted <- lift (atomically (enqueueInput cfg queue started frames))
+      unless accepted (except (Left (failure "live_input_overflow")))
+      ExceptT (pumpAudio cfg transport queue started rest)
 
 enqueueInput :: LiveConfig -> TBQueue InputFrame -> TVar Bool -> [InputFrame] -> STM Bool
 enqueueInput _ _ _ [] = pure True
@@ -279,13 +275,22 @@ enqueueInput cfg queue started (frame : frames) = do
   enqueue
 
 sendInput :: Runtime -> Resampler -> Bool -> (Int, Int) -> Word64 -> IO (Result ())
-sendInput runtime converter greeted epochs deadline = do
-  next <- paceStream (liveFrameMicros (config runtime)) deadline
-  nextEpochs <- resetInputEpoch runtime converter epochs
-  Effects.continue (sendInputAt runtime converter greeted next) nextEpochs
+sendInput runtime converter greeted epochs deadline = runExceptT $ do
+  next <- lift (paceStream (liveFrameMicros (config runtime)) deadline)
+  nextEpochs <- ExceptT (resetInputEpoch runtime converter epochs)
+  ExceptT (sendInputAt runtime converter greeted next nextEpochs)
 
 sendInputAt :: Runtime -> Resampler -> Bool -> Word64 -> (Int, Int) -> IO (Result ())
-sendInputAt runtime converter greeted deadline nextEpochs = do
+sendInputAt runtime converter greeted deadline nextEpochs = runExceptT $ do
+  frame <- lift (takeInput runtime)
+  pcm <- ExceptT (resample converter frame False)
+  spoken <- ExceptT (sendInputFrame runtime greeted pcm)
+  lift (atomically (modifyTVar' (audioMetrics runtime) recordInputFrame))
+  ExceptT (sendInput runtime converter spoken nextEpochs deadline)
+
+-- The next frame of caller audio, or silence while the caller is muted or nothing has arrived.
+takeInput :: Runtime -> IO BS.ByteString
+takeInput runtime = do
   next <- atomically (tryReadTBQueue (inputQueue runtime))
   muted <- muteInput (media runtime)
   paused <- mediaPaused (media runtime)
@@ -294,22 +299,16 @@ sendInputAt runtime converter greeted deadline nextEpochs = do
   let suppressed = muted || paused || previewSilence
       InputFrame frame recordedAt = selectInput (config runtime) suppressed stamp next
   atomically (modifyTVar' (timeline runtime) (addFrame recordedAt))
-  converted <- resample converter frame False
-  result <- Effects.continue (sendInputFrame runtime greeted) converted
-  case result of
-    Left err -> pure (Left err)
-    Right spoken -> do
-      atomically (modifyTVar' (audioMetrics runtime) recordInputFrame)
-      sendInput runtime converter spoken nextEpochs deadline
+  pure frame
 
 sendInputFrame :: Runtime -> Bool -> BS.ByteString -> IO (Result Bool)
 sendInputFrame runtime greeted pcm
   | BS.null pcm = pure (Right greeted)
-  | otherwise = do
-      marked <- atomically (recordSent runtime (BS.length pcm `div` 2))
-      observeInputAudio (media runtime) pcm
-      sent <- Effects.continue (const (sendEvent runtime (audioCommand pcm))) marked
-      Effects.continue (const (sendGreeting runtime greeted)) sent
+  | otherwise = runExceptT $ do
+      ExceptT (atomically (recordSent runtime (BS.length pcm `div` 2)))
+      lift (observeInputAudio (media runtime) pcm)
+      ExceptT (sendEvent runtime (audioCommand pcm))
+      ExceptT (sendGreeting runtime greeted)
 
 sendGreeting :: Runtime -> Bool -> IO (Result Bool)
 sendGreeting runtime False = case liveGreeting (config runtime) of
@@ -331,52 +330,48 @@ publishEvent runtime event = do
   observeEvent (media runtime) (annotateTranscript clock event)
 
 receiveOutput :: Runtime -> Resampler -> BS.ByteString -> Int -> IO (Result ())
-receiveOutput runtime converter pending epoch = do
-  received <- receiveEvent runtime
-  case received of
-    Left err -> pure (Left err)
-    Right event -> do
-      publishEvent runtime event
-      current <- currentGeneration runtime
-      let resetOutput | current /= epoch = resetResampler converter
-                      | otherwise = pure (Right ())
-          rest | current /= epoch = BS.empty
-               | otherwise = pending
-      reset <- resetOutput
-      atomically (readTVar (preview runtime) >>= \active ->
-        when (trackInterruption active event) (writeTVar (interrupted runtime) True))
-      trackBackground runtime event
-      Effects.continue (const (dispatchEvent runtime converter rest current event)) reset
+receiveOutput runtime converter pending epoch = runExceptT $ do
+  event <- ExceptT (receiveEvent runtime)
+  lift (publishEvent runtime event)
+  current <- lift (currentGeneration runtime)
+  let changed = current /= epoch
+      rest | changed = BS.empty
+           | otherwise = pending
+  when changed (ExceptT (resetResampler converter))
+  lift (atomically (readTVar (preview runtime) >>= \active ->
+    when (trackInterruption active event) (writeTVar (interrupted runtime) True)))
+  lift (trackBackground runtime event)
+  ExceptT (dispatchEvent runtime converter rest current event)
 
 dispatchEvent :: Runtime -> Resampler -> BS.ByteString -> Int -> Value -> IO (Result ())
 dispatchEvent runtime converter pending epoch event = case textField "type" event of
   Just "session.closed" -> atomically (writeTVar (finalStatus runtime) (closedStatus event)) >> pure (Right ())
   Just "error" -> do
     observeEvent (media runtime) (object ["type" .= ("phone.provider_error" :: Text), "code" .= ("provider_error" :: Text)])
-    recovered <- recoverHandoff runtime event
-    Effects.continue (const (receiveOutput runtime converter pending epoch)) recovered
+    listenAfter (recoverHandoff runtime event)
   Just "session.output_audio.delta" -> queueOutput runtime converter pending epoch event
-  Just "response.event" -> do
-    accepted <- atomically (updateTools runtime event)
-    Effects.continue (const (receiveOutput runtime converter pending epoch)) accepted
-  _ -> receiveOutput runtime converter pending epoch
+  Just "response.event" -> listenAfter (atomically (updateTools runtime event))
+  _ -> listen
+  where
+    listen = receiveOutput runtime converter pending epoch
+    listenAfter step = runExceptT (ExceptT step >> ExceptT listen)
 
 queueOutput :: Runtime -> Resampler -> BS.ByteString -> Int -> Value -> IO (Result ())
-queueOutput runtime converter pending epoch event = do
-  suppressed <- readTVarIO (preview runtime)
-  paused <- mediaPaused (media runtime)
-  let convert | suppressed || paused = pure (Right BS.empty)
-              | otherwise = Effects.continue (\bytes -> resample converter bytes False) (decodeAudio event)
-  converted <- convert
-  case converted of
-    Left err -> pure (Left err)
-    Right bytes -> do
-      let (frames, rest) = splitFrames (liveFrameBytes (config runtime)) (pending <> bytes)
-          tagged = map (PlaybackFrame epoch) frames
-      accepted <- atomically (enqueuePlayback runtime tagged)
-      let continue | accepted = receiveOutput runtime converter rest epoch
-                   | otherwise = pure (Left (failure "live_output_overflow"))
-      continue
+queueOutput runtime converter pending epoch event = runExceptT $ do
+  suppressed <- lift (readTVarIO (preview runtime))
+  paused <- lift (mediaPaused (media runtime))
+  bytes <- convert (suppressed || paused)
+  let (frames, rest) = splitFrames (liveFrameBytes (config runtime)) (pending <> bytes)
+      tagged = map (PlaybackFrame epoch) frames
+  accepted <- lift (atomically (enqueuePlayback runtime tagged))
+  unless accepted (except (Left (failure "live_output_overflow")))
+  ExceptT (receiveOutput runtime converter rest epoch)
+  where
+    convert :: Bool -> Effects.Run BS.ByteString
+    convert True = pure BS.empty
+    convert False = do
+      audio <- except (decodeAudio event)
+      ExceptT (resample converter audio False)
 
 enqueueOutput :: TBQueue a -> [a] -> STM Bool
 enqueueOutput _ [] = pure True
@@ -465,10 +460,10 @@ reportAudioSummary runtime = do
   observeEvent (media runtime) event
 
 runTools :: Runtime -> Execute -> IO (Result ())
-runTools runtime execute = do
-  batch <- atomically (readTBQueue (toolQueue runtime))
-  result <- Effects.runAll (executeCall runtime execute) (batchCalls batch)
-  Effects.continue (const (continueTools runtime execute batch)) result
+runTools runtime execute = runExceptT $ do
+  batch <- lift (atomically (readTBQueue (toolQueue runtime)))
+  ExceptT (Effects.runAll (executeCall runtime execute) (batchCalls batch))
+  ExceptT (continueTools runtime execute batch)
 
 continueTools :: Runtime -> Execute -> ToolBatch -> IO (Result ())
 continueTools runtime execute batch = do
@@ -481,7 +476,7 @@ continueTools runtime execute batch = do
     submit = do
       sent <- sendToolEvent runtime continueCommand
       atomically (modifyTVar' (toolState runtime) (\state -> state {committed = Map.delete (delegationId batch, responseId batch) (committed state)}))
-      Effects.continue (const (runTools runtime execute)) sent
+      runExceptT (except sent >> ExceptT (runTools runtime execute))
 
 executeCall :: Runtime -> Execute -> ToolCall -> IO (Result ())
 executeCall runtime execute call = do
@@ -503,9 +498,9 @@ submitOutput runtime call output = do
 
 invokeTool :: Runtime -> Execute -> ToolCall -> IO (Result Value)
 invokeTool runtime execute call = case decodeStrict' (TE.encodeUtf8 (toolArguments call)) of
-  Just arguments@(Object _) | advertised -> do
-    allowed <- beforeTool (media runtime) (sendEvent runtime) (toolName call)
-    Effects.continue (const (boundedTool runtime execute call arguments)) allowed
+  Just arguments@(Object _) | advertised -> runExceptT $ do
+    ExceptT (beforeTool (media runtime) (sendEvent runtime) (toolName call))
+    ExceptT (boundedTool runtime execute call arguments)
   Just (Object _) -> pure (Left (failure "unknown_tool"))
   _ -> pure (Left (failure "invalid_arguments"))
   where
@@ -700,7 +695,7 @@ reportProgress runtime previous = do
   let spoken = any (\message -> textField "type" message == Just "session.commentary.append") messages
   when (sent == Right () && spoken) (observeEvent (media runtime) (object ["type" .= ("phone.background_progress" :: Text),
     "pending_requests" .= Set.size (pendingDelegations state)]))
-  Effects.continue (const (reportProgress runtime next)) sent
+  runExceptT (except sent >> ExceptT (reportProgress runtime next))
   where
     pendingControl state call = toolName call `elem` ["direct_call", "end_call"] && Map.notMember (toolCallId call) (outputs state)
 
@@ -727,5 +722,4 @@ notifyRecovery runtime = do
     let ids = foldr (\value rest -> maybe rest (: rest) (textField "event_id" value)) [] [instructions, commentary]
     modifyTVar' (noticeIds runtime) (Set.union (Set.fromList ids))
     writeTVar (noticePending runtime) (textField "event_id" commentary)
-  first <- sendEvent runtime instructions
-  Effects.continue (const (sendEvent runtime commentary)) first
+  runExceptT (ExceptT (sendEvent runtime instructions) >> ExceptT (sendEvent runtime commentary))

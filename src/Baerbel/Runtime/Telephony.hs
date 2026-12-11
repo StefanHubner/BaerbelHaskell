@@ -36,6 +36,7 @@ import Baerbel.Runtime.AMI
       AMI(..),
       connectAMI )
 import Baerbel.Runtime.Concurrent ( stateMVar, updateMVar )
+import Baerbel.Runtime.Effects (Run)
 import Baerbel.Runtime.Recording ( Archive, openRecording )
 import Control.Concurrent
     ( MVar, newMVar, readMVar, modifyMVar, withMVar )
@@ -48,9 +49,8 @@ import Control.Concurrent.STM
       writeTChan )
 import Control.Exception ( finally, onException )
 import Control.Monad ( when, unless, void )
-import Control.Monad.Trans.Class ( lift )
-import Control.Monad.Trans.Except
-    ( ExceptT(..), runExceptT, except )
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import Crypto.Random ( getRandomBytes )
 import Data.Aeson ( object, Value(String, Object), KeyValue((.=)) )
 import Data.ByteArray.Encoding ( Base(Base16), convertToBase )
@@ -98,17 +98,17 @@ freshToken = render <$> (getRandomBytes 16 :: IO ByteString)
     render = decodeUtf8 . convertToBase Base16
 
 bindOwner :: AMIRules -> AMI -> Text -> IO (Result Channel)
-bindOwner rules ami identifier = Effects.mapResult (ownerChannel rules identifier) statuses
+bindOwner rules ami identifier = (>>= ownerChannel rules identifier) <$> statuses
   where
     statuses :: IO (Result [Message])
     statuses = amiAction ami "Status" [("Variables", "PA_CALL_ID,PA_OWNER_AUTHORIZED,PA_PERMISSION")] (Just "StatusComplete")
 
 openOwner :: TelephonyConfig -> NumberValidator -> TelephonyMedia -> Text -> IO (Result OwnerControl)
-openOwner cfg validate media identifier = do
-  state <- newMVar Nothing
-  events <- newBroadcastTChanIO
-  connected <- connectAMI (amiRules cfg) (amiUsername cfg) (amiPassword cfg) (observeOwner state events media)
-  Effects.continue (finishOwner cfg validate media identifier state events) connected
+openOwner cfg validate media identifier = runExceptT $ do
+  state <- lift (newMVar Nothing)
+  events <- lift newBroadcastTChanIO
+  ami <- ExceptT (connectAMI (amiRules cfg) (amiUsername cfg) (amiPassword cfg) (observeOwner state events media))
+  ExceptT (finishOwner cfg validate media identifier state events ami)
 
 finishOwner :: TelephonyConfig -> NumberValidator -> TelephonyMedia -> Text -> MVar (Maybe CallState) -> TChan () -> AMI -> IO (Result OwnerControl)
 finishOwner cfg validate media identifier pending events ami = do
@@ -208,12 +208,12 @@ owned runtime pending = runExceptT $ do
   mapM_ (checkVariable (ownerAMI runtime) channel) [("PA_CALL_ID", callId state), ("PA_OWNER_AUTHORIZED", "1"), ("PA_PERMISSION", "owner")]
   pure channel
 
-checkVariable :: AMI -> Channel -> (Text, Text) -> ExceptT Failure IO ()
+checkVariable :: AMI -> Channel -> (Text, Text) -> Run ()
 checkVariable ami channel (name, expected) = do
   actual <- ExceptT (getVariable ami channel name)
   unless (actual == expected) (except (Left (failure "owner_call_required")))
 
-nativeDial :: OwnerRuntime -> MVar (Maybe CallState) -> DialRequest -> ExceptT Failure IO Value
+nativeDial :: OwnerRuntime -> MVar (Maybe CallState) -> DialRequest -> Run Value
 nativeDial runtime pending request = do
   channel <- ExceptT (owned runtime pending)
   let variables = dialVariables (dialTimeoutSeconds (ownerConfig runtime)) request
@@ -226,7 +226,7 @@ nativeDial runtime pending request = do
 setVariables :: AMI -> Channel -> [(Text, Text)] -> IO (Result ())
 setVariables ami channel variables = runExceptT (mapM_ set variables)
   where
-    set :: (Text, Text) -> ExceptT Failure IO ()
+    set :: (Text, Text) -> Run ()
     set (key, value) = void (ExceptT (amiAction ami "Setvar" [("Channel", channelName channel), ("Variable", key), ("Value", value)] Nothing))
 
 redirect :: AMI -> Channel -> Text -> IO (Result ())
@@ -275,7 +275,7 @@ recoverPaused runtime pending = do
       channel <- ExceptT (owned runtime pending)
       state <- lift (currentState runtime pending)
       unless (callPhase state `elem` [Connected, Ended]) (resume channel)
-    resume :: Channel -> ExceptT Failure IO ()
+    resume :: Channel -> Run ()
     resume channel = do
       ExceptT (redirect (ownerAMI runtime) channel "phone-assistant-resume")
       ExceptT (waitResumed (ownerMedia runtime) (nativeRecoveryResumeSeconds (telephonyRules (ownerConfig runtime))))
@@ -381,14 +381,11 @@ claimHandoff cfg (Handoffs _ pending) token = do
         active = M.filter ((> now) . handoffDeadline) records
 
 verifyHandoff :: TelephonyConfig -> Text -> PendingHandoff -> IO (Result (Maybe Text))
-verifyHandoff cfg token pending = do
-  connected <- connectAMI (amiRules cfg) (amiUsername cfg) (amiPassword cfg) (const (pure ()))
-  Effects.continue inspect connected
-  where
-    inspect :: AMI -> IO (Result (Maybe Text))
-    inspect ami = runExceptT (checkHandoff ami token pending) `finally` amiClose ami
+verifyHandoff cfg token pending = runExceptT $ do
+  ami <- ExceptT (connectAMI (amiRules cfg) (amiUsername cfg) (amiPassword cfg) (const (pure ())))
+  ExceptT (runExceptT (checkHandoff ami token pending) `finally` amiClose ami)
 
-checkHandoff :: AMI -> Text -> PendingHandoff -> ExceptT Failure IO (Maybe Text)
+checkHandoff :: AMI -> Text -> PendingHandoff -> Run (Maybe Text)
 checkHandoff ami token pending = do
   statuses <- ExceptT (amiAction ami "Status" [("Variables", "PA_CALL_ID,PA_PERMISSION,PA_OWNER_AUTHORIZED,PA_INCOMING_MODE,PA_HANDOFF_ID,PA_HANDOFF_PARENT")] (Just "StatusComplete"))
   channel <- except (handoffChannel token pending statuses)
@@ -397,9 +394,8 @@ checkHandoff ami token pending = do
   pure (Just (handoffText pending))
 
 openIncoming :: TelephonyConfig -> Handoffs -> Text -> IO () -> IO (Result IncomingControl)
-openIncoming cfg handoffs identifier pause = do
-  connected <- connectAMI (amiRules cfg) (amiUsername cfg) (amiPassword cfg) (const (pure ()))
-  Effects.continue bind connected
+openIncoming cfg handoffs identifier pause =
+  runExceptT (ExceptT (connectAMI (amiRules cfg) (amiUsername cfg) (amiPassword cfg) (const (pure ()))) >>= ExceptT . bind)
   where
     bind :: AMI -> IO (Result IncomingControl)
     bind ami = do
@@ -409,7 +405,7 @@ openIncoming cfg handoffs identifier pause = do
 incomingStatuses :: AMI -> IO (Result [Message])
 incomingStatuses ami = amiAction ami "Status" [("Variables", "PA_CALL_ID,PA_PERMISSION,PA_OWNER_AUTHORIZED,PA_INCOMING_MODE")] (Just "StatusComplete")
 
-bindIncoming :: AMI -> Handoffs -> Text -> IO () -> ExceptT Failure IO IncomingControl
+bindIncoming :: AMI -> Handoffs -> Text -> IO () -> Run IncomingControl
 bindIncoming ami handoffs identifier pause = do
   statuses <- ExceptT (incomingStatuses ami)
   channel <- except (incomingChannel identifier statuses)
@@ -417,7 +413,7 @@ bindIncoming ami handoffs identifier pause = do
   unless (trustedEndpoint channel endpoint) (except (Left (failure "incoming_untrusted_endpoint")))
   configureIncoming ami handoffs identifier pause channel
 
-configureIncoming :: AMI -> Handoffs -> Text -> IO () -> Channel -> ExceptT Failure IO IncomingControl
+configureIncoming :: AMI -> Handoffs -> Text -> IO () -> Channel -> Run IncomingControl
 configureIncoming ami handoffs identifier pause channel = do
   enabled <- ExceptT (getVariable ami channel "GLOBAL(PA_INCOMING_MESSAGES_ENABLED)")
   budget <- ExceptT (getVariable ami channel "TIMEOUT(absolute)") >>= except . remainingBudget
@@ -484,13 +480,13 @@ terminateNative ami identifier channel state reason = modifyMVar state proceed
     terminate :: IO (Result ())
     terminate = runExceptT (ExceptT (setVariables ami channel [("TF_RESULT", incomingReason reason)]) >> ExceptT (hangup ami channel "21"))
 
-agiSession :: TelephonyRules -> Int -> Socket -> (M.Map Text Text -> ExceptT Failure IO ()) -> IO (Result ())
+agiSession :: TelephonyRules -> Int -> Socket -> (M.Map Text Text -> Run ()) -> IO (Result ())
 agiSession rules duration connection action = Effects.within (failure "agi_timeout") duration guarded
   where
     guarded = Effects.attempt "agi_connection_failed" (runExceptT receive)
     receive = ExceptT (readAgiHeaders rules connection 0 0 M.empty) >>= action
 
-routeHome :: TelephonyConfig -> NumberValidator -> Socket -> M.Map Text Text -> ExceptT Failure IO ()
+routeHome :: TelephonyConfig -> NumberValidator -> Socket -> M.Map Text Text -> Run ()
 routeHome cfg validate connection headers = do
   number <- except (homeIdentity cfg headers)
   mapM_ (ExceptT . uncurry (agiCommand (telephonyRules cfg) connection)) homeChecks
@@ -501,7 +497,7 @@ routeHome cfg validate connection headers = do
 agiCommand :: TelephonyRules -> Socket -> Text -> Text -> IO (Result ())
 agiCommand rules connection command expected = do
   N.sendAll connection (encodeUtf8 (command <> "\n"))
-  Effects.mapResult verify (readAgiLine rules connection)
+  (>>= verify) <$> readAgiLine rules connection
   where
     verify :: Text -> Result ()
     verify line
@@ -526,14 +522,13 @@ readAgiLine rules connection = collect [] 0
 readAgiHeaders :: TelephonyRules -> Socket -> Int -> Int -> M.Map Text Text -> IO (Result (M.Map Text Text))
 readAgiHeaders rules connection count size headers
   | count >= nativeAGIHeaderCount rules || size > nativeAGIHeaderBytes rules = pure (Left (failure "agi_header_limit"))
-  | otherwise = readAgiLine rules connection >>= consume
+  | otherwise = runExceptT (ExceptT (readAgiLine rules connection) >>= consume)
   where
-    consume :: Result Text -> IO (Result (M.Map Text Text))
-    consume (Left problem) = pure (Left problem)
-    consume (Right "") = pure (Right headers)
-    consume (Right line) = case header line of
-      Left problem -> pure (Left problem)
-      Right (key, value) -> readAgiHeaders rules connection (count + 1) (size + T.length line) (M.insert key value headers)
+    consume :: Text -> Run (M.Map Text Text)
+    consume "" = pure headers
+    consume line = do
+      (key, value) <- except (header line)
+      ExceptT (readAgiHeaders rules connection (count + 1) (size + T.length line) (M.insert key value headers))
     header :: Text -> Result (Text, Text)
     header line
       | validKey key && not (T.null rest) && M.notMember key headers = Right (key, T.drop 2 rest)
@@ -572,7 +567,7 @@ dialOrRecover runtime pending request = do
       let output = failedDial request state
       storeOutcome runtime pending request output
 
-executeBound :: OwnerRuntime -> MVar (Maybe CallState) -> DirectMode -> Text -> DirectArgs -> Route -> CallState -> ExceptT Failure IO Value
+executeBound :: OwnerRuntime -> MVar (Maybe CallState) -> DirectMode -> Text -> DirectArgs -> Route -> CallState -> Run Value
 executeBound runtime pending mode identifier args route state = do
   channel <- ExceptT (bindOwner (amiRules (ownerConfig runtime)) (ownerAMI runtime) (callId state))
   except (verifyHome route channel)
@@ -594,11 +589,9 @@ proxyAMI active = AMI request close
     close = readMVar active >>= amiClose
 
 reconnectOwner :: TelephonyConfig -> MVar (Maybe CallState) -> TChan () -> TelephonyMedia -> MVar AMI -> IO (Result ())
-reconnectOwner cfg state events media active = do
-  connected <- connectAMI (amiRules cfg) (amiUsername cfg) (amiPassword cfg) (observeOwner state events media)
-  case connected of
-    Left problem -> pure (Left problem)
-    Right next -> replaceAMI state active next
+reconnectOwner cfg state events media active = runExceptT $ do
+  next <- ExceptT (connectAMI (amiRules cfg) (amiUsername cfg) (amiPassword cfg) (observeOwner state events media))
+  ExceptT (replaceAMI state active next)
 
 replaceAMI :: MVar (Maybe CallState) -> MVar AMI -> AMI -> IO (Result ())
 replaceAMI state active next = do

@@ -3,7 +3,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Baerbel.Core.Windguru where
 
-import Baerbel.Core.Error ( Failure(..), Result, failure )
+import Baerbel.Core.Error (failure, Failure(..), orFailure, Result)
 import Baerbel.Core.HTTP ( Body(..), Request(..) )
 import Baerbel.Core.JSON
     ( argumentOptions, jsonOptions, decodeValue )
@@ -297,7 +297,7 @@ request rules query params = Request "GET" (windguruApiUrl rules) headers queryP
 getSpot :: WindguruRules -> Int -> Received Metadata -> Result (Received RawSpot)
 getSpot rules ident received = do
   let key = Text.pack (show ident)
-  payload <- maybe (Left (failure "windguru_spot_not_found")) Right (Map.lookup key (metaSpots (receivedValue received)))
+  payload <- orFailure "windguru_spot_not_found" (Map.lookup key (metaSpots (receivedValue received)))
   raw <- decodeValue "windguru_invalid_response" payload
   value <- validateSpot rules ident raw
   Right (Received value (receivedAt received))
@@ -454,7 +454,7 @@ newtype Deadline = Deadline Double
 
 -- The saved entry: Windguru spot IDs separated by commas.
 parseSpots :: WindguruRules -> Text -> Result [Int]
-parseSpots rules value = maybe (Left (failure "windguru_invalid_saved_spots")) Right (traverse spotId (Text.splitOn "," value))
+parseSpots rules value = orFailure "windguru_invalid_saved_spots" (traverse spotId (Text.splitOn "," value))
   where
     spotId part = case readMaybe (Text.unpack (Text.strip part)) of
       Just ident | ident >= 1 && ident <= windguruSpotLimit rules -> Just ident

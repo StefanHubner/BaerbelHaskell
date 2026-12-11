@@ -7,10 +7,11 @@ import Baerbel.Core.HTTP ( Request(requestQuery, requestUrl) )
 import Baerbel.Core.ProviderConfig ( WindguruRules(..) )
 import Baerbel.Core.Windguru
 import Baerbel.Runtime.Cache ( memoize )
-import Baerbel.Runtime.Effects
-    ( continue, mapResult, within, monotonicSeconds )
+import Baerbel.Runtime.Effects (monotonicSeconds, Run, within)
 import Baerbel.Runtime.HTTP ( Send, requestJSON )
 import Baerbel.Runtime.Provider ( Execute, boundedMap )
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import Data.Aeson hiding (Result, pairs)
 import Data.Maybe ( fromMaybe )
 import Data.Text ( Text )
@@ -21,25 +22,25 @@ import qualified Data.Text as Text
 type TimedSend = Request -> IO (Result (Received Value))
 
 getForecast :: WindguruRules -> TimedSend -> IO UTCTime -> LocalZone -> ForecastQuery -> IO (Result Value)
-getForecast rules send clock local query = do
-  spotResponse <- readSpot rules send (querySpot query)
-  let selected = spotResponse >>= availableModel (queryModel query) . receivedValue
-  continue retrieve selected
+getForecast rules send clock local query = runExceptT $ do
+  found <- ExceptT (readSpot rules send (querySpot query))
+  raw <- except (availableModel model (receivedValue found))
+  response <- fetch send wire
+  now <- lift clock
+  let window = queryWindow query
+      start = fromMaybe now (windowStart window)
+  normalized <- except (normalizeReceived rules local now raw model start (windowHours window) response)
+  pure (toJSON normalized)
   where
-    retrieve raw = do
-      let wire = forecastRequest rules (querySpot query) (queryModel query)
-      response <- mapResult (decodeReceived "windguru_invalid_response") (send wire)
-      now <- clock
-      let window = queryWindow query
-          start = fromMaybe now (windowStart window)
-          normalized = response >>= normalizeReceived rules local now raw (queryModel query) start (windowHours window)
-      pure (fmap toJSON normalized)
+    model = queryModel query
+    wire = forecastRequest rules (querySpot query) model
+
+fetch :: FromJSON a => TimedSend -> Request -> Run (Received a)
+fetch send wire = ExceptT (send wire) >>= except . decodeReceived "windguru_invalid_response"
 
 readSpot :: WindguruRules -> TimedSend -> Int -> IO (Result (Received RawSpot))
-readSpot rules send ident = do
-  let wire = request rules "forecast_spot" [("id_spot", Text.pack (show ident))]
-  response <- mapResult (decodeReceived "windguru_invalid_response") (send wire)
-  pure (response >>= getSpot rules ident)
+readSpot rules send ident = runExceptT (fetch send wire >>= except . getSpot rules ident)
+  where wire = request rules "forecast_spot" [("id_spot", Text.pack (show ident))]
 
 newDeadline :: Int -> IO Deadline
 newDeadline seconds = do
@@ -56,19 +57,23 @@ beforeDeadline (Deadline end) action = do
 
 -- The saved spots, each with every set model it offers, within one deadline that includes reading the saved entry.
 forecastSet :: WindguruRules -> TimedSend -> IO UTCTime -> LocalZone -> IO (Result Text) -> Window -> IO (Result Value)
-forecastSet rules send clock local readSaved window = do
-  deadline <- newDeadline (windguruHttpTimeout rules)
-  saved <- beforeDeadline deadline readSaved
-  let selected = fromMaybe (Left (failure "windguru_timeout")) saved >>= parseSpots rules
-  continue (loadSpots rules send clock local deadline window) selected
+forecastSet rules send clock local readSaved window = runExceptT $ do
+  deadline <- lift (newDeadline (windguruHttpTimeout rules))
+  saved <- ExceptT (fromMaybe overdue <$> beforeDeadline deadline readSaved)
+  spots <- except (parseSpots rules saved)
+  ExceptT (loadSpots rules send clock local deadline window spots)
+
+overdue :: Result a
+overdue = Left (failure "windguru_timeout")
 
 loadSpots :: WindguruRules -> TimedSend -> IO UTCTime -> LocalZone -> Deadline -> Window -> [Int] -> IO (Result Value)
-loadSpots rules send clock local deadline window idents = do
-  spots <- beforeDeadline deadline (boundedMap (windguruSetConcurrency rules) (readSpot rules send) idents)
-  now <- clock
-  let loaded = maybe (Left (failure "windguru_timeout")) sequenceA spots
-      start = fromMaybe now (windowStart window)
-  continue (spotMembers rules send clock local deadline start (windowHours window) . map receivedValue) loaded
+loadSpots rules send clock local deadline window idents = runExceptT $ do
+  spots <- ExceptT (maybe overdue sequenceA <$> beforeDeadline deadline reading)
+  now <- lift clock
+  let start = fromMaybe now (windowStart window)
+      raw = map receivedValue spots
+  ExceptT (spotMembers rules send clock local deadline start (windowHours window) raw)
+  where reading = boundedMap (windguruSetConcurrency rules) (readSpot rules send) idents
 
 spotMembers :: WindguruRules -> TimedSend -> IO UTCTime -> LocalZone -> Deadline -> UTCTime -> Int -> [RawSpot] -> IO (Result Value)
 spotMembers rules send clock local deadline start hours spots = do
@@ -79,7 +84,7 @@ spotMembers rules send clock local deadline start hours spots = do
 
 fetchMember :: WindguruRules -> TimedSend -> IO UTCTime -> LocalZone -> Deadline -> UTCTime -> Int -> SelectedPair -> IO (Bool, Either FailedForecast Forecast)
 fetchMember rules send clock local deadline start hours selected@(raw, model) = do
-  response <- beforeDeadline deadline (mapResult (decodeReceived "windguru_invalid_response") (send (planMember rules selected)))
+  response <- beforeDeadline deadline (runExceptT (fetch send (planMember rules selected)))
   now <- clock
   pure (memberResult rules local now raw model start hours response)
 
@@ -89,25 +94,26 @@ windguru rules send clock local readSet = do
   pure (execute rules cached clock local readSet)
   where
     key requestValue = (requestUrl requestValue, requestQuery requestValue)
-    retrieve requestValue = do
-      response <- requestJSON send requestValue apiResult
-      continue timestamp response
-    timestamp value = Right . Received value <$> clock
+    retrieve requestValue = runExceptT $ do
+      value <- ExceptT (requestJSON send requestValue apiResult)
+      lift (Received value <$> clock)
 
 execute :: WindguruRules -> TimedSend -> IO UTCTime -> LocalZone -> IO (Result Text) -> Execute
-execute rules send clock local readSet name arguments _ = continue run (parseRequest rules name arguments)
+execute rules send clock local readSet name arguments _ = runExceptT (except (parseRequest rules name arguments) >>= ExceptT . run)
   where
-    run (SearchSpots args) = bounded $ do
-      let wire = request rules "search_spots" [("search", argQuery args)]
-      response <- mapResult (decodeReceived "windguru_invalid_response") (send wire)
-      pure (fmap toJSON (response >>= search rules args))
-    run (SpotMetadata ident) = bounded (readSpot rules send ident >>= continue catalog)
+    run (SearchSpots args) = bounded (runExceptT (findSpots args))
+    run (SpotMetadata ident) = bounded (runExceptT (catalog ident))
     run (SpotForecast query) = bounded (getForecast rules send clock local query)
     run (SavedForecasts window) = forecastSet rules send clock local readSet window
-    catalog value = do
+    findSpots args = do
+      let wire = request rules "search_spots" [("search", argQuery args)]
+      spots <- fetch send wire
+      toJSON <$> except (search rules args spots)
+    catalog ident = do
       let wire = request rules "model_info_full" []
-      models <- mapResult (decodeReceived "windguru_invalid_response") (send wire)
-      pure (Right (toJSON (metadata rules local models value)))
+      found <- ExceptT (readSpot rules send ident)
+      models <- lift (runExceptT (fetch send wire))
+      pure (toJSON (metadata rules local models found))
     bounded = within deadline micros
     deadline = failure "windguru_timeout"
     micros = secondsToMicros (windguruHttpTimeout rules)

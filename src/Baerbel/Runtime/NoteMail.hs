@@ -4,13 +4,14 @@ module Baerbel.Runtime.NoteMail
 
 import Baerbel.Core.NoteMail as Core
 import Baerbel.Runtime.Cache (onceSuccess)
-import Baerbel.Runtime.Effects (continue)
 import Baerbel.Runtime.Encoder (encodeAudio)
 import Baerbel.Core.Error (Result)
 import Baerbel.Runtime.Gmail (account, accountRequest, sendEnvelope)
 import Baerbel.Runtime.HTTP (Send, requestJSON)
 import Baerbel.Runtime.Provider (Durable)
 import Baerbel.Core.ProviderConfig (GmailRules(..))
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (ExceptT(..), runExceptT)
 import Data.Aeson (ToJSON(..), Value)
 import Data.ByteString (ByteString)
 import Data.Text (Text)
@@ -36,17 +37,14 @@ noteDelivery encode owner rules gmailRules send durable clock ident transcript p
     requestId = "owner-note:" <> ident
     payload = notePayload transcript pcm
     operation = normalizeReceipt <$> prepare
-    prepare = do
-      encoded <- encode pcm
-      continue (deliver owner rules gmailRules send clock ident transcript) encoded
+    prepare = runExceptT $ do
+      encoded <- ExceptT (encode pcm)
+      ExceptT (deliver owner rules gmailRules send clock ident transcript encoded)
 
 deliver :: IO (Result Text) -> NoteMailRules -> GmailRules -> Send -> IO UTCTime -> Text -> Text -> ByteString -> IO (Result Value)
-deliver owner rules gmailRules send clock ident transcript audio = do
-  sender <- owner
-  now <- clock
-  continue (submit now) sender
-  where
-    submit now origin = do
-      let (envelope, file) = noteMessage rules now origin ident transcript audio
-      result <- sendEnvelope gmailRules send envelope [file] Nothing
-      pure (toJSON (Receipt "ok" "sent") <$ result)
+deliver owner rules gmailRules send clock ident transcript audio = runExceptT $ do
+  origin <- ExceptT owner
+  now <- lift clock
+  let (envelope, file) = noteMessage rules now origin ident transcript audio
+  _ <- ExceptT (sendEnvelope gmailRules send envelope [file] Nothing)
+  pure (toJSON (Receipt "ok" "sent"))

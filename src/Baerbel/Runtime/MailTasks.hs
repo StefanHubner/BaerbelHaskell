@@ -16,7 +16,6 @@ import Baerbel.Core.Wording (Wording(..))
 import Baerbel.Core.Routing (NumberValidator, Permission(Owner), selectRoute)
 import Control.Monad (void)
 import Baerbel.Core.Telephony (CallReport(..))
-import Baerbel.Runtime.Effects (continue)
 import Baerbel.Runtime.HTTP (RawSend)
 import Baerbel.Runtime.InboundMime (Reader, TextPart(..))
 import Baerbel.Runtime.Logging (Report)
@@ -26,6 +25,8 @@ import Baerbel.Runtime.Store.Mail (mailReserved, reserveMail, taskContact, taskO
 import Baerbel.Runtime.OutboundCall (PlaceCall)
 import Baerbel.Runtime.Store.Database (AccountStore(..), Database)
 import Baerbel.Runtime.Usage (meterReport)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import Data.Aeson (Value, object, toJSON, (.=))
 import Data.ByteString (ByteString)
 import Data.Either (fromRight)
@@ -63,30 +64,30 @@ type ContactLookup = AccountStore -> Text -> IO (Result SearchResult)
 emailCommand :: AccountCall -> ContactLookup -> Database -> Text -> Int -> Report -> RawSend -> MailAWS
   -> PlaceCall -> Reader -> UTCTime -> Notification -> IO (Result ())
 emailCommand callFor contacts database domain limit report send aws place parse now mail =
-  taskOwner database domain mail >>= continue readCommand
+  runExceptT (ExceptT (taskOwner database domain mail) >>= maybe (ignored "sender_not_authorized") readCommand)
   where
     action = "mail-task:" <> mailId mail
-    ignored reason = report "mail_task_ignored" ["reason" .= (reason :: Text)] >> pure (Right ())
-    readCommand Nothing = ignored "sender_not_authorized"
-    readCommand (Just (account, owner, phone)) = do
+    ignored reason = lift (report "mail_task_ignored" ["reason" .= (reason :: Text)])
+    readCommand (account, owner, phone) = do
       let store = AccountStore database account
-      seen <- mailReserved store action
-      call <- callFor account
-      continue (\configured -> continue (handle configured (TaskOwner store (Just owner) phone)) seen) call
+      seen <- ExceptT (mailReserved store action)
+      call <- ExceptT (callFor account)
+      handle call (TaskOwner store (Just owner) phone) seen
     handle _ _ True = ignored "mail_already_submitted"
     handle call owner False = do
-      decoded <- decodeWords (mailSubject mail)
+      decoded <- lift (decodeWords (mailSubject mail))
       let subject = metadata (fromRight (mailSubject mail) decoded)
           context = TaskContext call domain limit report send aws place now contacts
-          run body = runTask context owner (TaskRequest action subject (mailInput subject body) ReportByEmail)
-      readBody >>= continue run
-    readBody = fetchMail aws (mailKey mail) >>= either unavailable readText
-    readText bytes = messageText parse bytes >>= either unavailable (pure . Right . Just)
+      body <- readBody
+      ExceptT (runTask context owner (TaskRequest action subject (mailInput subject body) ReportByEmail))
+    readBody = lift (fetchMail aws (mailKey mail)) >>= either unavailable readText
+    readText bytes = lift (messageText parse bytes) >>= either unavailable (pure . Just)
     unavailable err
       | failureCode err `elem` ["mail_plain_text_unavailable", "response_too_large", "mail_message_unavailable"] = do
-          report "mail_task_message_unavailable" ["error" .= failureCode err]
-          pure (Right Nothing)
-      | otherwise = pure (Left err)
+          lift (report "mail_task_message_unavailable" ["error" .= failureCode err])
+          pure Nothing
+      | otherwise = except (Left err)
+
 -- A message's plain text, or the text of its HTML part when it has no plain part.
 messageText :: Reader -> ByteString -> IO (Result Text)
 messageText parse bytes = do
@@ -100,16 +101,16 @@ messageText parse bytes = do
 phoneCommand :: AccountCall -> ContactLookup -> Text -> Int -> Report -> RawSend -> MailAWS -> PlaceCall -> UTCTime
   -> PhoneTask -> IO (Result ())
 phoneCommand callFor contacts domain limit report send aws place now task =
-  mailReserved store action >>= continue (prepare . not)
+  runExceptT (ExceptT (mailReserved store action) >>= prepare)
   where
     store = phoneTaskStore task
     action = "call-task:" <> phoneTaskId task
-    prepare False = report "mail_task_ignored" ["reason" .= ("mail_already_submitted" :: Text)] >> pure (Right ())
-    prepare True = do
-      contact <- taskContact store
-      call <- callFor (accountStoreId store)
-      continue (\configured -> continue (start configured) contact) call
-    start call (email, phone) = runTask (TaskContext call domain limit report send aws place now contacts)
+    prepare True = lift (report "mail_task_ignored" ["reason" .= ("mail_already_submitted" :: Text)])
+    prepare False = do
+      (email, phone) <- ExceptT (taskContact store)
+      call <- ExceptT (callFor (accountStoreId store))
+      ExceptT (start call email phone)
+    start call email phone = runTask (TaskContext call domain limit report send aws place now contacts)
       (TaskOwner store email phone) request
     request = TaskRequest action "" (mailInput "" (Just (phoneTaskText task)))
       (reportChannel ReportByPhone (phoneTaskReport task))
@@ -143,11 +144,11 @@ runTask context owner request = converse (callOutcomes wording) (replySubject wo
       case result of
         Left err -> report "mail_task_model_failed" ["error" .= failureCode err] >> pure (Left err)
         Right turn -> runMailTurn report outcomes (requestChannel request) ports turn
-    dial brief = do
-      number <- destination call (contextContacts context store) (ownerPhone owner) brief
+    dial brief = runExceptT $ do
+      target <- ExceptT (destination call (contextContacts context store) (ownerPhone owner) brief)
+      except (permittedRoute target)
       let text = T.take 2000 (briefText brief)
-          place target = contextPlace context (forParty [target] call) ErrandCall store target text
-      continue (\target -> continue (const (place target)) (permittedRoute target)) number
+      ExceptT (contextPlace context (forParty [target] call) ErrandCall store target text)
     -- The same rule as for putting the owner through: no calls abroad unless the plan allows them.
     permittedRoute target = void (selectRoute Right (routes (callAccount call)) Owner target)
     emailOwner untitled prefix message = case ownerEmail owner of
@@ -177,7 +178,8 @@ runMailTurn report outcomes requested ports (output, turn) = case turn of
       case claimed of
         Left err | failureCode err `elem` ["mail_already_submitted", "mail_daily_limit", "mail_address_unavailable"] ->
           report "mail_task_ignored" ["reason" .= failureCode err] >> pure (Right ())
-        _ -> continue action claimed
+        Left err -> pure (Left err)
+        Right prefix -> action prefix
     deliver :: ReportChannel -> Text -> Text -> Text -> Text -> IO (Result ())
     deliver wanted task operation message prefix = do
       let channel | portCalls ports = wanted

@@ -2,13 +2,13 @@ module Baerbel.Runtime.Accounts (loadInstallation, installedAccounts, AccountIng
 
 import Baerbel.Core.Accounts
 import Baerbel.Core.Config (Global(..), Installation(..), Settings, User(..), resolveSettings)
-import Baerbel.Core.Error (Failure(..), Result, failure)
+import Baerbel.Core.Error (failure, Failure(..), orFailure, Result)
 import Baerbel.Core.Pin (encodePinHash)
 import Baerbel.Core.Telephony (TelephonyConfig(..), TelephonyRules(..))
 import Baerbel.Runtime.AMI (AMI(..), connectAMI, field, incomingMatch, ownerMatch, variable)
 import Baerbel.Runtime.Config (loadGlobal)
 import Baerbel.Runtime.ConfigPaths (validatePaths)
-import Baerbel.Runtime.Effects (continue, mapResult, withResult)
+import Baerbel.Runtime.Effects (Run, withResult)
 import Baerbel.Runtime.HTTP (newRawSender)
 import Baerbel.Core.Protocol (applyInstructions)
 import Baerbel.Core.SMS (Delivery(Sent, Uncertain), Gateway(..), PinSms(..), addressed, classify, pinSms, smsRequest)
@@ -22,7 +22,7 @@ import Baerbel.Core.Call (CallRules(..), accountCall, callTelephony)
 import Baerbel.Core.Routing (homeEnabled)
 import Baerbel.Core.Validation (validateSettings)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (ExceptT(..), except, runExceptT)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import Crypto.Random (getRandomBytes)
 import qualified Data.ByteString as Bytes
 import Data.Map.Strict (Map)
@@ -35,10 +35,10 @@ import System.FilePath (replaceFileName)
 type Installed = (Settings, Database, Map Text Subscriber)
 
 loadInstallation :: FilePath -> (Installed -> IO (Result a)) -> IO (Result a)
-loadInstallation path action = loadGlobal path >>= continue configure
-  where
-    configure global = maybe missing (\installation -> installedAccounts path (global {globalInstallation = Nothing}) installation action) (globalInstallation global)
-    missing = pure (Left (failure "installation_required"))
+loadInstallation path action = runExceptT $ do
+  global <- ExceptT (loadGlobal path)
+  installation <- except (orFailure "installation_required" (globalInstallation global))
+  ExceptT (installedAccounts path (global {globalInstallation = Nothing}) installation action)
 
 -- The shared settings, the user database and every account's validated settings. The schema ships next to the
 -- configuration.
@@ -49,11 +49,13 @@ installedAccounts path global installation action = withDatabase (installationDa
     load database = runExceptT $ do
       accounts <- ExceptT (readAccounts database)
       subscribers <- except (accountSettings global values accounts)
-      ready <- ExceptT (fmap sequenceA (traverse prepare subscribers))
+      ready <- traverse prepare subscribers
       ExceptT (action (resolveSettings global (User values), database, ready))
     values = installationEnvironment installation
-    validate settings = continue (validatePaths path path) (validateSettings settings)
-    prepare sub = fmap (>>= subscriber (subscriberAccount sub)) (validate (subscriberSettings sub))
+    prepare sub = do
+      settings <- except (validateSettings (subscriberSettings sub))
+      validated <- ExceptT (validatePaths path path settings)
+      except (subscriber (subscriberAccount sub) validated)
 
 data AccountIngress = AccountIngress
   { identifyAccount :: Bool -> Text -> IO (Result Text)
@@ -82,7 +84,7 @@ findAccount native owner ident = withResult connect amiClose lookupCall
   where
     connect = connectAMI (amiRules native) (amiUsername native) (amiPassword native) (const (pure ()))
     fields = "PA_CALL_ID,PA_OWNER_AUTHORIZED,PA_PERMISSION,PA_INCOMING_MODE,PA_ACCOUNT"
-    lookupCall ami = mapResult select (amiAction ami "Status" [("Variables", fields)] (Just "StatusComplete"))
+    lookupCall ami = (>>= select) <$> amiAction ami "Status" [("Variables", fields)] (Just "StatusComplete")
     select events = case filter matches events of
       [event] | validId (variable "PA_ACCOUNT" event) -> Right (variable "PA_ACCOUNT" event)
       _ -> Left (failure "call_account_required")
@@ -93,7 +95,7 @@ findAccount native owner ident = withResult connect amiClose lookupCall
       && field "Application" event == "AudioSocket" && variable "PA_CALL_ID" event == ident
       && variable "PA_PERMISSION" event == "handoff" && variable "PA_OWNER_AUTHORIZED" event == "0"
 
-identifyCaller :: Map Text Subscriber -> TelephonyRules -> Socket -> Map Text Text -> ExceptT Failure IO ()
+identifyCaller :: Map Text Subscriber -> TelephonyRules -> Socket -> Map Text Text -> Run ()
 identifyCaller accounts rules socket headers = do
   ident <- except (callerAccount accounts headers)
   let command = "SET VARIABLE PA_ACCOUNT " <> ident
@@ -116,16 +118,17 @@ denied :: Result a
 denied = Left (failure "account_authentication_failed")
 
 withAccount :: FilePath -> Text -> (AccountStore -> Subscriber -> IO (Result ())) -> IO (Result ())
-withAccount globalPath ident action = loadInstallation globalPath (continue (uncurry action) . selected)
+withAccount globalPath ident action = loadInstallation globalPath select
   where
-    selected (_, database, subscribers) = case Map.lookup ident subscribers of
-      Just sub -> Right (AccountStore database ident, sub)
-      Nothing -> Left (failure "unknown_account")
+    select (_, database, subscribers) = maybe unknown (action (AccountStore database ident)) (Map.lookup ident subscribers)
+    unknown = pure (Left (failure "unknown_account"))
 
 issuePin :: FilePath -> Text -> IO (Result ())
 issuePin globalPath ident = withAccount globalPath ident issue
   where
-    issue store sub = continue (\sms -> issueAccountPin store sms (accountPhone (subscriberAccount sub))) (pinSms (subscriberSettings sub))
+    issue store sub = runExceptT $ do
+      sms <- except (pinSms (subscriberSettings sub))
+      ExceptT (issueAccountPin store sms (accountPhone (subscriberAccount sub)))
 
 issueAccountPin :: AccountStore -> PinSms -> Text -> IO (Result ())
 issueAccountPin store sms phone = do
@@ -138,11 +141,10 @@ issueAccountPin store sms phone = do
 connectGoogle :: FilePath -> Text -> Text -> FilePath -> IO (Result ())
 connectGoogle globalPath ident service token = withAccount globalPath ident connect
   where
-    connect store sub = continue load (googleRequirements <$> google (subscriberSettings sub) <*> googleAccount service)
-      where
-        load (rules, required, allowed) = do
-          credentials <- loadCredentials rules required allowed token
-          continue (saveGoogleCredentials store service) credentials
+    connect store sub = runExceptT $ do
+      (rules, required, allowed) <- except (googleRequirements <$> google (subscriberSettings sub) <*> googleAccount service)
+      credentials <- ExceptT (loadCredentials rules required allowed token)
+      ExceptT (saveGoogleCredentials store service credentials)
 
 randomDigits :: Int -> IO Bytes.ByteString
 randomDigits count = do

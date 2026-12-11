@@ -50,8 +50,8 @@ import Network.Socket
       SocketOption(ReuseAddr),
       Socket,
       SocketType(Stream) )
-import qualified Baerbel.Runtime.Effects as Effects
-    ( continue, attempt, within )
+import qualified Baerbel.Runtime.Effects as Effects (attempt, within)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import qualified Data.Set as Set
     ( Set, delete, empty, insert, null, size )
 
@@ -74,10 +74,10 @@ serve cfg = withSocketsDo (raceWorkers listeners)
     listeners = owner : incoming ++ home
 
 identified :: SocketRules -> CallHandler -> Socket -> IO (Result ())
-identified rules handler client = do
-  result <- Effects.within (failure "audiosocket_identity_timeout") (socketIdentityMicros rules) (readPacket client)
-  let identity = result >>= readCallId
-  Effects.continue (`handler` client) identity
+identified rules handler client = runExceptT $ do
+  packet <- ExceptT (Effects.within (failure "audiosocket_identity_timeout") (socketIdentityMicros rules) (readPacket client))
+  identity <- except (readCallId packet)
+  ExceptT (handler identity client)
 
 runListener :: ServerConfig -> ServiceName -> (Socket -> IO (Result ())) -> IO (Result ())
 runListener cfg port handler = Effects.attempt "listener_failed" (openListener cfg port handler)

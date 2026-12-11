@@ -2,7 +2,7 @@ module Baerbel.Core.Asterisk
   ( Site(..), Sip(..), ProLine(..), Roster(..), renderSite
   , managedName, wireModules, moduleNames, templateNames, proEndpoint, outboundProEndpoint, accountLines ) where
 
-import Baerbel.Core.Error (Result, failure)
+import Baerbel.Core.Error (failure, orFailure, Result)
 import Baerbel.Core.JSON (camelOptions)
 import Data.Aeson (FromJSON(..), Options(rejectUnknownFields), genericParseJSON)
 import Data.List (stripPrefix)
@@ -104,7 +104,7 @@ validFile (path, content) = managedName ("phone-assistant-" <> path) == Just pat
   && path /= "." && path /= ".." && not ("@@" `Text.isInfixOf` content)
 
 required :: (Ord k) => k -> Map k a -> Result a
-required key = maybe (Left (failure "asterisk_setting_required")) Right . Map.lookup key
+required key = orFailure "asterisk_setting_required" . Map.lookup key
 
 sectionLine :: Text -> Bool
 sectionLine = Text.isPrefixOf "[" . Text.strip

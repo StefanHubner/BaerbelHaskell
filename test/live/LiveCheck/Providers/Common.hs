@@ -4,14 +4,13 @@ module LiveCheck.Providers.Common
 
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.JSON (decodeValue, field, textField)
-import Baerbel.Runtime.Effects (mapResult)
 import Baerbel.Runtime.Provider (Execute, Durable, Existing)
 import Data.Aeson (FromJSON, Value)
 import Data.Text (Text)
 import LiveCheck.Check (ensure, measured)
 
 tool :: Execute -> Text -> Value -> IO (Result Value)
-tool execute name args = mapResult successful (execute name args "local-live-read")
+tool execute name args = (>>= successful) <$> execute name args "local-live-read"
 
 successful :: Value -> Result Value
 successful value

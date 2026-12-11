@@ -1,6 +1,6 @@
 module Baerbel.Runtime.Payments (startCheckout, paymentProgress, settleSubscription, closeAccount) where
 
-import Baerbel.Core.Error (Result, failure)
+import Baerbel.Core.Error (failure, orFailure, Result)
 import Baerbel.Core.HTTP (Request, Response(..))
 import Baerbel.Core.JSON (decodeBytes)
 import Baerbel.Core.Portal (Payment(..), Registration(..), closureAllowed, paymentDue, portalUser, quietSubscription)
@@ -46,7 +46,7 @@ create deliver api db now reg = runExceptT $ do
   customer <- ExceptT (call deliver (customerRequest api reg))
   request <- except (subscriptionRequest api reg customer)
   sub <- ExceptT (call deliver request)
-  orderId <- except (maybe (Left (failure "revolut_response_invalid")) Right (subscriptionSetupOrderId sub))
+  orderId <- except (orFailure "revolut_response_invalid" (subscriptionSetupOrderId sub))
   ExceptT (saveSubscription db (registrationId reg) (subscriptionId sub) orderId now)
   order <- ExceptT (call deliver (lookupRequest api "orders" orderId))
   ExceptT (present deliver api reg sub order "pay")

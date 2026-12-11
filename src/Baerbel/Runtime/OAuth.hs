@@ -4,8 +4,7 @@ module Baerbel.Runtime.OAuth
 
 import Baerbel.Core.Error ( Result )
 import Baerbel.Core.JSON ( decodeBytes )
-import Baerbel.Runtime.Effects
-    ( attempt, continue, mapResult, monotonicSeconds )
+import Baerbel.Runtime.Effects (attempt, monotonicSeconds)
 import Baerbel.Runtime.HTTP ( Send )
 import Control.Concurrent.MVar ( modifyMVar, newMVar )
 import Control.Monad ( (>=>) )
@@ -31,23 +30,23 @@ import Baerbel.Core.OAuth as Core
       tokenLifetime,
       fromMaybePlus,
       boundedInteger )
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (except, runExceptT)
 import qualified Data.ByteString as BS ( ByteString, hGet, length )
 
 loadCredentials :: OAuthRules -> Set Text -> Set Text -> FilePath -> IO (Result Credentials)
-loadCredentials rules required allowed path = mapResult decode readCredentials
+loadCredentials rules required allowed path = (>>= decode) <$> readCredentials
   where
     decode = decodeBytes "invalid_credentials" >=> validateCredentials rules required allowed
     readCredentials = attempt "credentials_unavailable" (withBinaryFile path ReadMode readBounded)
     readBounded :: Handle -> IO (Result BS.ByteString)
-    readBounded handle = do
-      size <- hFileSize handle
-      continue (const (readBytes handle)) (credentialSize rules size)
-    readBytes :: Handle -> IO (Result BS.ByteString)
-    readBytes handle = do
+    readBounded handle = runExceptT $ do
+      size <- lift (hFileSize handle)
+      except (credentialSize rules size)
       let limit = oauthCredentialBytes rules + 1
-      bytes <- BS.hGet handle limit
-      let size = fromIntegral (BS.length bytes)
-      pure (bytes <$ credentialSize rules size)
+      bytes <- lift (BS.hGet handle limit)
+      let count = fromIntegral (BS.length bytes)
+      except (bytes <$ credentialSize rules count)
 
 tokenSource :: Send -> OAuthRules -> Set Text -> Set Text -> Credentials -> IO (IO (Result Text))
 tokenSource sender rules required allowed credentials = tokenSourceWithClock sender rules required allowed credentials monotonicSeconds

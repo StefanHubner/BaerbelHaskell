@@ -1,6 +1,5 @@
 module Main (main) where
 
-import qualified Baerbel.Runtime.Effects as Effects
 import Baerbel.Runtime.CLI (runProgram, rejected)
 import Baerbel.Runtime.Authorize
 import Baerbel.Core.Config (Global, User(..), Settings, resolveSettings, rule)
@@ -8,6 +7,8 @@ import Baerbel.Runtime.Error (Result, ioResult)
 import Baerbel.Runtime.HTTP (newRawSender)
 import Baerbel.Runtime.Config (readGlobal)
 import Control.Monad (void)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -23,10 +24,11 @@ main = runProgram (getArgs >>= run)
 
 run :: [String] -> IO ()
 run (globalPath:arguments) = do
-  global <- readGlobal globalPath
-  let prepared = global >>= authorizationSettings
-  result <- Effects.continue (configure arguments) prepared
-  either rejected (const (pure ())) result
+  result <- runExceptT $ do
+    global <- ExceptT (readGlobal globalPath)
+    settings <- except (authorizationSettings global)
+    ExceptT (configure arguments settings)
+  either rejected pure result
 run _ = Text.hPutStrLn stderr "Usage: phone-assistant-gmail-auth GLOBAL_CONFIG --client-secrets FILE [--token-file FILE] [--calendar] [--contacts] [--no-gmail] [--no-browser] [--port PORT] [--timeout SECONDS]" >> exitFailure
 
 authorizationSettings :: Global -> Result (AuthorizationRules, ScopeGroups)
@@ -41,14 +43,12 @@ authorizationSettings global = do
     settings = resolveSettings global (User Map.empty)
 
 configure :: [String] -> (AuthorizationRules, ScopeGroups) -> IO (Result ())
-configure arguments (rules, groups) = Effects.continue open (parseOptions rules arguments)
-  where
-    open :: AuthorizationOptions -> IO (Result ())
-    open options = do
-      client <- readClient rules (authClientFile options)
-      sender <- newRawSender
-      let effects = AuthorizationEffects sender Text.putStrLn openBrowser getCurrentTime
-      Effects.continue (\value -> authorize rules groups options value effects) client
+configure arguments (rules, groups) = runExceptT $ do
+  options <- except (parseOptions rules arguments)
+  client <- ExceptT (readClient rules (authClientFile options))
+  sender <- lift newRawSender
+  let effects = AuthorizationEffects sender Text.putStrLn openBrowser getCurrentTime
+  ExceptT (authorize rules groups options client effects)
 
 openBrowser :: Text -> IO ()
 openBrowser url = void (ioResult "authorization_browser_unavailable" (createProcess command))
