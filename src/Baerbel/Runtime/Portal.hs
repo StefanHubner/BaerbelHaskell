@@ -25,6 +25,7 @@ import Baerbel.Runtime.SES (sendEmail)
 import Baerbel.Runtime.Storage (privateFile)
 import Baerbel.Runtime.Store.Database (AccountStore(..), Database)
 import Baerbel.Runtime.CodeCall (callCode)
+import Baerbel.Runtime.Store.Trace (callTranscript, transcriptCalls)
 import Baerbel.Runtime.Store.Usage (accountLog, apiReport, toolCounts, usageReport)
 import Baerbel.Core.Usage (isAdmin)
 import Baerbel.Runtime.Store.Accounts (removeGoogleConnection, googleCredentials)
@@ -40,6 +41,7 @@ import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import Data.Aeson (FromJSON(..), ToJSON, Value, encode, object, toJSON, withObject, (.:), (.=))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as Char8
 import qualified Data.ByteString.Lazy as L
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
@@ -139,10 +141,12 @@ route portal req browser = case (W.requestMethod req, W.pathInfo req) of
   ("POST", ["api","me","contacts"]) -> traced "contacts_add" (authorized portal browser (parse req . addContact portal))
   ("POST", ["api","me","contacts","import"]) -> traced "contacts_import" (authorized portal browser (importContacts portal req))
   ("DELETE", ["api","me","contacts"]) -> traced "contacts_delete" (authorized portal browser (parse req . removeContact portal))
-  ("GET", ["api","admin","usage"]) -> traced "admin_usage" (authorized portal browser adminUsage)
-  ("GET", ["api","admin","logs"]) -> traced "admin_logs" (authorized portal browser (admin (accountLog db (parameter "account") (parameter "level") 500)))
-  ("GET", ["api","admin","tools"]) -> traced "admin_tools" (authorized portal browser (admin (toolCounts db)))
-  ("GET", ["api","admin","api-usage"]) -> traced "admin_api_usage" (authorized portal browser (admin (apiReport db)))
+  ("GET", ["api","admin","usage"]) -> adminReport "admin_usage" (usageReport db)
+  ("GET", ["api","admin","logs"]) -> adminReport "admin_logs" logs
+  ("GET", ["api","admin","tools"]) -> adminReport "admin_tools" (toolCounts db)
+  ("GET", ["api","admin","api-usage"]) -> adminReport "admin_api_usage" (apiReport db)
+  ("GET", ["api","admin","transcripts"]) -> adminReport "admin_transcripts" (transcriptCalls db)
+  ("GET", ["api","admin","transcripts", account, callId]) -> adminReport "admin_transcript" (callTranscript db account callId)
   ("POST", ["api","me","email","challenge"]) -> traced "email_challenge" (authorized portal browser (parse req . startEmailChallenge portal browser))
   ("POST", ["api","me","email","verify"]) -> traced "email_verify" (authorized portal browser (parse req . verifyEmailChallenge portal browser))
   ("POST", ["api","me","signup-email"]) -> traced "signup_email" (authorized portal browser (parse req . sendSignupEmail portal browser))
@@ -178,15 +182,21 @@ route portal req browser = case (W.requestMethod req, W.pathInfo req) of
     originMatches = lookup "Origin" (W.requestHeaders req) == expectedOrigin
     prohibited = Problem (failure "invalid_origin")
     missing = Problem (failure "not_found")
-    -- Only listed admin phones see it; to anyone else the endpoint does not exist.
-    adminUsage = admin (usageReport db)
+    adminReport event queryReport = traced event (authorized portal browser (admin queryReport))
     admin :: ToJSON a => IO (Result a) -> WebSession -> IO Reply
     admin load session = do
       account <- activeAccountFor db session
       if either (const False) (isAdmin (portalAdmins conf) . accountStoreId) account
         then load >>= reply (ok . toJSON)
         else pure missing
-    parameter key = maybe "" T.decodeUtf8Lenient (join (lookup key (W.queryString req)))
+    parameter key = join (lookup key query)
+    logAccount = maybe "" T.decodeUtf8Lenient (parameter "account")
+    logLevel = maybe "warning" T.decodeUtf8Lenient (parameter "level")
+    logs = either (pure . Left) loadLogs (traverse cursor (parameter "before"))
+    loadLogs before = accountLog db logAccount logLevel before 26
+    cursor raw = case Char8.readInt64 raw of
+      Just (ident, rest) | ident > 0 && B.null rest -> Right ident
+      _ -> Left (failure "invalid_input")
     loadAccount session = accountView db (sessionPhone session) (portalMailDomain conf) >>= reply (ok . toJSON . effective)
     -- Report the effective voice and language: the user's choice, else the configured default.
     effective account = account

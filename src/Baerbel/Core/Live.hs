@@ -1,11 +1,10 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Baerbel.Core.Live where
 
-import Baerbel.Core.JSON (eventDelta, field, textField, numberField)
+import Baerbel.Core.CallTranscript (Speaker(..), speechFrom)
+import Baerbel.Core.JSON (field, textField)
 import Baerbel.Core.Background (BackgroundRules)
 import Baerbel.Core.Error (Failure(..), Result, failure)
-import Baerbel.Core.Speech (splitFrames)
-import Baerbel.Core.Recording (Timeline, transcriptBounds)
 import Control.Applicative ((<|>))
 import Data.Maybe (fromMaybe, isJust)
 import Data.Aeson (Value(..), decodeStrict', encode, object, (.=))
@@ -159,7 +158,6 @@ rememberOutput ident result state = state { outputs = Map.insert ident result (o
 cachedOutput :: Text -> ToolState -> Maybe Value
 cachedOutput ident = Map.lookup ident . outputs
 
-data InputFrame = InputFrame BS.ByteString Double
 data PlaybackFrame = PlaybackFrame Int BS.ByteString
 
 observeStarted :: Value -> Result Bool
@@ -169,23 +167,11 @@ observeStarted event = case textField "type" event of
   Just "session.closed" -> Left (failure "live_closed_before_start")
   _ -> Right False
 
-timedInput :: LiveConfig -> Double -> BS.ByteString -> ([InputFrame], BS.ByteString)
-timedInput cfg stamp bytes = (zipWith timed [0 :: Int ..] frames, rest)
-  where
-    (frames, rest) = splitFrames (liveFrameBytes cfg) bytes
-    byteRate = fromIntegral (liveInputRate cfg * 2)
-    firstAt = stamp - fromIntegral (BS.length bytes) / byteRate
-    frameTime = fromIntegral (liveFrameMicros cfg) / 1000000
-    timed index frame = InputFrame frame (firstAt + fromIntegral index * frameTime)
-
-selectInput :: LiveConfig -> Bool -> Double -> Maybe InputFrame -> InputFrame
-selectInput cfg suppressed stamp next = InputFrame frame recordedAt
-  where
-    silence = BS.replicate (liveFrameBytes cfg) 0
-    fallbackAt = stamp - fromIntegral (liveFrameMicros cfg) / 1000000
-    InputFrame received recordedAt = fromMaybe (InputFrame silence fallbackAt) next
-    frame | suppressed = silence
-          | otherwise = received
+selectInput :: LiveConfig -> Bool -> Maybe BS.ByteString -> BS.ByteString
+selectInput cfg suppressed next
+  | suppressed = silence
+  | otherwise = fromMaybe silence next
+  where silence = BS.replicate (liveFrameBytes cfg) 0
 
 decodeEvent :: Int -> BS.ByteString -> Result Value
 decodeEvent limit bytes = case decodeStrict' bytes of
@@ -217,24 +203,16 @@ pendingTools ownId state = not (Map.null (batches state)) || any pending (Map.ke
 
 trackInterruption :: Bool -> Value -> Bool
 trackInterruption active event = active && maybe False (not . T.null . T.strip) delta
-  where delta = eventDelta "session.input_transcript.delta" event
+  where delta = speechFrom Caller event
 
 appendTranscript :: Value -> Maybe (Text -> Text)
-appendTranscript event = fmap append (eventDelta "session.output_transcript.delta" event)
+appendTranscript event = fmap append (speechFrom Assistant event)
   where append delta = T.takeEnd 2000 . (<> delta)
 
 numberedCommand :: Int -> Value -> Value
 numberedCommand index (Object fields) = Object (KM.insert "event_id" (String ident) fields)
   where ident = "phone_tool_" <> T.pack (show index)
 numberedCommand _ value = value
-
-annotateTranscript :: Timeline -> Value -> Value
-annotateTranscript clock event@(Object fields) = case (numberField "start_ms" event, numberField "end_ms" event) of
-  (Just first, Just lastTime) -> case transcriptBounds first lastTime clock of
-    Just (start, end) -> Object (KM.insert "archive_start" (Number (realToFrac start)) (KM.insert "archive_end" (Number (realToFrac end)) fields))
-    Nothing -> event
-  _ -> event
-annotateTranscript _ event = event
 
 recoverable :: Set.Set Text -> Value -> Bool
 recoverable notices event = case field "error" event of

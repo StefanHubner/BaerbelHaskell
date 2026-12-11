@@ -295,12 +295,13 @@ checkAdmin says db conn files = do
   meterReport says store "owner" quiet "live_tool" ["call_id" .= ("call-1" :: Text.Text), "tool" .= ("contacts_search" :: Text.Text), "status" .= ("ok" :: Text.Text), "elapsed_ms" .= (420 :: Int)]
   meterReport says store "owner" quiet "live_tool" ["call_id" .= ("call-1" :: Text.Text), "tool" .= ("contacts_search" :: Text.Text), "status" .= ("error" :: Text.Text), "error" .= ("contacts_unavailable" :: Text.Text)]
   meterReport says store "owner" quiet "live_transcript" ["call_id" .= ("call-1" :: Text.Text), "delta" .= ("private words" :: Text.Text)]
+  _ <- execute_ conn "INSERT INTO call_trace (user_id, at, call_id, event, fields) VALUES ('web-signup', now(), 'call-1', 'live_transcript', '{\"speaker\":\"user\",\"delta\":\"hello\"}')"
   meterReport says store "owner" quiet "live_provider_error" ["call_id" .= ("call-1" :: Text.Text), "code" .= ("provider_error" :: Text.Text)]
   meterReport says store "owner" quiet "connected_call_finished" ["call_id" .= ("call-1" :: Text.Text), "destination" .= ("abroad" :: Text.Text), "seconds" .= (90 :: Int)]
-  fmap (fmap (map entrySummary)) (accountLog db "web-signup" "warning" 10) `shouldReturn`
+  fmap (fmap (map entrySummary)) (accountLog db "web-signup" "warning" Nothing 10) `shouldReturn`
     Right ["Voice provider error code=provider_error", "Tool contacts_search error: contacts_unavailable"]
-  fmap (fmap length) (accountLog db "" "info" 10) `shouldReturn` Right 4
-  fmap (fmap length) (accountLog db "someone-else" "info" 10) `shouldReturn` Right 0
+  fmap (fmap length) (accountLog db "" "info" Nothing 10) `shouldReturn` Right 4
+  fmap (fmap length) (accountLog db "someone-else" "info" Nothing 10) `shouldReturn` Right 0
   fmap (fmap (map (\c -> (countSubject c, countUses c, countFailures c)))) (toolCounts db) `shouldReturn`
     Right [("contacts_search", 2, 1), ("abroad", 1, 0)]
   case configured of
@@ -308,10 +309,15 @@ checkAdmin says db conn files = do
     Right settings -> do
       let admin = settings {settingsValues = Map.insert "PHONE_ASSISTANT_PORTAL_ADMINS" "other-admin, web-signup" (settingsValues settings)}
           app config = application (testPortal (parsed config) db files site (\_ _ -> pure ()) noEmail)
-      forM_ [["api","admin","usage"], ["api","admin","logs"], ["api","admin","tools"], ["api","admin","api-usage"]] $ \path -> do
+          reports = [["usage"], ["logs"], ["tools"], ["api-usage"], ["transcripts"], ["transcripts","web-signup","call-1"]]
+      forM_ (map (["api","admin"] ++) reports) $ \path -> do
         requestStatus (app settings) headers "GET" path B.empty `shouldReturn` status404
         requestStatus (app admin) [] "GET" path B.empty `shouldReturn` status401
         requestStatus (app admin) headers "GET" path B.empty `shouldReturn` status200
+      let logs cursor req = app admin req {Wai.queryString = [("before", Just cursor)]}
+          getLogs cursor = requestStatus (logs cursor) headers "GET" ["api","admin","logs"] B.empty
+      getLogs "1" `shouldReturn` status200
+      getLogs "1x" `shouldReturn` status400
 
 checkAddressBook :: Database -> Connection -> FilePath -> Expectation
 checkAddressBook db conn files = do

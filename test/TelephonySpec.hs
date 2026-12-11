@@ -14,7 +14,6 @@ import Baerbel.Runtime.ManagedMedia (ManagedCall(..), newRegistry, withManaged)
 import Baerbel.Runtime.Server (socketMedia)
 import Baerbel.Core.PhoneNumber (PhoneMetadata, validateNumber)
 import TestSupport (settingsCall, withRule)
-import Baerbel.Runtime.Recording
 import qualified Baerbel.Core.Telephony as Native
 import qualified Baerbel.Runtime.Telephony.Owner as Native
 import Baerbel.Core.Routing
@@ -37,16 +36,12 @@ import Baerbel.Core.Asterisk (ProLine(..), Roster(..), Sip(..), Site(..), outbou
 import Baerbel.Core.Telephony (homeIdentity)
 import Baerbel.Runtime.Asterisk (buildRoster)
 import System.FilePath ((</>))
-import qualified Data.Sequence as S
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (encodeUtf8, decodeUtf8)
 import Network.Socket (Socket, Family(AF_UNIX, AF_INET), SocketType(Stream), SockAddr(SockAddrInet), SocketOption(ReuseAddr), accept, bind, close, defaultProtocol, listen, setSocketOption, socket, socketPair, tupleToHostAddress, shutdown, ShutdownCmd(ShutdownBoth))
 import qualified Network.Socket.ByteString as N
-import System.Directory (getTemporaryDirectory, removeFile)
-import System.IO (hClose, openBinaryTempFile)
-import System.Posix.Files (setFileTimesHiRes)
 import Test.Hspec
 import Test.QuickCheck hiding (Failure, Result, collect)
 
@@ -58,7 +53,6 @@ spec = do
   describe "Restricted incoming calls" incomingSpec
   describe "Public session composition" publicSpec
   describe "Native call state" callSpec
-  describe "Call recording" recordingSpec
   describe "Pure number metadata" phoneSpec
   describe "Native call interpreter" nativeSpec
   describe "Managed media boundaries" managedSpec
@@ -267,54 +261,6 @@ callSpec = do
     let state = initialCall "call" Owner channel
     finishCall True False True state `shouldBe` Right (state, [])
 
-recordingSpec :: Spec
-recordingSpec = do
-  it "bounds an archive interval from adjacent flush positions" $ do
-    let anchors = S.fromList [Anchor 10 0, Anchor 11 8000, Anchor 12 16000]
-    sampleBounds anchors 10.5 `shouldBe` Right (4000, 4000)
-    sampleBounds anchors 9 `shouldBe` Right (0, 0)
-    sampleBounds anchors 13 `shouldBe` Right (16000, 16000)
-  it "maps partial provider sends back to telephone timestamps" $ do
-    let timeline = addFrame 20 (addFrame 10 emptyTimeline)
-    let result = sentSamples 720 timeline
-    fmap (transcriptBounds 0 30) result `shouldBe` Right (Just (10, 20.01))
-    fmap (transcriptBounds 0 30 . resetTimeline) result `shouldBe` Right (Just (10, 20.01))
-  it "rejects invalid recording duration before accessing the archive" $ do
-    let state = ArchiveState S.empty 0 False
-    clipBounds state 10 10 `shouldBe` Left (failure "recording_invalid_interval")
-    clipBounds state 0 601 `shouldBe` Left (failure "recording_invalid_interval")
-  it "opens a finalized PCM archive and reads its exact bounded bytes" $ bracket makeArchive removeArchive $ \(directory, identity, _) -> do
-    opened <- openRecording directory identity
-    case opened of
-      Left problem -> expectationFailure (show problem)
-      Right archive -> bracket (pure archive) closeRecording checkArchive
-
-makeArchive :: IO (FilePath, Text, FilePath)
-makeArchive = do
-  directory <- getTemporaryDirectory
-  (path, handle) <- openBinaryTempFile directory "baerbel-recording-test"
-  hClose handle
-  removeFile path
-  let identity = T.pack (reverse (takeWhile (/= '/') (reverse path)))
-  let wavePath = path ++ ".wav"
-  let pcm = B.replicate 16000 1
-  let format = B.pack [16,0,0,0,1,0,1,0,64,31,0,0,128,62,0,0,2,0,16,0]
-  let header = "RIFF" <> B.pack [164,62,0,0] <> "WAVEfmt " <> format <> "data" <> B.pack [128,62,0,0]
-  B.writeFile wavePath (header <> pcm)
-  setFileTimesHiRes wavePath 1000 1000
-  pure (directory, identity, wavePath)
-
-removeArchive :: (FilePath, Text, FilePath) -> IO ()
-removeArchive (_, _, path) = removeFile path
-
-checkArchive :: Archive -> IO ()
-checkArchive archive = do
-  result <- readClip archive 999.25 999.75
-  let state = ArchiveState (S.fromList [Anchor 999 0, Anchor 1000 8000]) 8000 True
-  let expected = fmap (\(_, size) -> B.replicate size 1) (clipBounds state 999.25 999.75)
-  result `shouldBe` expected
-  readClip archive 1 2 `shouldReturn` Left (failure "recording_excerpt_exceeds_bounds")
-
 data PhoneCase = PhoneCase Text Text Bool
 newtype PhoneFixtures = PhoneFixtures [PhoneCase]
 
@@ -453,7 +399,7 @@ revokedFake connection variables message
   | otherwise = respondFake connection variables message
 
 nativeConfig :: Native.TelephonyConfig
-nativeConfig = Native.TelephonyConfig "test" "test" True (RouteSettings "44" True True True True) 2 "/tmp" nativeRules amiTestRules
+nativeConfig = Native.TelephonyConfig "test" "test" True (RouteSettings "44" True True True True) 2 nativeRules amiTestRules
   (RoutePhrases "" "" "" "" "" "" "" "")
 
 nativeMedia :: Native.TelephonyMedia

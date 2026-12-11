@@ -6,8 +6,10 @@ import Baerbel.Core.HTTP (Auth(Aws), Body(..), Credentials(..), HttpPolicy, Requ
 import Baerbel.Core.JSON (jsonOptions)
 import GHC.Generics (Generic)
 import Baerbel.Core.Mail (Draft(..))
+import Baerbel.Core.MIME (File(..))
 import Data.Aeson (FromJSON(..), genericParseJSON, object, (.=))
 import Data.Text (Text)
+import qualified Data.ByteString.Base64 as Base64
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as T
 import Data.Time (UTCTime)
@@ -38,7 +40,13 @@ sendEmailRequest policy region auth now sender draft =
     request = (httpRequest policy "POST" url (JsonBody payload)) {requestHeaders = [("content-type", "application/json")]}
     payload = object
       ([ "FromEmailAddress" .= sender, "Destination" .= object ["ToAddresses" .= [draftRecipient draft]]
-      , "Content" .= object ["Simple" .= object ["Subject" .= content (draftSubject draft), "Body" .= object bodies]] ]
+      , "Content" .= object ["Simple" .= object simple] ]
       <> ["ReplyToAddresses" .= [address] | Just address <- [draftReplyTo draft]])
     bodies = ["Text" .= content (draftBody draft)] <> ["Html" .= content html | Just html <- [draftHTML draft]]
+    simple = ["Subject" .= content (draftSubject draft), "Body" .= object bodies] <> attachments (draftFiles draft)
+    attachments [] = []
+    attachments files = ["Attachments" .= map attachment files]
+    attachment file = object ["FileName" .= fileName file, "ContentType" .= fileMime file, "RawContent" .= bytes
+      , "ContentDisposition" .= ("ATTACHMENT" :: Text), "ContentTransferEncoding" .= ("BASE64" :: Text)]
+      where bytes = T.decodeUtf8 (Base64.encode (fileBytes file))
     content value = object ["Data" .= value, "Charset" .= ("UTF-8" :: Text)]

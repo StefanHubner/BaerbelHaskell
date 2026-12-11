@@ -1,6 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module LoggingSpec (spec) where
 
+import Baerbel.Core.Logging (projectSpeech)
 import Baerbel.Runtime.Logging
 import Control.Exception (bracket)
 import Data.Aeson (Value(..), object, (.=), eitherDecodeStrict')
@@ -21,12 +22,13 @@ spec = do
         expected = [("owner_note_rejected", ["action" .= ("send" :: Text), "state" .= ("active" :: Text), "error" .= ("notes_pending" :: Text)])]
     projectEvent True event `shouldBe` expected
     projectEvent False event `shouldBe` []
-  it "logs transcript text only for owner sessions and never tool arguments/results" $ do
+  it "projects spoken text separately from metadata and omits tool arguments and results" $ do
     let transcript = object ["type" .= ("session.input_transcript.delta" :: Text), "delta" .= ("private transcript" :: Text)]
         tool = object ["type" .= ("phone.tool" :: Text), "tool" .= ("gmail_send" :: Text),
           "status" .= ("ok" :: Text), "arguments" .= ("private draft" :: Text), "result" .= ("private receipt" :: Text)]
     projectEvent False transcript `shouldBe` []
-    map fst (projectEvent True transcript) `shouldBe` ["live_transcript"]
+    projectEvent True transcript `shouldBe` []
+    fmap fst (projectSpeech transcript) `shouldBe` Just "live_transcript"
     case projectEvent True tool of
       [(name, fields)] -> do
         name `shouldBe` "live_tool"

@@ -9,7 +9,6 @@ import qualified MailSpec
 import qualified MailContentSpec
 import qualified MetricsSpec
 import qualified MessagesSpec
-import qualified NoteMailSpec
 import qualified EventsSpec
 import qualified HTTPSpec
 import qualified LoggingSpec
@@ -37,7 +36,6 @@ main = withCluster $ hspec $ do
   MessagesSpec.spec
   MailContentSpec.spec
   MailSpec.spec
-  NoteMailSpec.spec
   EventsSpec.spec
   HTTPSpec.spec
   LoggingSpec.spec

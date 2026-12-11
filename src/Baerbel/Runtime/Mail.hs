@@ -1,17 +1,21 @@
 module Baerbel.Runtime.Mail
-  ( Mail(..), withMail, ownerMailTools, runMailWorker, pollMail, sendFromOwner ) where
+  ( Mail(..), OwnerMail(..), NoteDelivery, withMail, ownerMailTools, runMailWorker, pollMail, sendFromOwner ) where
 
 import Baerbel.Core.Concurrent (secondsToMicros)
+import Baerbel.Core.Call (Call)
 import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Core.JSON (decodeValue)
 import Baerbel.Core.Mail
 import Baerbel.Core.MailConfig (MailConfig(..))
+import Baerbel.Core.MailTask (reportDraft)
+import Baerbel.Core.MIME (transcriptFile)
 import Baerbel.Runtime.Effects (within)
 import Baerbel.Runtime.Port.HTTP (Client, rawSend)
 import Baerbel.Runtime.InboundMime (TextPart(PlainText), withMimeReader)
 import Baerbel.Runtime.Logging (Report)
+import Baerbel.Runtime.Ledger (accountLedger, durable)
 import Baerbel.Runtime.MailAWS
-import Baerbel.Runtime.MailTasks (AccountCall, ContactLookup, PhoneTask(..), emailCommand, messageText, phoneCommand)
+import Baerbel.Runtime.MailTasks (AccountCall, ContactLookup, PhoneTask(..), PhoneInstruction(..), emailCommand, messageText, phoneCommand)
 import Baerbel.Runtime.Store.Mail
 import Baerbel.Runtime.Store.Portal (initializePortal)
 import Baerbel.Runtime.OutboundCall (PlaceCall)
@@ -24,6 +28,7 @@ import Control.Monad (forever, unless)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import Data.Aeson (FromJSON(..), Value, object, withObject, (.:), (.:?), (.!=), (.=))
+import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -114,15 +119,42 @@ pollMail aws bucket index report = runExceptT (ExceptT (receiveMail aws) >>= map
         now <- lift getCurrentTime
         Just <$> ExceptT (index now mail)
 
-ownerMailTools :: Mail -> AccountStore -> IO (Execute, Value -> IO (), Text -> Text -> IO ())
-ownerMailTools mail store = do
-  speech <- newTVarIO initialSpeech
-  let observe event = atomically (modifyTVar' speech (observeSpeech event))
-      consume quote = atomically (stateTVar speech (useInstruction quote))
-      execute = ownerTool mail store consume
-      -- Run by the task worker like a task given on the phone; the result goes by email.
-      emailTask ident text = mailDelegate mail (PhoneTask store ident text (Just ReportByEmail))
-  pure (execute, observe, emailTask)
+type NoteDelivery = Text -> Text -> Text -> IO (Result Value)
+
+data OwnerMail = OwnerMail
+  { executeMail :: Execute, observeMail :: Value -> IO (), queueMeeting :: Text -> Text -> IO ()
+  , deliverNote :: NoteDelivery }
+
+ownerMailTools :: Mail -> AccountStore -> Call -> IO OwnerMail
+ownerMailTools mail store call = tools <$> newTVarIO initialSpeech
+  where
+    tools speech = OwnerMail (ownerTool mail store consume) observe meeting (sendNote mail store call)
+      where
+        observe event = atomically (modifyTVar' speech (observeSpeech event))
+        consume quote = atomically (stateTVar speech (useInstruction quote))
+    meeting ident transcript = mailDelegate mail (PhoneTask store ident (Meeting transcript))
+
+-- Keep the note's content out of the delivery log. The ledger fingerprints
+-- the inputs and stores the outcome so an interrupted send is never repeated.
+sendNote :: Mail -> AccountStore -> Call -> NoteDelivery
+sendNote mail store call ident transcript summary = first noteIssue <$> durable ledger key "owner_note" payload submit
+  where
+    -- Existing owner-note IDs live in this receipt namespace, including on
+    -- installations that predate SES delivery. Reusing it prevents a resend.
+    ledger = accountLedger store "gmail"
+    key = "owner-note:" <> ident
+    payload = object ["transcript" .= transcript, "summary" .= summary]
+    file = transcriptFile "note-transcript.txt" transcript
+    draft (email, _) = reportDraft call email "" summary [file]
+    submit = first noteIssue <$> runExceptT (ExceptT (taskContact store) >>= except . draft >>= send)
+    send message = sent <$ (lift getCurrentTime >>= submitAt message)
+    submitAt message now = ExceptT (sendFromOwner (mailAPI mail) (mailDomain mail) (mailDailyLimit mail) store now key message)
+    sent = object ["status" .= ("ok" :: Text), "result" .= ("sent" :: Text)]
+
+noteIssue :: Failure -> Failure
+noteIssue issue
+  | failureUncertain issue = Failure "note_send_outcome_unknown_do_not_retry" True
+  | otherwise = failure "note_send_failed"
 
 useInstruction :: Text -> Speech -> (Bool, Speech)
 useInstruction quote speech
@@ -158,7 +190,7 @@ ownerTool mail store consume name args ident = runExceptT $ case name of
       unless allowed (except (Left (failure "mail_owner_instruction_required")))
     delegate (TaskArgs quote task channel) = do
       instructed quote
-      lift (mailDelegate mail (PhoneTask store ident (T.take 2000 task) channel))
+      lift (mailDelegate mail (PhoneTask store ident (Delegation (T.take 2000 task) channel)))
       pure (result ["queued" .= True])
     address prefix = result ["address" .= emailAddress (mailDomain mail) prefix]
     list = do

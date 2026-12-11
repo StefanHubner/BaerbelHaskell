@@ -1,18 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-frontend=${1:-}
+frontend=${1:?frontend directory required}
 cd "$root"
-release_dir="$root/release"
-if [[ -n "$frontend" ]]; then
-  release_dir="$root/.portal-release"
-fi
+release_dir="$root/.portal-release"
 archive="$release_dir/baerbel-linux-x86_64.tar.gz"
 source_status=$(git status --porcelain)
-if [[ -n "$source_status" && -z "$frontend" ]]; then
-  printf 'Commit or remove source changes before packaging.\n' >&2
-  exit 2
-fi
 ./scripts/prepare-build.sh
 stack build --test --no-run-tests
 install_root=$(stack path --local-install-root)
@@ -32,11 +25,9 @@ install -m 0644 config/tools/*.yaml "$stage/baerbel/config/tools/"
 install -m 0644 config/asterisk/*.conf.in "$stage/baerbel/config/asterisk/"
 cp -r native/licenses "$stage/baerbel/native/"
 install -m 0644 deploy/phone-assistant.service deploy/phone-assistant.logrotate "$stage/baerbel/deploy/"
-if [[ -n "$frontend" ]]; then
-  mkdir "$stage/baerbel/frontend"
-  cp -r -- "$frontend"/{index.html,register.html,login.html,account.html,admin.html,checkout-return.html,application,designs,de} "$stage/baerbel/frontend/"
-  rm -rf -- "$stage/baerbel/frontend/designs/"{desk.html,desk.js,desk.css}  # the design desk is for development only
-fi
+mkdir "$stage/baerbel/frontend"
+cp -r -- "$frontend"/{index.html,register.html,login.html,account.html,admin.html,checkout-return.html,application,designs,de} "$stage/baerbel/frontend/"
+rm -rf -- "$stage/baerbel/frontend/designs/"{desk.html,desk.js,desk.css}  # the design desk is for development only
 {
   git rev-parse HEAD
   if [[ -n "$source_status" ]]; then

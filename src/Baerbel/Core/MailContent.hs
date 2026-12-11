@@ -25,7 +25,8 @@ import qualified Data.Text as Text
       toLower,
       unpack )
 import qualified Data.Text.Encoding as Text
-    ( decodeUtf8', encodeUtf8 )
+    ( decodeUtf8', decodeUtf8With, encodeUtf8 )
+import Data.Text.Encoding.Error (lenientDecode)
 
 htmlText :: Text -> Text
 htmlText = htmlTextWith ["head", "script", "style"] ["p", "div", "br", "li", "tr", "h1", "h2", "h3"] ["p", "div", "li", "tr"]
@@ -45,12 +46,14 @@ visible hidden opening closing depth (tag : rest) = output <> visible hidden ope
       TagText value | depth == 0 -> (depth, [value])
       _ -> (depth, [])
 
-data Decoder = Decoded Text | Unicode Text ByteString | System String ByteString
+data Decoder = Decoded Text | System String ByteString
+
+utf8Body :: ByteString -> Text
+utf8Body = Text.decodeUtf8With lenientDecode
 
 bodyDecoder :: Text -> ByteString -> Result Decoder
 bodyDecoder charset bytes
-  | name == "utf-8", Right value <- Text.decodeUtf8' input = Right (Decoded value)
-  | unicodeName name = Right (Unicode name input)
+  | name == "utf-8" = Right (Decoded (utf8Body input))
   | otherwise = systemDecoder True name input
   where (name, input) = encodingInput charset bytes
 
@@ -64,9 +67,6 @@ systemDecoder replace name bytes
     invalidName char = not (isAscii char && (isAlphaNum char || char `elem` ("-_." :: String)))
     selected | replace = Text.unpack name <> "//TRANSLIT"
              | otherwise = Text.unpack name
-
-unicodeName :: Text -> Bool
-unicodeName name = any (`Text.isPrefixOf` name) ["utf-8", "utf-16", "utf-32"]
 
 encodingInput :: Text -> ByteString -> (Text, ByteString)
 encodingInput charset bytes = case compact of

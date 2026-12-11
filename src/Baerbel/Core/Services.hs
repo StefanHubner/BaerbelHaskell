@@ -9,7 +9,6 @@ import Baerbel.Core.HTTP (Auth(..), authorize, Request(..))
 import Baerbel.Core.Profile ( ProfileState(..), snapshot )
 import Baerbel.Core.Directory ( DirectoryRules )
 import Baerbel.Core.Gmail (sendUrl)
-import Baerbel.Core.NoteMail ( NoteMailRules )
 import Baerbel.Core.ProviderConfig
     ( CalendarRules, ContactsRules, GmailRules, MapsRules(mapsDetailsUrl), ProfileRules, RouteRules, WindguruRules )
 import Baerbel.Core.Store ( StoreRules )
@@ -63,7 +62,7 @@ data ServiceRules = ServiceRules
   { httpMutations :: [(Text, Mutation)], serviceGoogle :: Google
   , gmailToolset :: Toolset GmailRules, calendarToolset :: Toolset CalendarRules, profileToolset :: Toolset ProfileRules
   , contactsToolset :: Toolset ContactsRules, mapsToolset :: Toolset MapsRules, mapsRoute :: RouteRules
-  , windToolset :: Toolset WindguruRules, noteMail :: NoteMailRules, callerDirectory :: DirectoryRules
+  , windToolset :: Toolset WindguruRules, callerDirectory :: DirectoryRules
   , memoryRules :: StoreRules, profilePrefix :: Text, mapsKey :: Text, mapsElevation :: Bool }
 
 serviceRules :: Settings -> Result ServiceRules
@@ -74,7 +73,7 @@ serviceRules settings = do
   mutations <- traverse (mutationTarget (toolsetRules gmail) (toolsetRules calendar)) configured
   ServiceRules mutations <$> google settings <*> pure gmail <*> pure calendar <*> provider "profile" ["PROFILE_TOOLS"]
   <*> provider "contacts" ["CONTACTS_TOOLS"] <*> provider "maps" ["MAPS_TOOLS"] <*> rule settings "providers" "route"
-  <*> provider "windguru" ["WINDGURU_TOOLS", "WINDGURU_SET_TOOL"] <*> rule settings "notes" "mail"
+  <*> provider "windguru" ["WINDGURU_TOOLS", "WINDGURU_SET_TOOL"]
   <*> rule settings "incoming_contacts" "directory" <*> rule settings "profile" "store" <*> rule settings "profile" "contextPrefix"
   <*> pure (setting settings "GOOGLE_MAPS_API_KEY") <*> booleanSetting settings "PHONE_ASSISTANT_MAPS_ELEVATION"
   where

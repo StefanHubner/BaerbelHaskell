@@ -5,7 +5,6 @@ module Baerbel.Runtime.OutboundCall
 import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.Call (Call(..), CallRules(..), OutboundRules(..), callTelephony)
 import Baerbel.Core.Error (failure, Failure(..), orFailure, Result)
-import Baerbel.Core.JSON (textField)
 import Baerbel.Core.CallTranscript (addDelta, answeredStatus, noTurns, renderTurns)
 import Baerbel.Core.Session (CallPurpose, announcementConfig, outboundConversation)
 import Baerbel.Core.Telephony (CallReport(..), TelephonyConfig(..))
@@ -15,8 +14,8 @@ import Baerbel.Runtime.Effects (withResult, within)
 import Baerbel.Runtime.EndCall
 import Baerbel.Runtime.Live (LiveConfig, runLiveSession)
 import Baerbel.Runtime.Port.Media (LiveControls(..), Media(..))
-import Baerbel.Runtime.Logging (Report, reportOwnerEvent)
 import Baerbel.Runtime.Random (randomUUID)
+import Baerbel.Runtime.Trace (Reports(reportEvent), CallRole(TaskCall), callKind, observeCall)
 import Baerbel.Runtime.Usage (meterReport, meteredCall)
 import Baerbel.Runtime.Server (CallHandler, socketMedia)
 import Baerbel.Runtime.Store.Accounts (outboundOwnerName)
@@ -24,7 +23,6 @@ import Baerbel.Runtime.Store.Database (AccountStore(..))
 import Control.Concurrent (MVar, newMVar)
 import Control.Concurrent.STM (atomically, modifyTVar', newEmptyTMVarIO, newTVarIO, putTMVar, readTVarIO, takeTMVar, writeTVar)
 import Control.Exception (bracket_)
-import Control.Monad (when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import Data.Aeson (Value, (.=))
@@ -49,19 +47,21 @@ claimOutbound (OutboundCalls pending) ident = stateMVar pending remove
     remove calls = (Map.delete ident calls, fmap const (Map.lookup ident calls))
 
 -- Answered calls come back to the owner socket (host:port).
-placeOutboundCall :: Report -> OutboundCalls -> Text -> PlaceCall
-placeOutboundCall report (OutboundCalls pending) socket call purpose store number brief =
+placeOutboundCall :: Reports -> OutboundCalls -> Text -> PlaceCall
+placeOutboundCall reports (OutboundCalls pending) socket call purpose store number brief =
   runExceptT (ExceptT (outboundOwnerName store) >>= ExceptT . prepare)
   where
+    report = reportEvent reports
     prepare name = do
       let (cfg, ending) = outboundConversation call purpose name brief
       ident <- randomUUID
       ended <- newEmptyTMVarIO
       let says = logWording (callRules call)
-          metered = meterReport says store "task" report
-          closed event = when (textField "type" event == Just "phone.session_closed") (reportOwnerEvent metered ident event)
-          serve = meteredCall says store "task" report (\_ client -> do
-            outcome <- conversation call cfg ending closed client
+          kind = callKind TaskCall
+          metered = meterReport says store kind report
+          observe = observeCall TaskCall reports metered (accountStoreId store) ident
+          serve = meteredCall says store kind report (\_ client -> do
+            outcome <- conversation call cfg ending observe client
             atomically (putTMVar ended outcome)
             pure (Right ())) ident
           start = updateMVar pending (Map.insert ident serve)
@@ -113,10 +113,10 @@ callOutcome [event]
 callOutcome _ = Left (Failure "outbound_result_unknown" True)
 
 conversation :: Call -> LiveConfig -> EndConfig -> (Value -> IO ()) -> Socket -> IO CallReport
-conversation call cfg ending closed client = do
+conversation call cfg ending report client = do
   transcript <- newTVarIO noTurns
   controls <- newTVarIO Nothing
-  let observe event = atomically (modifyTVar' transcript (addDelta event)) >> closed event
+  let observe event = atomically (modifyTVar' transcript (addDelta event)) >> report event
       media = (socketMedia (socketRules (callRules call)) client (const (pure ())) observe)
         {installControls = atomically . writeTVar controls . Just}
       execute "end_call" args request = runExceptT $ do

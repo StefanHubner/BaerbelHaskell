@@ -16,7 +16,7 @@ Runtime owns transport, files/databases, clocks, mutable state, concurrency, nat
 
 ## Configuration ownership and future users
 
-Keep shared application defaults, rules and schemas in `config/global.yaml`, shared phone-number reference metadata in `config/phone-numbers.json`, and each user's credentials and state in the private SQLite user database. Development-only synthesis settings belong in `test/live/config.json` and stay out of production releases. Standard accounts share the assistant access number and have private memory and integrations. The first Pro account uses a dedicated number for incoming calls. Asterisk owns the handset and carrier bindings. Resolve the account before using personal resources. Keep model and effort application-wide.
+Keep shared application defaults, rules and schemas in `config/global.yaml`, shared phone-number reference metadata in `config/phone-numbers.json`, and each user's credentials and state in the private SQLite user database. Standard accounts share the assistant access number and have private memory and integrations. The first Pro account uses a dedicated number for incoming calls. Asterisk owns the handset and carrier bindings. Resolve the account before using personal resources. Keep model and effort application-wide.
 
 ## Voice, language and wording
 

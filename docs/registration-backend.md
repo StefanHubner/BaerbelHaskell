@@ -77,7 +77,7 @@ The Google connection routes and phone tools require an active Enterprise accoun
 
 Use a web OAuth client with a fixed HTTPS callback. Reuse the existing scope and token validation code. Bind a short-lived, single-use `state` and PKCE verifier to the account, service and browser session. Request offline access and validate the scopes Google actually granted. Save through the existing transactional credential store, which updates the grant, scopes and service connection together. Preserve a working connection if new consent fails or returns insufficient scopes. Reuse a still-valid refresh token only when it covers the requested service and belongs to the same Google authorization. Report a revoked grant as requiring reconnection. The next call sees a connection or disconnection directly from SQLite. Confirm the production Google consent setup and any required verification before public signup. [Existing credential store](../src/Baerbel/Runtime/UserDatabase.hs#L47) · [Google web-server OAuth](https://developers.google.com/identity/protocols/oauth2/web-server)
 
-Keep the owner session usable if an optional connection disappears. Gmail-dependent features such as emailed owner notes become unavailable until Gmail is restored.
+Keep the owner session usable if an optional connection disappears. Disconnecting Gmail disables its inbox tools. Emailed notes use the account’s Bärbel mailbox and its verified destination.
 
 ## Operator emails
 

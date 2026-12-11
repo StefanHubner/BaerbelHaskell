@@ -1,10 +1,13 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- The decisions of a mailed or phoned task: how its call ends up in the report, and what it asks the model.
-module Baerbel.Core.MailTask (channelName, callFailure, callNotice, outcomeText, taskNumber, taskPayload) where
+module Baerbel.Core.MailTask (channelName, callFailure, callNotice, outcomeText, reportDraft, taskNumber, taskPayload) where
 
-import Baerbel.Core.Call (Models(..))
-import Baerbel.Core.Error (Failure(..), Result)
-import Baerbel.Core.Mail (ReportChannel(..), mailReplyFormat)
+import Baerbel.Core.Accounts (AccountConfig(language))
+import Baerbel.Core.Call (Call(..), Models(..))
+import Baerbel.Core.Error (Failure(..), Result, orFailure)
+import Baerbel.Core.Mail (Draft(..), ReportChannel(..), mailReplyFormat, taskReply)
+import Baerbel.Core.MIME (File)
+import Baerbel.Core.Wording (Wording(replyLayout, replySubject))
 import Baerbel.Core.Protocol (chatOptions)
 import Baerbel.Core.Routing (NumberValidator)
 import Baerbel.Core.Telephony (CallReport(..))
@@ -14,6 +17,13 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
+
+reportDraft :: Call -> Maybe Text -> Text -> Text -> [File] -> Result Draft
+reportDraft call email subject message files = build <$> orFailure "task_owner_email_unavailable" email
+  where
+    wording = callWording call
+    build address = draft {draftFiles = files}
+      where draft = taskReply (replyLayout wording) (language (callAccount call)) (replySubject wording) address subject message
 
 channelName :: ReportChannel -> Text
 channelName ReportByEmail = "email"

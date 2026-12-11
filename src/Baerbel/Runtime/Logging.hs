@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Baerbel.Runtime.Logging
-  ( Report, withLogging, eventRecord, reportOwnerEvent, reportIncomingEvent, projectEvent
+  ( Report, withLogging, eventRecord, reportMetadata, projectEvent
   ) where
 
 import Baerbel.Core.JSON ( encodeBytes )
@@ -112,14 +112,8 @@ observedIdentity (Left problem)
   | isDoesNotExistError problem = Right Nothing
   | otherwise = Left (failure "log_file_unavailable")
 
-reportOwnerEvent :: Report -> Text -> Value -> IO ()
-reportOwnerEvent = reportProjected True
-
-reportIncomingEvent :: Report -> Text -> Value -> IO ()
-reportIncomingEvent = reportProjected False
-
-reportProjected :: Bool -> Report -> Text -> Value -> IO ()
-reportProjected owner output identifier event = mapM_ emit (projectEvent owner event)
+reportMetadata :: Bool -> Report -> Text -> Value -> IO ()
+reportMetadata owner output identifier event = mapM_ emit (projectEvent owner event)
   where
     emit :: (Text, [Pair]) -> IO ()
     emit (name, fields) = output name (("call_id" .= identifier) : fields)

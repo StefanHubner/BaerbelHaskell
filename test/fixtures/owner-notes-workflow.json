@@ -1,7 +1,6 @@
 [
   {
     "label": "argument shapes and quote validation",
-    "audio": "ok",
     "receipt": {
       "status": "ok",
       "result": "sent"
@@ -13,9 +12,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -41,9 +38,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -69,9 +64,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -99,9 +92,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -129,9 +120,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -159,9 +148,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -190,9 +177,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -220,9 +205,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -248,9 +231,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -280,9 +261,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -307,14 +286,13 @@
       {
         "tool": "owner_note_send",
         "arguments": {
-          "completion_phrase": "!"
+          "completion_phrase": "!",
+          "summary": "Summary of the selected note."
         },
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -339,14 +317,13 @@
       {
         "tool": "owner_note_send",
         "arguments": {
-          "completion_phrase": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          "completion_phrase": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "summary": "Summary of the selected note."
         },
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -367,28 +344,16 @@
             "error": "completion_phrase_required"
           }
         ]
-      }
-    ]
-  },
-  {
-    "label": "archive unavailable",
-    "audio": "ok",
-    "receipt": {
-      "status": "ok",
-      "result": "sent"
-    },
-    "steps": [
+      },
       {
-        "tool": "owner_note_start",
+        "tool": "owner_note_send",
         "arguments": {
-          "start_quote": ""
+          "completion_phrase": "send it"
         },
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": false,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -396,15 +361,44 @@
         "settled": true,
         "expected": {
           "status": "error",
-          "error": "call_recording_unavailable"
+          "error": "note_summary_required"
         },
         "pending": false,
         "deliveries": [],
         "logs": [
           {
-            "action": "start",
+            "action": "send",
             "state": "idle",
-            "error": "call_recording_unavailable"
+            "error": "note_summary_required"
+          }
+        ]
+      },
+      {
+        "tool": "owner_note_send",
+        "arguments": {
+          "completion_phrase": "send it",
+          "summary": "  "
+        },
+        "snapshot": {
+          "fragments": [],
+          "last_delta": 0.0,
+          "now": 100.0,
+          "sequence": 0,
+          "dropped_through": 0
+        },
+        "later": null,
+        "settled": true,
+        "expected": {
+          "status": "error",
+          "error": "note_summary_required"
+        },
+        "pending": false,
+        "deliveries": [],
+        "logs": [
+          {
+            "action": "send",
+            "state": "idle",
+            "error": "note_summary_required"
           }
         ]
       }
@@ -412,7 +406,6 @@
   },
   {
     "label": "unique retroactive quote and cached receipt",
-    "audio": "ok",
     "receipt": {
       "status": "ok",
       "result": "sent"
@@ -427,15 +420,11 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "Remember milk, send it",
-              "start": 1,
-              "end": 2
+              "text": "Remember milk, send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -444,8 +433,7 @@
         "expected": {
           "status": "ok",
           "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
+          "instruction": "The note is selected from the transcript. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content."
         },
         "pending": true,
         "deliveries": [],
@@ -454,21 +442,18 @@
       {
         "tool": "owner_note_send",
         "arguments": {
-          "completion_phrase": "send it"
+          "completion_phrase": "send it",
+          "summary": "Summary of the selected note."
         },
         "snapshot": {
           "fragments": [
             {
               "sequence": 1,
-              "text": "Remember milk, send it",
-              "start": 1,
-              "end": 2
+              "text": "Remember milk, send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -476,15 +461,11 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "Remember milk, send it",
-              "start": 1,
-              "end": 2
+              "text": "Remember milk, send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -497,7 +478,8 @@
         "deliveries": [
           [
             "note-1",
-            "Remember milk, send it"
+            "Remember milk, send it",
+            "Summary of the selected note."
           ]
         ],
         "logs": []
@@ -505,21 +487,18 @@
       {
         "tool": "owner_note_send",
         "arguments": {
-          "completion_phrase": "send it"
+          "completion_phrase": "send it",
+          "summary": "Summary of the selected note."
         },
         "snapshot": {
           "fragments": [
             {
               "sequence": 1,
-              "text": "Remember milk, send it",
-              "start": 1,
-              "end": 2
+              "text": "Remember milk, send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -533,7 +512,8 @@
         "deliveries": [
           [
             "note-1",
-            "Remember milk, send it"
+            "Remember milk, send it",
+            "Summary of the selected note."
           ]
         ],
         "logs": []
@@ -545,15 +525,11 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "Remember milk, send it",
-              "start": 1,
-              "end": 2
+              "text": "Remember milk, send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -568,7 +544,8 @@
         "deliveries": [
           [
             "note-1",
-            "Remember milk, send it"
+            "Remember milk, send it",
+            "Summary of the selected note."
           ]
         ],
         "logs": [
@@ -588,15 +565,11 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "Remember milk, send it",
-              "start": 1,
-              "end": 2
+              "text": "Remember milk, send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -605,14 +578,14 @@
         "expected": {
           "status": "ok",
           "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
+          "instruction": "The note is selected from the transcript. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content."
         },
         "pending": true,
         "deliveries": [
           [
             "note-1",
-            "Remember milk, send it"
+            "Remember milk, send it",
+            "Summary of the selected note."
           ]
         ],
         "logs": []
@@ -620,21 +593,18 @@
       {
         "tool": "owner_note_send",
         "arguments": {
-          "completion_phrase": "send it"
+          "completion_phrase": "send it",
+          "summary": "Summary of the selected note."
         },
         "snapshot": {
           "fragments": [
             {
               "sequence": 1,
-              "text": "Remember milk, send it",
-              "start": 1,
-              "end": 2
+              "text": "Remember milk, send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -642,15 +612,11 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "Remember milk, send it",
-              "start": 1,
-              "end": 2
+              "text": "Remember milk, send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -663,11 +629,13 @@
         "deliveries": [
           [
             "note-1",
-            "Remember milk, send it"
+            "Remember milk, send it",
+            "Summary of the selected note."
           ],
           [
             "note-2",
-            "Remember milk, send it"
+            "Remember milk, send it",
+            "Summary of the selected note."
           ]
         ],
         "logs": []
@@ -676,7 +644,6 @@
   },
   {
     "label": "prospective note keeps later complete utterance",
-    "audio": "ok",
     "receipt": {
       "status": "ok",
       "result": "sent"
@@ -691,15 +658,11 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "old words",
-              "start": 1,
-              "end": 2
+              "text": "old words"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -708,8 +671,7 @@
         "expected": {
           "status": "ok",
           "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
+          "instruction": "The note is selected from the transcript. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content."
         },
         "pending": true,
         "deliveries": [],
@@ -718,33 +680,26 @@
       {
         "tool": "owner_note_send",
         "arguments": {
-          "completion_phrase": "send it"
+          "completion_phrase": "send it",
+          "summary": "Summary of the selected note."
         },
         "snapshot": {
           "fragments": [
             {
               "sequence": 1,
-              "text": "old words",
-              "start": 1,
-              "end": 2
+              "text": "old words"
             },
             {
               "sequence": 2,
-              "text": "overlap",
-              "start": 1,
-              "end": 2
+              "text": "New note, "
             },
             {
               "sequence": 3,
-              "text": "New note, send it",
-              "start": 3,
-              "end": 4
+              "text": "send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 3,
           "dropped_through": 0
         },
@@ -752,27 +707,19 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "old words",
-              "start": 1,
-              "end": 2
+              "text": "old words"
             },
             {
               "sequence": 2,
-              "text": "overlap",
-              "start": 1,
-              "end": 2
+              "text": "New note, "
             },
             {
               "sequence": 3,
-              "text": "New note, send it",
-              "start": 3,
-              "end": 4
+              "text": "send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 3,
           "dropped_through": 0
         },
@@ -785,7 +732,8 @@
         "deliveries": [
           [
             "note-1",
-            "New note, send it"
+            "New note, send it",
+            "Summary of the selected note."
           ]
         ],
         "logs": []
@@ -794,7 +742,6 @@
   },
   {
     "label": "leading quote does not select prior fragment",
-    "audio": "ok",
     "receipt": {
       "status": "ok",
       "result": "sent"
@@ -809,21 +756,15 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "'",
-              "start": 1,
-              "end": 2
+              "text": "'"
             },
             {
               "sequence": 2,
-              "text": "Remember this, send it",
-              "start": 3,
-              "end": 4
+              "text": "Remember this, send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 2,
           "dropped_through": 0
         },
@@ -832,8 +773,7 @@
         "expected": {
           "status": "ok",
           "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
+          "instruction": "The note is selected from the transcript. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content."
         },
         "pending": true,
         "deliveries": [],
@@ -842,27 +782,22 @@
       {
         "tool": "owner_note_send",
         "arguments": {
-          "completion_phrase": "send it"
+          "completion_phrase": "send it",
+          "summary": "Summary of the selected note."
         },
         "snapshot": {
           "fragments": [
             {
               "sequence": 1,
-              "text": "'",
-              "start": 1,
-              "end": 2
+              "text": "'"
             },
             {
               "sequence": 2,
-              "text": "Remember this, send it",
-              "start": 3,
-              "end": 4
+              "text": "Remember this, send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 2,
           "dropped_through": 0
         },
@@ -870,21 +805,15 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "'",
-              "start": 1,
-              "end": 2
+              "text": "'"
             },
             {
               "sequence": 2,
-              "text": "Remember this, send it",
-              "start": 3,
-              "end": 4
+              "text": "Remember this, send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 2,
           "dropped_through": 0
         },
@@ -897,7 +826,8 @@
         "deliveries": [
           [
             "note-1",
-            "Remember this, send it"
+            "Remember this, send it",
+            "Summary of the selected note."
           ]
         ],
         "logs": []
@@ -906,7 +836,6 @@
   },
   {
     "label": "repeated apostrophes separate words",
-    "audio": "ok",
     "receipt": {
       "status": "ok",
       "result": "sent"
@@ -921,15 +850,11 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "a''b send it",
-              "start": 1,
-              "end": 2
+              "text": "a''b send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -938,8 +863,7 @@
         "expected": {
           "status": "ok",
           "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
+          "instruction": "The note is selected from the transcript. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content."
         },
         "pending": true,
         "deliveries": [],
@@ -948,21 +872,18 @@
       {
         "tool": "owner_note_send",
         "arguments": {
-          "completion_phrase": "send it"
+          "completion_phrase": "send it",
+          "summary": "Summary of the selected note."
         },
         "snapshot": {
           "fragments": [
             {
               "sequence": 1,
-              "text": "a''b send it",
-              "start": 1,
-              "end": 2
+              "text": "a''b send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -970,15 +891,11 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "a''b send it",
-              "start": 1,
-              "end": 2
+              "text": "a''b send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -991,7 +908,8 @@
         "deliveries": [
           [
             "note-1",
-            "a''b send it"
+            "a''b send it",
+            "Summary of the selected note."
           ]
         ],
         "logs": []
@@ -1000,7 +918,6 @@
   },
   {
     "label": "missing or ambiguous start quote",
-    "audio": "ok",
     "receipt": {
       "status": "ok",
       "result": "sent"
@@ -1015,15 +932,11 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "hello hello",
-              "start": 1,
-              "end": 2
+              "text": "hello hello"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -1054,15 +967,11 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "hello hello",
-              "start": 1,
-              "end": 2
+              "text": "hello hello"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -1088,7 +997,6 @@
   },
   {
     "label": "start cannot replace active note",
-    "audio": "ok",
     "receipt": {
       "status": "ok",
       "result": "sent"
@@ -1102,9 +1010,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -1113,8 +1019,7 @@
         "expected": {
           "status": "ok",
           "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
+          "instruction": "The note is selected from the transcript. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content."
         },
         "pending": true,
         "deliveries": [],
@@ -1128,9 +1033,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -1145,7 +1048,7 @@
         "logs": [
           {
             "action": "start",
-            "state": "recording",
+            "state": "selected",
             "error": "note_already_active"
           }
         ]
@@ -1156,9 +1059,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -1180,9 +1081,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -1191,8 +1090,7 @@
         "expected": {
           "status": "ok",
           "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
+          "instruction": "The note is selected from the transcript. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content."
         },
         "pending": true,
         "deliveries": [],
@@ -1204,9 +1102,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -1224,7 +1120,6 @@
   },
   {
     "label": "send without selected content",
-    "audio": "ok",
     "receipt": {
       "status": "ok",
       "result": "sent"
@@ -1233,14 +1128,13 @@
       {
         "tool": "owner_note_send",
         "arguments": {
-          "completion_phrase": "send it"
+          "completion_phrase": "send it",
+          "summary": "Summary of the selected note."
         },
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -1269,9 +1163,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -1280,8 +1172,7 @@
         "expected": {
           "status": "ok",
           "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
+          "instruction": "The note is selected from the transcript. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content."
         },
         "pending": true,
         "deliveries": [],
@@ -1290,14 +1181,13 @@
       {
         "tool": "owner_note_send",
         "arguments": {
-          "completion_phrase": "send it"
+          "completion_phrase": "send it",
+          "summary": "Summary of the selected note."
         },
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -1312,7 +1202,7 @@
         "logs": [
           {
             "action": "send",
-            "state": "recording",
+            "state": "selected",
             "error": "note_has_no_transcript"
           }
         ]
@@ -1321,7 +1211,6 @@
   },
   {
     "label": "stale completion includes current tail",
-    "audio": "ok",
     "receipt": {
       "status": "ok",
       "result": "sent"
@@ -1335,9 +1224,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -1346,8 +1233,7 @@
         "expected": {
           "status": "ok",
           "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
+          "instruction": "The note is selected from the transcript. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content."
         },
         "pending": true,
         "deliveries": [],
@@ -1356,21 +1242,18 @@
       {
         "tool": "owner_note_send",
         "arguments": {
-          "completion_phrase": "send it"
+          "completion_phrase": "send it",
+          "summary": "Summary of the selected note."
         },
         "snapshot": {
           "fragments": [
             {
               "sequence": 1,
-              "text": "send it, but add more",
-              "start": 1,
-              "end": 2
+              "text": "send it, but add more"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -1387,7 +1270,7 @@
         "logs": [
           {
             "action": "send",
-            "state": "recording",
+            "state": "selected",
             "error": "completion_phrase_not_observed"
           }
         ]
@@ -1395,8 +1278,7 @@
     ]
   },
   {
-    "label": "missing timing waits before rejecting",
-    "audio": "ok",
+    "label": "waits for the transcript to settle before sending",
     "receipt": {
       "status": "ok",
       "result": "sent"
@@ -1410,9 +1292,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -1421,8 +1301,7 @@
         "expected": {
           "status": "ok",
           "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
+          "instruction": "The note is selected from the transcript. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content."
         },
         "pending": true,
         "deliveries": [],
@@ -1431,21 +1310,18 @@
       {
         "tool": "owner_note_send",
         "arguments": {
-          "completion_phrase": "send it"
+          "completion_phrase": "send it",
+          "summary": "Summary of the selected note."
         },
         "snapshot": {
           "fragments": [
             {
               "sequence": 1,
-              "text": "send it",
-              "start": null,
-              "end": null
+              "text": "send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -1453,15 +1329,11 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "send it",
-              "start": null,
-              "end": null
+              "text": "send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -1477,7 +1349,7 @@
         "logs": [
           {
             "action": "send",
-            "state": "recording",
+            "state": "selected",
             "error": "caller_still_speaking_or_note_changed"
           }
         ]
@@ -1485,21 +1357,18 @@
       {
         "tool": "owner_note_send",
         "arguments": {
-          "completion_phrase": "send it"
+          "completion_phrase": "send it",
+          "summary": "Summary of the selected note."
         },
         "snapshot": {
           "fragments": [
             {
               "sequence": 1,
-              "text": "send it",
-              "start": null,
-              "end": null
+              "text": "send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -1507,252 +1376,33 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "send it",
-              "start": null,
-              "end": null
+              "text": "send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
-        "settled": true,
-        "expected": {
-          "status": "error",
-          "error": "call_recording_timing_unavailable"
-        },
-        "pending": true,
-        "deliveries": [],
-        "logs": [
-          {
-            "action": "send",
-            "state": "recording",
-            "error": "call_recording_timing_unavailable"
-          }
-        ]
-      }
-    ]
-  },
-  {
-    "label": "invalid excerpt duration",
-    "audio": "ok",
-    "receipt": {
-      "status": "ok",
-      "result": "sent"
-    },
-    "steps": [
-      {
-        "tool": "owner_note_start",
-        "arguments": {
-          "start_quote": ""
-        },
-        "snapshot": {
-          "fragments": [],
-          "last_delta": 0.0,
-          "voice_started": 0.0,
-          "now": 100.0,
-          "archive_bound": true,
-          "sequence": 0,
-          "dropped_through": 0
-        },
-        "later": null,
         "settled": true,
         "expected": {
           "status": "ok",
-          "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
-        },
-        "pending": true,
-        "deliveries": [],
-        "logs": []
-      },
-      {
-        "tool": "owner_note_send",
-        "arguments": {
-          "completion_phrase": "send it"
-        },
-        "snapshot": {
-          "fragments": [
-            {
-              "sequence": 1,
-              "text": "send it",
-              "start": 2,
-              "end": 2
-            }
-          ],
-          "last_delta": 10.0,
-          "voice_started": 0.0,
-          "now": 100.0,
-          "archive_bound": true,
-          "sequence": 1,
-          "dropped_through": 0
-        },
-        "later": {
-          "fragments": [
-            {
-              "sequence": 1,
-              "text": "send it",
-              "start": 2,
-              "end": 2
-            }
-          ],
-          "last_delta": 10.0,
-          "voice_started": 0.0,
-          "now": 100.0,
-          "archive_bound": true,
-          "sequence": 1,
-          "dropped_through": 0
-        },
-        "settled": true,
-        "expected": {
-          "status": "error",
-          "error": "note_excerpt_duration_invalid"
-        },
-        "pending": true,
-        "deliveries": [],
-        "logs": [
-          {
-            "action": "send",
-            "state": "recording",
-            "error": "note_excerpt_duration_invalid"
-          }
-        ]
-      },
-      {
-        "tool": "owner_note_cancel",
-        "arguments": {},
-        "snapshot": {
-          "fragments": [
-            {
-              "sequence": 1,
-              "text": "send it",
-              "start": 2,
-              "end": 2
-            }
-          ],
-          "last_delta": 10.0,
-          "voice_started": 0.0,
-          "now": 100.0,
-          "archive_bound": true,
-          "sequence": 1,
-          "dropped_through": 0
-        },
-        "later": null,
-        "settled": true,
-        "expected": {
-          "status": "ok",
-          "result": "cancelled"
+          "result": "sent"
         },
         "pending": false,
-        "deliveries": [],
+        "deliveries": [
+          [
+            "note-1",
+            "send it",
+            "Summary of the selected note."
+          ]
+        ],
         "logs": []
-      },
-      {
-        "tool": "owner_note_start",
-        "arguments": {
-          "start_quote": ""
-        },
-        "snapshot": {
-          "fragments": [
-            {
-              "sequence": 1,
-              "text": "send it",
-              "start": 2,
-              "end": 2
-            }
-          ],
-          "last_delta": 10.0,
-          "voice_started": 0.0,
-          "now": 100.0,
-          "archive_bound": true,
-          "sequence": 1,
-          "dropped_through": 0
-        },
-        "later": null,
-        "settled": true,
-        "expected": {
-          "status": "ok",
-          "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
-        },
-        "pending": true,
-        "deliveries": [],
-        "logs": []
-      },
-      {
-        "tool": "owner_note_send",
-        "arguments": {
-          "completion_phrase": "send it"
-        },
-        "snapshot": {
-          "fragments": [
-            {
-              "sequence": 1,
-              "text": "send it",
-              "start": 2,
-              "end": 2
-            },
-            {
-              "sequence": 2,
-              "text": "send it",
-              "start": 2,
-              "end": 603
-            }
-          ],
-          "last_delta": 10.0,
-          "voice_started": 0.0,
-          "now": 100.0,
-          "archive_bound": true,
-          "sequence": 2,
-          "dropped_through": 0
-        },
-        "later": {
-          "fragments": [
-            {
-              "sequence": 1,
-              "text": "send it",
-              "start": 2,
-              "end": 2
-            },
-            {
-              "sequence": 2,
-              "text": "send it",
-              "start": 2,
-              "end": 603
-            }
-          ],
-          "last_delta": 10.0,
-          "voice_started": 0.0,
-          "now": 100.0,
-          "archive_bound": true,
-          "sequence": 2,
-          "dropped_through": 0
-        },
-        "settled": true,
-        "expected": {
-          "status": "error",
-          "error": "note_excerpt_duration_invalid"
-        },
-        "pending": true,
-        "deliveries": [],
-        "logs": [
-          {
-            "action": "send",
-            "state": "recording",
-            "error": "note_excerpt_duration_invalid"
-          }
-        ]
       }
     ]
   },
   {
     "label": "history eviction latches limit",
-    "audio": "ok",
     "receipt": {
       "status": "ok",
       "result": "sent"
@@ -1766,9 +1416,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -1777,8 +1425,7 @@
         "expected": {
           "status": "ok",
           "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
+          "instruction": "The note is selected from the transcript. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content."
         },
         "pending": true,
         "deliveries": [],
@@ -1787,14 +1434,13 @@
       {
         "tool": "owner_note_send",
         "arguments": {
-          "completion_phrase": "send it"
+          "completion_phrase": "send it",
+          "summary": "Summary of the selected note."
         },
         "snapshot": {
           "fragments": [],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 1
         },
@@ -1822,9 +1468,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 1
         },
@@ -1850,9 +1494,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 1
         },
@@ -1874,9 +1516,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 1
         },
@@ -1885,8 +1525,7 @@
         "expected": {
           "status": "ok",
           "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
+          "instruction": "The note is selected from the transcript. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content."
         },
         "pending": true,
         "deliveries": [],
@@ -1896,7 +1535,6 @@
   },
   {
     "label": "selection changes during completion wait",
-    "audio": "ok",
     "receipt": {
       "status": "ok",
       "result": "sent"
@@ -1910,9 +1548,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -1921,8 +1557,7 @@
         "expected": {
           "status": "ok",
           "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
+          "instruction": "The note is selected from the transcript. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content."
         },
         "pending": true,
         "deliveries": [],
@@ -1931,21 +1566,18 @@
       {
         "tool": "owner_note_send",
         "arguments": {
-          "completion_phrase": "send it"
+          "completion_phrase": "send it",
+          "summary": "Summary of the selected note."
         },
         "snapshot": {
           "fragments": [
             {
               "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
+              "text": "send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -1953,21 +1585,15 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
+              "text": "send it"
             },
             {
               "sequence": 2,
-              "text": " and another thing",
-              "start": 3,
-              "end": 4
+              "text": " and another thing"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 2,
           "dropped_through": 0
         },
@@ -1983,97 +1609,7 @@
         "logs": [
           {
             "action": "send",
-            "state": "recording",
-            "error": "caller_still_speaking_or_note_changed"
-          }
-        ]
-      }
-    ]
-  },
-  {
-    "label": "new speech during completion wait",
-    "audio": "ok",
-    "receipt": {
-      "status": "ok",
-      "result": "sent"
-    },
-    "steps": [
-      {
-        "tool": "owner_note_start",
-        "arguments": {
-          "start_quote": ""
-        },
-        "snapshot": {
-          "fragments": [],
-          "last_delta": 0.0,
-          "voice_started": 0.0,
-          "now": 100.0,
-          "archive_bound": true,
-          "sequence": 0,
-          "dropped_through": 0
-        },
-        "later": null,
-        "settled": true,
-        "expected": {
-          "status": "ok",
-          "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
-        },
-        "pending": true,
-        "deliveries": [],
-        "logs": []
-      },
-      {
-        "tool": "owner_note_send",
-        "arguments": {
-          "completion_phrase": "send it"
-        },
-        "snapshot": {
-          "fragments": [
-            {
-              "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
-            }
-          ],
-          "last_delta": 10.0,
-          "voice_started": 0.0,
-          "now": 100.0,
-          "archive_bound": true,
-          "sequence": 1,
-          "dropped_through": 0
-        },
-        "later": {
-          "fragments": [
-            {
-              "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
-            }
-          ],
-          "last_delta": 10.0,
-          "voice_started": 20.0,
-          "now": 100.0,
-          "archive_bound": true,
-          "sequence": 1,
-          "dropped_through": 0
-        },
-        "settled": true,
-        "expected": {
-          "status": "error",
-          "error": "caller_still_speaking_or_note_changed",
-          "instruction": "Caller speech or the note changed. Wait for the complete utterance and reassess observed_tail internally.",
-          "observed_tail": "send it"
-        },
-        "pending": true,
-        "deliveries": [],
-        "logs": [
-          {
-            "action": "send",
-            "state": "recording",
+            "state": "selected",
             "error": "caller_still_speaking_or_note_changed"
           }
         ]
@@ -2082,7 +1618,6 @@
   },
   {
     "label": "non-sent receipt allows fresh selection",
-    "audio": "ok",
     "receipt": {
       "status": "ok",
       "result": "not_sent"
@@ -2096,9 +1631,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -2107,8 +1640,7 @@
         "expected": {
           "status": "ok",
           "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
+          "instruction": "The note is selected from the transcript. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content."
         },
         "pending": true,
         "deliveries": [],
@@ -2117,21 +1649,18 @@
       {
         "tool": "owner_note_send",
         "arguments": {
-          "completion_phrase": "send it"
+          "completion_phrase": "send it",
+          "summary": "Summary of the selected note."
         },
         "snapshot": {
           "fragments": [
             {
               "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
+              "text": "send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -2139,15 +1668,11 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
+              "text": "send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -2160,7 +1685,8 @@
         "deliveries": [
           [
             "note-1",
-            "send it"
+            "send it",
+            "Summary of the selected note."
           ]
         ],
         "logs": []
@@ -2174,15 +1700,11 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
+              "text": "send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -2191,14 +1713,14 @@
         "expected": {
           "status": "ok",
           "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
+          "instruction": "The note is selected from the transcript. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content."
         },
         "pending": true,
         "deliveries": [
           [
             "note-1",
-            "send it"
+            "send it",
+            "Summary of the selected note."
           ]
         ],
         "logs": []
@@ -2207,7 +1729,6 @@
   },
   {
     "label": "failed receipt stays cached",
-    "audio": "ok",
     "receipt": {
       "status": "error",
       "error": "note_send_failed"
@@ -2221,9 +1742,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -2232,8 +1751,7 @@
         "expected": {
           "status": "ok",
           "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
+          "instruction": "The note is selected from the transcript. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content."
         },
         "pending": true,
         "deliveries": [],
@@ -2242,21 +1760,18 @@
       {
         "tool": "owner_note_send",
         "arguments": {
-          "completion_phrase": "send it"
+          "completion_phrase": "send it",
+          "summary": "Summary of the selected note."
         },
         "snapshot": {
           "fragments": [
             {
               "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
+              "text": "send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -2264,15 +1779,11 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
+              "text": "send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -2285,7 +1796,8 @@
         "deliveries": [
           [
             "note-1",
-            "send it"
+            "send it",
+            "Summary of the selected note."
           ]
         ],
         "logs": []
@@ -2293,21 +1805,18 @@
       {
         "tool": "owner_note_send",
         "arguments": {
-          "completion_phrase": "send it"
+          "completion_phrase": "send it",
+          "summary": "Summary of the selected note."
         },
         "snapshot": {
           "fragments": [
             {
               "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
+              "text": "send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -2321,7 +1830,8 @@
         "deliveries": [
           [
             "note-1",
-            "send it"
+            "send it",
+            "Summary of the selected note."
           ]
         ],
         "logs": []
@@ -2333,15 +1843,11 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
+              "text": "send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -2355,7 +1861,8 @@
         "deliveries": [
           [
             "note-1",
-            "send it"
+            "send it",
+            "Summary of the selected note."
           ]
         ],
         "logs": []
@@ -2364,7 +1871,6 @@
   },
   {
     "label": "unknown receipt stays cached",
-    "audio": "ok",
     "receipt": {
       "status": "unknown",
       "error": "note_send_outcome_unknown_do_not_retry"
@@ -2378,9 +1884,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -2389,8 +1893,7 @@
         "expected": {
           "status": "ok",
           "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
+          "instruction": "The note is selected from the transcript. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content."
         },
         "pending": true,
         "deliveries": [],
@@ -2399,21 +1902,18 @@
       {
         "tool": "owner_note_send",
         "arguments": {
-          "completion_phrase": "send it"
+          "completion_phrase": "send it",
+          "summary": "Summary of the selected note."
         },
         "snapshot": {
           "fragments": [
             {
               "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
+              "text": "send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -2421,15 +1921,11 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
+              "text": "send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -2442,7 +1938,8 @@
         "deliveries": [
           [
             "note-1",
-            "send it"
+            "send it",
+            "Summary of the selected note."
           ]
         ],
         "logs": []
@@ -2450,21 +1947,18 @@
       {
         "tool": "owner_note_send",
         "arguments": {
-          "completion_phrase": "send it"
+          "completion_phrase": "send it",
+          "summary": "Summary of the selected note."
         },
         "snapshot": {
           "fragments": [
             {
               "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
+              "text": "send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -2478,7 +1972,8 @@
         "deliveries": [
           [
             "note-1",
-            "send it"
+            "send it",
+            "Summary of the selected note."
           ]
         ],
         "logs": []
@@ -2490,15 +1985,11 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
+              "text": "send it"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -2512,7 +2003,8 @@
         "deliveries": [
           [
             "note-1",
-            "send it"
+            "send it",
+            "Summary of the selected note."
           ]
         ],
         "logs": []
@@ -2520,347 +2012,7 @@
     ]
   },
   {
-    "label": "archive empty",
-    "audio": "empty",
-    "receipt": {
-      "status": "ok",
-      "result": "sent"
-    },
-    "steps": [
-      {
-        "tool": "owner_note_start",
-        "arguments": {
-          "start_quote": ""
-        },
-        "snapshot": {
-          "fragments": [],
-          "last_delta": 0.0,
-          "voice_started": 0.0,
-          "now": 100.0,
-          "archive_bound": true,
-          "sequence": 0,
-          "dropped_through": 0
-        },
-        "later": null,
-        "settled": true,
-        "expected": {
-          "status": "ok",
-          "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
-        },
-        "pending": true,
-        "deliveries": [],
-        "logs": []
-      },
-      {
-        "tool": "owner_note_send",
-        "arguments": {
-          "completion_phrase": "send it"
-        },
-        "snapshot": {
-          "fragments": [
-            {
-              "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
-            }
-          ],
-          "last_delta": 10.0,
-          "voice_started": 0.0,
-          "now": 100.0,
-          "archive_bound": true,
-          "sequence": 1,
-          "dropped_through": 0
-        },
-        "later": {
-          "fragments": [
-            {
-              "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
-            }
-          ],
-          "last_delta": 10.0,
-          "voice_started": 0.0,
-          "now": 100.0,
-          "archive_bound": true,
-          "sequence": 1,
-          "dropped_through": 0
-        },
-        "settled": true,
-        "expected": {
-          "status": "error",
-          "error": "call_recording_excerpt_unavailable"
-        },
-        "pending": false,
-        "deliveries": [],
-        "logs": []
-      },
-      {
-        "tool": "owner_note_send",
-        "arguments": {
-          "completion_phrase": "send it"
-        },
-        "snapshot": {
-          "fragments": [
-            {
-              "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
-            }
-          ],
-          "last_delta": 10.0,
-          "voice_started": 0.0,
-          "now": 100.0,
-          "archive_bound": true,
-          "sequence": 1,
-          "dropped_through": 0
-        },
-        "later": null,
-        "settled": true,
-        "expected": {
-          "status": "error",
-          "error": "call_recording_excerpt_unavailable"
-        },
-        "pending": false,
-        "deliveries": [],
-        "logs": []
-      }
-    ]
-  },
-  {
-    "label": "archive large",
-    "audio": "large",
-    "receipt": {
-      "status": "ok",
-      "result": "sent"
-    },
-    "steps": [
-      {
-        "tool": "owner_note_start",
-        "arguments": {
-          "start_quote": ""
-        },
-        "snapshot": {
-          "fragments": [],
-          "last_delta": 0.0,
-          "voice_started": 0.0,
-          "now": 100.0,
-          "archive_bound": true,
-          "sequence": 0,
-          "dropped_through": 0
-        },
-        "later": null,
-        "settled": true,
-        "expected": {
-          "status": "ok",
-          "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
-        },
-        "pending": true,
-        "deliveries": [],
-        "logs": []
-      },
-      {
-        "tool": "owner_note_send",
-        "arguments": {
-          "completion_phrase": "send it"
-        },
-        "snapshot": {
-          "fragments": [
-            {
-              "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
-            }
-          ],
-          "last_delta": 10.0,
-          "voice_started": 0.0,
-          "now": 100.0,
-          "archive_bound": true,
-          "sequence": 1,
-          "dropped_through": 0
-        },
-        "later": {
-          "fragments": [
-            {
-              "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
-            }
-          ],
-          "last_delta": 10.0,
-          "voice_started": 0.0,
-          "now": 100.0,
-          "archive_bound": true,
-          "sequence": 1,
-          "dropped_through": 0
-        },
-        "settled": true,
-        "expected": {
-          "status": "error",
-          "error": "call_recording_excerpt_unavailable"
-        },
-        "pending": false,
-        "deliveries": [],
-        "logs": []
-      },
-      {
-        "tool": "owner_note_send",
-        "arguments": {
-          "completion_phrase": "send it"
-        },
-        "snapshot": {
-          "fragments": [
-            {
-              "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
-            }
-          ],
-          "last_delta": 10.0,
-          "voice_started": 0.0,
-          "now": 100.0,
-          "archive_bound": true,
-          "sequence": 1,
-          "dropped_through": 0
-        },
-        "later": null,
-        "settled": true,
-        "expected": {
-          "status": "error",
-          "error": "call_recording_excerpt_unavailable"
-        },
-        "pending": false,
-        "deliveries": [],
-        "logs": []
-      }
-    ]
-  },
-  {
-    "label": "archive error",
-    "audio": "error",
-    "receipt": {
-      "status": "ok",
-      "result": "sent"
-    },
-    "steps": [
-      {
-        "tool": "owner_note_start",
-        "arguments": {
-          "start_quote": ""
-        },
-        "snapshot": {
-          "fragments": [],
-          "last_delta": 0.0,
-          "voice_started": 0.0,
-          "now": 100.0,
-          "archive_bound": true,
-          "sequence": 0,
-          "dropped_through": 0
-        },
-        "later": null,
-        "settled": true,
-        "expected": {
-          "status": "ok",
-          "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
-        },
-        "pending": true,
-        "deliveries": [],
-        "logs": []
-      },
-      {
-        "tool": "owner_note_send",
-        "arguments": {
-          "completion_phrase": "send it"
-        },
-        "snapshot": {
-          "fragments": [
-            {
-              "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
-            }
-          ],
-          "last_delta": 10.0,
-          "voice_started": 0.0,
-          "now": 100.0,
-          "archive_bound": true,
-          "sequence": 1,
-          "dropped_through": 0
-        },
-        "later": {
-          "fragments": [
-            {
-              "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
-            }
-          ],
-          "last_delta": 10.0,
-          "voice_started": 0.0,
-          "now": 100.0,
-          "archive_bound": true,
-          "sequence": 1,
-          "dropped_through": 0
-        },
-        "settled": true,
-        "expected": {
-          "status": "error",
-          "error": "call_recording_excerpt_unavailable"
-        },
-        "pending": false,
-        "deliveries": [],
-        "logs": []
-      },
-      {
-        "tool": "owner_note_send",
-        "arguments": {
-          "completion_phrase": "send it"
-        },
-        "snapshot": {
-          "fragments": [
-            {
-              "sequence": 1,
-              "text": "send it",
-              "start": 1,
-              "end": 2
-            }
-          ],
-          "last_delta": 10.0,
-          "voice_started": 0.0,
-          "now": 100.0,
-          "archive_bound": true,
-          "sequence": 1,
-          "dropped_through": 0
-        },
-        "later": null,
-        "settled": true,
-        "expected": {
-          "status": "error",
-          "error": "call_recording_excerpt_unavailable"
-        },
-        "pending": false,
-        "deliveries": [],
-        "logs": []
-      }
-    ]
-  },
-  {
     "label": "closed session rejects every request",
-    "audio": "ok",
     "receipt": {
       "status": "ok",
       "result": "sent"
@@ -2874,9 +2026,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -2885,8 +2035,7 @@
         "expected": {
           "status": "ok",
           "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
+          "instruction": "The note is selected from the transcript. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content."
         },
         "pending": true,
         "deliveries": [],
@@ -2898,9 +2047,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -2919,9 +2066,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -2936,7 +2081,7 @@
         "logs": [
           {
             "action": "start",
-            "state": "recording",
+            "state": "selected",
             "error": "invalid_note_request"
           }
         ]
@@ -2944,14 +2089,13 @@
       {
         "tool": "owner_note_send",
         "arguments": {
-          "completion_phrase": "send it"
+          "completion_phrase": "send it",
+          "summary": "Summary of the selected note."
         },
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -2966,7 +2110,7 @@
         "logs": [
           {
             "action": "send",
-            "state": "recording",
+            "state": "selected",
             "error": "invalid_note_request"
           }
         ]
@@ -2977,9 +2121,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -2994,7 +2136,7 @@
         "logs": [
           {
             "action": "cancel",
-            "state": "recording",
+            "state": "selected",
             "error": "invalid_note_request"
           }
         ]
@@ -3005,9 +2147,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -3022,7 +2162,7 @@
         "logs": [
           {
             "action": "unknown",
-            "state": "recording",
+            "state": "selected",
             "error": "invalid_note_request"
           }
         ]
@@ -3031,7 +2171,6 @@
   },
   {
     "label": "observed tail is bounded",
-    "audio": "ok",
     "receipt": {
       "status": "ok",
       "result": "sent"
@@ -3046,15 +2185,11 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa end words",
-              "start": 1,
-              "end": 2
+              "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa end words"
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 1,
           "dropped_through": 0
         },
@@ -3080,7 +2215,6 @@
   },
   {
     "label": "selected transcript remains faithful",
-    "audio": "ok",
     "receipt": {
       "status": "ok",
       "result": "sent"
@@ -3094,9 +2228,7 @@
         "snapshot": {
           "fragments": [],
           "last_delta": 0.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 0,
           "dropped_through": 0
         },
@@ -3105,8 +2237,7 @@
         "expected": {
           "status": "ok",
           "result": "selected",
-          "instruction": "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content.",
-          "maximum_seconds": 600
+          "instruction": "The note is selected from the transcript. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content."
         },
         "pending": true,
         "deliveries": [],
@@ -3115,27 +2246,22 @@
       {
         "tool": "owner_note_send",
         "arguments": {
-          "completion_phrase": "send it"
+          "completion_phrase": "send it",
+          "summary": "Summary of the selected note."
         },
         "snapshot": {
           "fragments": [
             {
               "sequence": 1,
-              "text": "  Line one.\n",
-              "start": 1,
-              "end": 2
+              "text": "  Line one.\n"
             },
             {
               "sequence": 2,
-              "text": "Line two — send it.  ",
-              "start": 2,
-              "end": 3
+              "text": "Line two — send it.  "
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 2,
           "dropped_through": 0
         },
@@ -3143,21 +2269,15 @@
           "fragments": [
             {
               "sequence": 1,
-              "text": "  Line one.\n",
-              "start": 1,
-              "end": 2
+              "text": "  Line one.\n"
             },
             {
               "sequence": 2,
-              "text": "Line two — send it.  ",
-              "start": 2,
-              "end": 3
+              "text": "Line two — send it.  "
             }
           ],
           "last_delta": 10.0,
-          "voice_started": 0.0,
           "now": 100.0,
-          "archive_bound": true,
           "sequence": 2,
           "dropped_through": 0
         },
@@ -3170,7 +2290,8 @@
         "deliveries": [
           [
             "note-1",
-            "Line one.\nLine two — send it."
+            "Line one.\nLine two — send it.",
+            "Summary of the selected note."
           ]
         ],
         "logs": []

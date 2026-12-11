@@ -6,16 +6,15 @@ module Baerbel.Runtime.Telephony.Owner
 import Baerbel.Core.AMI (callEvent)
 import Baerbel.Core.Asterisk (directCallContext, resumeContext)
 import Baerbel.Runtime.Port.AGI (agiCommand)
-import Baerbel.Runtime.Port.AMI (AMI(..), AMIRules, Channel(channelUniqueId), checkVariable, connectAMI, getVariable, hangup, Message, ownerChannel, redirect, setVariables)
+import Baerbel.Runtime.Port.AMI (AMI(..), AMIRules, Channel, checkVariable, connectAMI, hangup, Message, ownerChannel, redirect, setVariables)
 import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.CallState (CallState(callChannel, callResults, callId, callControlLost, callPhase, callRequest), DialRequest(dialRequestId, DialRequest, dialRoute, dialLabel), Phase(Conversing, Announcing, Connected, Ended), initialCall, proposeRoute, requestDial, nativeEvent)
-import Baerbel.Core.Error ( Failure(..), Result, failure )
+import Baerbel.Core.Error ( Failure(..), Result )
 import Baerbel.Core.JSON ( resultValue )
 import Baerbel.Core.Routing (NumberValidator, Route, Permission(Owner), selectRoute)
 import Baerbel.Core.Telephony
 import Baerbel.Runtime.Concurrent ( stateMVar, updateMVar )
 import Baerbel.Runtime.Effects (Run)
-import Baerbel.Runtime.Recording ( Archive, openRecording )
 import Control.Concurrent (MVar, newMVar, readMVar, withMVar)
 import Control.Concurrent.STM
     ( TChan,
@@ -45,7 +44,7 @@ data TelephonyMedia = TelephonyMedia
   , waitResumed :: Int -> IO (Result ()), keypadDigit :: ByteString -> IO () }
 
 data OwnerControl = OwnerControl
-  { executeDirect :: Text -> Value -> Text -> IO (Result Value), closeOwner :: IO (), ownerRecording :: IO (Result Archive)
+  { executeDirect :: Text -> Value -> Text -> IO (Result Value), closeOwner :: IO ()
   , waitOwnerFinished :: IO (Result ()), ownerIsEnded :: IO Bool, ownerAnswered :: IO Bool
   -- The route of the call Bärbel last dialled for the owner, once there is one.
   , ownerDestination :: IO (Maybe Route) }
@@ -85,7 +84,7 @@ createOwner cfg validate media identifier pending events ami channel = do
   let proxy = proxyAMI active
   let reconnect = reconnectOwner cfg pending events media active
   let runtime = OwnerRuntime proxy state events lock cfg media reconnect
-  pure (Right (OwnerControl (executeOwner runtime pending validate) (shutdownOwner runtime pending) (recordOwner runtime) (waitFinished runtime pending) (ended pending) (maybe False ((== Connected) . callPhase) <$> readMVar pending) (destination <$> readMVar pending)))
+  pure (Right (OwnerControl (executeOwner runtime pending validate) (shutdownOwner runtime pending) (waitFinished runtime pending) (ended pending) (maybe False ((== Connected) . callPhase) <$> readMVar pending) (destination <$> readMVar pending)))
   where destination current = dialRoute <$> (current >>= callRequest)
 
 -- Callback state is independent of the command lock, so Hangup and DTMF can
@@ -227,16 +226,6 @@ abandonOwner runtime pending = do
   either (const (pure ())) (\channel -> void (hangup (ownerAMI runtime) channel "16")) ownership
   updateMVar pending (fmap (\state -> state {callPhase = Ended}))
   atomically (writeTChan (ownerEvents runtime) ())
-
-recordOwner :: OwnerRuntime -> IO (Result Archive)
-recordOwner runtime = runExceptT $ do
-  state <- lift (readMVar (ownerState runtime))
-  result <- ExceptT (getVariable (ownerAMI runtime) (callChannel state) "PA_RECORDING_ACTIVE")
-  unless (result == "1") (except (Left (failure "call_recording_unavailable")))
-  ExceptT (openRecording directory (channelUniqueId (callChannel state)))
-  where
-    directory :: FilePath
-    directory = recordingDirectory (ownerConfig runtime)
 
 waitFinished :: OwnerRuntime -> MVar (Maybe CallState) -> IO (Result ())
 waitFinished runtime pending = atomically (dupTChan (ownerEvents runtime)) >>= loop

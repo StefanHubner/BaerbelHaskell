@@ -13,11 +13,12 @@ import Baerbel.Core.Incoming
       handoffLine,
       callerDisplayName )
 import Baerbel.Core.IncomingSession
-import Baerbel.Core.JSON ( resultValue, eventDelta )
+import Baerbel.Core.CallTranscript (Speaker(Caller), speechFrom)
+import Baerbel.Core.JSON ( resultValue )
 import Baerbel.Runtime.Port.AMI ( Channel(..) )
 import Baerbel.Runtime.Live (LiveConfig, runLiveSession)
 import Baerbel.Runtime.Port.Media (Media(..))
-import Baerbel.Runtime.Logging ( Report, reportIncomingEvent )
+import Baerbel.Runtime.Logging ( Report )
 import Baerbel.Runtime.ManagedMedia
     ( Registry, ManagedCall(..), withManaged )
 import Baerbel.Runtime.Messages ( Messages(..), Context )
@@ -51,7 +52,7 @@ import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 
 data IncomingServices = IncomingServices
   { lookupIncomingCaller :: Text -> IO (Maybe Text)
-  , incomingMessages :: Maybe Messages }
+  , incomingMessages :: Maybe Messages, observeScreening :: Text -> Value -> IO () }
 
 data IncomingScope = IncomingScope
   { scopeCall :: Call, scopeServices :: IncomingServices
@@ -66,7 +67,7 @@ incomingSession :: Call -> IncomingServices -> Report -> Registry -> Handoffs ->
 incomingSession call services output registry handoffs identifier connection = runExceptT $ do
   claimed <- ExceptT (claimHandoff native handoffs identifier)
   let screen = withManaged registry identifier connection (bindSession call services output native handoffs identifier)
-  ExceptT (maybe screen (playHandoff call connection) claimed)
+  ExceptT (maybe screen (playHandoff call connection (observeScreening services identifier)) claimed)
   where native = callTelephony call
 
 bindSession :: Call -> IncomingServices -> Report -> TelephonyConfig -> Handoffs -> Text -> ManagedCall -> IO (Result ())
@@ -196,9 +197,9 @@ observeDecision scope decision = withContext scope (\service context -> decideCo
 
 observeIncoming :: IncomingScope -> Value -> IO ()
 observeIncoming scope event = do
-  reportIncomingEvent (scopeReport scope) (scopeIdentifier scope) event
+  observeScreening (scopeServices scope) (scopeIdentifier scope) event
   let append delta = withContext scope (\service context -> observeContext service context delta)
-  maybe (pure ()) append (eventDelta "session.input_transcript.delta" event)
+  maybe (pure ()) append (speechFrom Caller event)
 
 withContext :: IncomingScope -> (Messages -> Context -> IO ()) -> IO ()
 withContext scope action = case (incomingMessages (scopeServices scope), scopeContext scope) of
@@ -239,5 +240,7 @@ forwardWithFacts scope name summary known =
   forwardIncoming (scopeNative scope) (handoffLine (handoff (callWording (scopeOwnerCall scope))) name summary known)
 
 speak :: IncomingScope -> (Wording Text -> Text) -> [(Text, Text)] -> IO ()
-speak scope line replacements = void (timeout duration (runAnnouncement cfg (scopeMedia scope) completion quiet))
-  where (cfg, completion, quiet, duration) = announcement (scopeCall scope) line replacements
+speak scope line replacements = void (timeout duration (runAnnouncement cfg transport completion quiet))
+  where
+    transport = (scopeMedia scope) {observeEvent = observeScreening (scopeServices scope) (scopeIdentifier scope)}
+    (cfg, completion, quiet, duration) = announcement (scopeCall scope) line replacements

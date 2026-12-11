@@ -7,8 +7,6 @@ import Baerbel.Core.HTTP (Response(..))
 import Baerbel.Core.JSON (jsonOptions)
 import Baerbel.Runtime.Ledger (accountLedger, durable, lookupExisting)
 import Baerbel.Runtime.SMS
-import Baerbel.Core.Speech (splitFrames)
-import Baerbel.Runtime.VAD (withVAD, isSpeech, resetVAD)
 import Control.Concurrent (newEmptyMVar, takeMVar, putMVar)
 import Control.Concurrent.Async (async, cancel)
 import Data.Aeson (FromJSON(..), Value, object, (.=), genericParseJSON, eitherDecodeFileStrict')
@@ -25,9 +23,6 @@ data SMSCase = SMSCase {smsCaseInput :: Text, smsCaseOutput :: Maybe Text} deriv
 instance FromJSON SMSCase where parseJSON = genericParseJSON (jsonOptions 7)
 data EventCase = EventCase {eventCaseRaw :: Text, eventCaseExpected :: Maybe Value} deriving (Generic)
 instance FromJSON EventCase where parseJSON = genericParseJSON (jsonOptions 9)
-data VADCase = VADCase
-  { vadCaseRate :: Int, vadCaseFrameBytes :: Int, vadCaseAudio :: Text, vadCaseResults :: [[Bool]] } deriving (Generic)
-instance FromJSON VADCase where parseJSON = genericParseJSON (jsonOptions 7)
 
 withSettings :: (Settings -> IO ()) -> IO ()
 withSettings action = loadSettings "config/global.yaml" "test/fixtures/local-user.json" >>= expectResult action
@@ -61,9 +56,6 @@ spec = do
   describe "durable mutation boundaries" $ do
     it "preserves Unicode receipts across restart" unicodeReceipt
     it "keeps an interrupted reservation and never starts a second send" interruptedReservation
-  describe "native VAD compatibility" $ do
-    it "matches all four Python modes across supported sample rates and continuous history" $
-      fixtures "test/fixtures/vad.json" (mapM_ verifyVAD)
 
 verifySMS :: SMSRules -> SMSCase -> IO ()
 verifySMS rules item = either (const Nothing) Just (boundedSMS rules (smsCaseInput item)) `shouldBe` smsCaseOutput item
@@ -113,18 +105,3 @@ interruptedReservation = withTestAccount $ \store _ -> do
   let expected = object ["status" .= ("unknown" :: Text), "error" .= ("send_in_progress_or_interrupted" :: Text), "retry_safe" .= False, "duplicate" .= True]
   replay `shouldBe` Right expected
   readIORef count `shouldReturn` 1
-
-verifyVAD :: VADCase -> IO ()
-verifyVAD item = case Base64.decode (Text.encodeUtf8 (vadCaseAudio item)) of
-  Left reason -> expectationFailure reason
-  Right audio -> mapM_ (mode frames) (zip [0..] (vadCaseResults item))
-    where (frames, _) = splitFrames (vadCaseFrameBytes item) audio
-  where
-  mode frames (number, expected) = do
-    result <- withVAD number $ \vad -> do
-      first <- sequence <$> traverse (isSpeech vad (vadCaseRate item)) frames
-      first `shouldBe` Right expected
-      reset <- resetVAD vad number
-      reset `shouldBe` Right ()
-      sequence <$> traverse (isSpeech vad (vadCaseRate item)) frames
-    result `shouldBe` Right expected

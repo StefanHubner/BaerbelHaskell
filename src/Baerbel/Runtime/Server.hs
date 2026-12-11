@@ -139,7 +139,6 @@ socketMedia rules client keypad observer = Media
   , muteInput = pure False
   , beforeTool = \_ _ -> pure (Right ())
   , installControls = const (pure ())
-  , observeInputAudio = const (pure ())
   , afterTool = \_ _ -> pure ()
   , mediaPaused = pure False
   , mediaEpoch = pure 0, progressSuppressed = pure False

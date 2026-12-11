@@ -1,7 +1,7 @@
 module Baerbel.Runtime.Application (checkAccounts, runAccounts) where
 
 import Baerbel.Core.Concurrent (secondsToMicros)
-import Baerbel.Core.Accounts (AccountConfig(pinHash, ownerNotes, incomingSms, eventsFile, mobile, screening), Subscriber(..), accountSettings, infrastructure)
+import Baerbel.Core.Accounts (AccountConfig(pinHash, incomingSms, eventsFile, mobile, screening), Subscriber(..), accountSettings, infrastructure)
 import Baerbel.Core.Call (Call(..), CallRules(..), accountCall, parseCallRules)
 import Baerbel.Core.Config (Settings(..))
 import Baerbel.Runtime.Accounts (AccountIngress(..), accountIngress)
@@ -29,12 +29,12 @@ import Baerbel.Runtime.Services
 import Baerbel.Runtime.Session ( ownerSession )
 import Baerbel.Runtime.Store.Accounts (readAccounts)
 import Baerbel.Runtime.Store.Database (AccountStore(..), Database)
-import Baerbel.Runtime.Trace (withTrace)
+import Baerbel.Runtime.Store.Trace (saveTrace)
+import Baerbel.Runtime.Trace (Reports(reportEvent), CallRole(..), callKind, observeCall, withTrace)
 import Baerbel.Runtime.Usage (meterReport, meteredCall)
 import Baerbel.Runtime.Speech ( withResampler, resample )
 import Baerbel.Core.Telephony (dialTimeoutSeconds, telephonyRules)
 import Baerbel.Runtime.Telephony.Handoff (newHandoffs)
-import Baerbel.Runtime.VAD ( withVAD, isSpeech )
 import Control.Concurrent.Async ( race )
 import Control.Concurrent.STM
     ( atomically, newEmptyTMVarIO, takeTMVar, tryPutTMVar )
@@ -46,7 +46,6 @@ import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
-import System.Directory ( findExecutable )
 import System.Posix.Signals
     ( Handler(..), installHandler, sigINT, sigTERM )
 import qualified Data.ByteString as Bytes ( replicate )
@@ -56,25 +55,15 @@ import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import qualified Data.Text as Text ( null, pack, unpack )
 
 checkConfigured :: Client -> AccountStore -> ServiceRules -> AccountConfig -> IO (Result ())
-checkConfigured client store rules account = runExceptT (ExceptT (checkNative account) >> ExceptT (checkServices client store rules account))
-
-checkNative :: AccountConfig -> IO (Result ())
-checkNative account = runExceptT (except pinValid >> ExceptT (withVAD 2 checkSpeech))
+checkConfigured client store rules account = runExceptT $
+  except pinValid *> ExceptT (withResampler 8000 24000 checkAudio) *> ExceptT (checkServices client store rules account)
   where
   pin = pinHash account
   pinValid
     | Text.null pin = Right ()
     | otherwise = void (parsePinHash pin)
   silence = Bytes.replicate 320 0
-  checkSpeech vad = runExceptT (ExceptT (isSpeech vad 8000 silence) >> ExceptT (withResampler 8000 24000 checkAudio))
-  checkAudio resampler = runExceptT (ExceptT (resample resampler silence True) >> ExceptT (checkEncoder account))
-
-checkEncoder :: AccountConfig -> IO (Result ())
-checkEncoder account
-  | not (ownerNotes account) = pure (Right ())
-  | otherwise = do
-      found <- findExecutable "ffmpeg"
-      pure (maybe (Left (failure "note_encoder_unavailable")) (const (Right ())) found)
+  checkAudio resampler = fmap void (resample resampler silence True)
 
 withNotifications :: Client -> Gateway -> AccountStore -> Call -> Report -> (Maybe Messages -> IO (Result a)) -> IO (Result a)
 withNotifications client smsGate store call output action
@@ -91,16 +80,18 @@ type IncomingHandler = Call -> Services -> Maybe Messages -> CallHandler
 type OwnerHandler = Call -> Services -> CallHandler
 
 -- The report for each kind of call ("owner", "public"): per account it also meters usage.
-withHandlers :: CallRules -> (Text -> Report) -> (IncomingHandler -> OwnerHandler -> IO (Result ())) -> IO (Result ())
-withHandlers calling output action = do
-  let native = telephonyTemplate calling
+withHandlers :: CallRules -> Maybe Mail -> AccountStore -> Reports -> (IncomingHandler -> OwnerHandler -> IO (Result ())) -> IO (Result ())
+withHandlers calling mail store reports action = do
+  let output role = meterReport (logWording calling) store (callKind role) (reportEvent reports)
+      native = telephonyTemplate calling
       pauseMicros = secondsToMicros (dialTimeoutSeconds native + pauseSeconds calling)
   ownerRegistry <- newRegistry (socketRules calling) pauseMicros
   publicRegistry <- newRegistry (socketRules calling) pauseMicros
   handoffs <- newHandoffs (telephonyRules native)
-  let incoming latest services messages = incomingSession latest public (output "public") publicRegistry handoffs
-        where public = IncomingServices (lookupPublicCaller services) messages
-      owner latest services = ownerSession latest services (output "owner") ownerRegistry handoffs
+  let observe role = observeCall role reports (output role) (accountStoreId store)
+      incoming latest services messages = incomingSession latest public (output ScreenedCall) publicRegistry handoffs
+        where public = IncomingServices (lookupPublicCaller services) messages (observe ScreenedCall)
+      owner latest services = ownerSession latest services {ownerMail = fmap (\service -> ownerMailTools service store latest) mail} (observe OwnerCall) ownerRegistry handoffs
   action incoming owner
 
 checkAccounts :: Settings -> Database -> Map Text Subscriber -> IO (Result ())
@@ -117,34 +108,35 @@ runAccounts :: Settings -> Database -> Map Text Subscriber -> IO (Result ())
 runAccounts shared database accounts = runExceptT (except configured >>= ExceptT . start)
   where
     configured = (,,,,) <$> serverRules shared <*> parseCallRules shared <*> mailConfig shared <*> serviceRules shared <*> gateway shared
-    start parsed@(server, _, _, _, _) = withLogging (logFile server) (\output -> withTrace database (traceDays server) output (withShutdown . open parsed))
-    open (server, calling, mailing, rules, smsGate) output = do
+    start parsed@(server, _, _, _, _) = withLogging (logFile server) (\output -> withTrace (saveTrace database (traceDays server)) output (withShutdown . open parsed))
+    open (server, calling, mailing, rules, smsGate) reports = do
       calls <- newOutboundCalls
       client <- newClient
-      let entry = accountIngress calling accounts current
-          place = placeOutboundCall output calls (Text.pack (listenHost server <> ":" <> ownerListen server))
-          serveAccounts = startAccounts client server database rules calling current output entry calls
+      let output = reportEvent reports
+          entry = accountIngress calling accounts current
+          place = placeOutboundCall reports calls (Text.pack (listenHost server <> ":" <> ownerListen server))
+          serveAccounts mail = startAccounts client mail server database rules calling current reports entry calls
           callFor ident = fmap (accountCall calling) <$> currentAccount current ident
       withMail client mailing database output place callFor (emailContactSearch rules client) $ \mail ->
-        withAccounts client mail database rules calling smsGate current output (Map.toList accounts) Map.empty serveAccounts
+        withAccounts client mail database rules calling smsGate current reports (Map.toList accounts) Map.empty (serveAccounts mail)
     values = Map.restrictKeys (settingsValues shared) (Set.fromList infrastructure)
     current = (>>= accountSettings (settingsGlobal shared) values) <$> readAccounts database
 
 type Subscribers = IO (Result (Map Text Subscriber))
 
-withAccounts :: Client -> Maybe Mail -> Database -> ServiceRules -> CallRules -> Gateway -> Subscribers -> Report -> [(Text, Subscriber)] -> Map Text AccountCalls -> (Map Text AccountCalls -> IO (Result ())) -> IO (Result ())
+withAccounts :: Client -> Maybe Mail -> Database -> ServiceRules -> CallRules -> Gateway -> Subscribers -> Reports -> [(Text, Subscriber)] -> Map Text AccountCalls -> (Map Text AccountCalls -> IO (Result ())) -> IO (Result ())
 withAccounts _ _ _ _ _ _ _ _ [] prepared action = action prepared
-withAccounts client mail database rules calling smsGate current output ((ident, sub) : rest) prepared action =
+withAccounts client mail database rules calling smsGate current reports ((ident, sub) : rest) prepared action =
   withNotifications client smsGate store (accountCall calling account) output handlers
   where
     account = subscriberConfig sub
     store = AccountStore database ident
-    handlers messages = withHandlers calling (\kind -> meterReport (logWording calling) store kind output) (register messages)
+    output = reportEvent reports
+    handlers messages = withHandlers calling mail store reports (register messages)
     timed kind = meteredCall (logWording calling) store kind output
-    register messages incoming owner = withAccounts client mail database rules calling smsGate current output rest updated action
+    register messages incoming owner = withAccounts client mail database rules calling smsGate current reports rest updated action
       where
-      ownerWithMail latest services = owner latest services {ownerMail = fmap (`ownerMailTools` store) mail}
-      calls = AccountCalls (timed "owner" (fresh ownerWithMail)) (timed "public" <$> publicHandler (fresh (\latest services -> incoming latest services messages)))
+      calls = AccountCalls (timed "owner" (fresh owner)) (timed "public" <$> publicHandler (fresh (\latest services -> incoming latest services messages)))
       updated = Map.insert ident calls prepared
     fresh use callId socket = runExceptT $ do
       latest <- ExceptT (currentAccount current ident)
@@ -159,9 +151,10 @@ currentAccount current ident = (>>= find) <$> current
     find accounts = maybe rejected (Right . subscriberConfig) (Map.lookup ident accounts)
     rejected = Left (failure "account_call_not_permitted")
 
-startAccounts :: Client -> ServerRules -> Database -> ServiceRules -> CallRules -> Subscribers -> Report -> AccountIngress -> OutboundCalls -> Map Text AccountCalls -> IO (Result ())
-startAccounts client server database rules calling current output ingress calls accounts = serveReported output configured
+startAccounts :: Client -> Maybe Mail -> ServerRules -> Database -> ServiceRules -> CallRules -> Subscribers -> Reports -> AccountIngress -> OutboundCalls -> Map Text AccountCalls -> IO (Result ())
+startAccounts client mail server database rules calling current reports ingress calls accounts = serveReported output configured
   where
+    output = reportEvent reports
     owner ident socket = do
       outbound <- claimOutbound calls ident
       let handler = fromMaybe inboundOwner outbound
@@ -170,7 +163,7 @@ startAccounts client server database rules calling current output ingress calls 
     incoming = dispatchAccount ingress False (\ident -> Map.lookup ident accounts >>= publicCall)
     newCaller ident = meteredCall (logWording calling) store "owner" output $ \callId socket -> runExceptT $ do
       account <- ExceptT (currentAccount current ident)
-      let open services = withHandlers calling (\kind -> meterReport (logWording calling) store kind output) (\_ answer -> answer (accountCall calling account) services callId socket)
+      let open services = withHandlers calling mail store reports (\_ answer -> answer (accountCall calling account) services callId socket)
       ExceptT (withServices client store rules account open)
       where store = AccountStore database ident
     -- The screening port opens only when some account screens its calls.

@@ -14,7 +14,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (UTCTime(..), addGregorianMonthsClip, addUTCTime, defaultTimeLocale, formatTime, fromGregorian, getCurrentTime, toGregorian)
 import Database.Beam
-    ( QAggregateContext, QExpr, QGenExpr, (&&.), (/=.), (==.), (>=.), aggregate_, all_, asc_, bigint, cast_, countAll_, customExpr_, default_
+    ( QAggregateContext, QExpr, QGenExpr, (&&.), (/=.), (<.), (==.), (>=.), aggregate_, all_, asc_, bigint, cast_, countAll_, customExpr_, default_
     , desc_, else_, filter_, maybeType
     , filterWhere_, group_, if_, in_, insert, insertExpressions, isJust_, join_, leftJoin_, limit_, orderBy_, runInsert
     , runSelectReturningList, select, sum_, then_, val_ )
@@ -72,19 +72,19 @@ apiReport database = do
   pure (fmap (map (\(account, month, service, count, input, output) -> ApiRow account month service (fromIntegral count) (whole input) (whole output))) rows)
 
 -- The last 30 days, newest first, of one account (or all when empty), at or above a level.
-accountLog :: Database -> Text -> Text -> Int -> IO (Result [LogEntry])
-accountLog database account level limit = do
-  now <- getCurrentTime
-  let wanted row = chosen row &&. ranked row &&. logAt row >=. val_ (daysBefore 30 now)
-      chosen row | Text.null account = val_ True
-                 | otherwise = logUserId row ==. val_ account
-      ranked row | levelRank level <= 0 = val_ True
-                 | otherwise = logLevel row `in_` [val_ name | name <- ["warning", "error"], levelRank name >= levelRank level]
-      newest row = (desc_ (logAt row), desc_ (logId row))
-  rows <- transact "account_log_unavailable" database (runSelectReturningList (select (limit_ (fromIntegral limit) (orderBy_ newest (filter_ wanted (all_ (dbAccountLog schema)))))))
-  pure (fmap (map entry) rows)
+accountLog :: Database -> Text -> Text -> Maybe Int64 -> Int -> IO (Result [LogEntry])
+accountLog database account level before limit = getCurrentTime >>= readPage
   where
-    entry row = LogEntry (logUserId row) (stamp (logAt row)) (logLevel row) (logKind row) (logCallId row) (logEvent row) (logSubject row) (logSummary row)
+    readPage now = transact "account_log_unavailable" database (map entry <$> runSelectReturningList (select (page now)))
+    page now = limit_ (fromIntegral limit) (orderBy_ (desc_ . logId) (filter_ (wanted now) (all_ (dbAccountLog schema))))
+    wanted now row = chosen row &&. ranked row &&. older row &&. logAt row >=. val_ (daysBefore 30 now)
+    chosen row | Text.null account = val_ True
+               | otherwise = logUserId row ==. val_ account
+    ranked row | levelRank level <= 0 = val_ True
+               | otherwise = logLevel row `in_` [val_ name | name <- ["warning", "error"], levelRank name >= levelRank level]
+    older row = maybe (val_ True) (\cursor -> logId row <. val_ cursor) before
+    entry row = LogEntry (Text.pack (show (logId row))) (logUserId row) (stamp (logAt row)) (logLevel row) (logKind row)
+      (logCallId row) (logEvent row) (logSubject row) (logSummary row)
     stamp = Text.pack . formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ"
 
 -- How often each tool and destination was used in the last 30 days, per account.

@@ -1,8 +1,5 @@
 name: baerbel
 version: 0.1.0.0
-build-type: Custom
-custom-setup:
-  dependencies: [base >= 4.20, Cabal >= 3.10, directory >= 1.3, filepath >= 1.4]
 license: NONE
 synopsis: Functional telephone assistant
 extra-source-files:
@@ -12,9 +9,7 @@ extra-source-files:
 - config/asterisk/*.conf.in
 - config/schema.sql
 - config/phone-numbers.json
-- test/live/config.json
 - test/fixtures/*.json
-- native/build-sources.txt
 - native/licenses/*
 - native/README.md
 - scripts/*.sh
@@ -49,7 +44,6 @@ dependencies:
 - scientific >= 0.3
 - stm >= 2.5
 - text >= 1.2
-- text-icu >= 0.8
 - temporary >= 1.3
 - time >= 1.11
 - transformers >= 0.5
@@ -81,7 +75,6 @@ ghc-options:
 - -Wincomplete-record-updates
 library:
   source-dirs: src
-  extra-libraries: [baerbel-vad, stdc++, z]
 executables:
   asteriskconfig:
     main: AsteriskMain.hs

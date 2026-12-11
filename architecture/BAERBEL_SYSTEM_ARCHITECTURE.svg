@@ -122,7 +122,7 @@
 <text text-anchor="middle" x="851.5" y="-1069.5" font-family="DejaVu Sans" font-size="15.00">Existing Asterisk</text>
 <text text-anchor="middle" x="851.5" y="-1052.5" font-family="DejaVu Sans" font-size="15.00">Site YAML · templates · SQLite SIP accounts</text>
 <text text-anchor="middle" x="851.5" y="-1035.5" font-family="DejaVu Sans" font-size="15.00">Native dialplan and media bridge</text>
-<text text-anchor="middle" x="851.5" y="-1018.5" font-family="DejaVu Sans" font-size="15.00">AudioSocket · AMI · FastAGI · full&#45;call WAV</text>
+<text text-anchor="middle" x="851.5" y="-1018.5" font-family="DejaVu Sans" font-size="15.00">AudioSocket · AMI · FastAGI</text>
 </g>
 <!-- owner -->
 <g id="node5" class="node">
@@ -179,7 +179,7 @@
 <title>notifications</title>
 <path fill="#fff1e5" stroke="#728397" stroke-width="1.4" d="M1506.5,-434C1506.5,-434 1156.5,-434 1156.5,-434 1150.5,-434 1144.5,-428 1144.5,-422 1144.5,-422 1144.5,-373 1144.5,-373 1144.5,-367 1150.5,-361 1156.5,-361 1156.5,-361 1506.5,-361 1506.5,-361 1512.5,-361 1518.5,-367 1518.5,-373 1518.5,-373 1518.5,-422 1518.5,-422 1518.5,-428 1512.5,-434 1506.5,-434"/>
 <text text-anchor="middle" x="1331.5" y="-411" font-family="DejaVu Sans" font-size="15.00">Fixed&#45;recipient notifications</text>
-<text text-anchor="middle" x="1331.5" y="-394" font-family="DejaVu Sans" font-size="15.00">SMS and owner voice notes</text>
+<text text-anchor="middle" x="1331.5" y="-394" font-family="DejaVu Sans" font-size="15.00">SMS and emailed note transcripts</text>
 <text text-anchor="middle" x="1331.5" y="-377" font-family="DejaVu Sans" font-size="15.00">Accepted delivery survives hangup</text>
 </g>
 <!-- state -->

@@ -27,7 +27,7 @@ import Baerbel.Runtime.Port.HTTP
 import Baerbel.Runtime.Ledger
     ( Ledger, accountLedger, durable, lookupExisting )
 import Baerbel.Runtime.Maps ( maps )
-import Baerbel.Runtime.NoteMail ( NoteDelivery, noteSession )
+import Baerbel.Runtime.Mail ( OwnerMail )
 import Baerbel.Runtime.OAuth ( tokenSource )
 import Baerbel.Core.OAuth ( checkCredentials )
 import Baerbel.Runtime.Store.Database ( AccountStore )
@@ -58,10 +58,7 @@ data Services = Services
   { serviceFactories :: Factories
   , ownerProfileContext :: Maybe (IO (Result Text))
   , lookupPublicCaller :: LookupCaller
-  , deliverOwnerNote :: Maybe (IO NoteDelivery)
-  -- The owner's mail tools, their speech observer, and a way to queue a task
-  -- (identifier, text) whose result is emailed to the owner.
-  , ownerMail :: Maybe (IO (Execute, Value -> IO (), Text -> Text -> IO ()))
+  , ownerMail :: Maybe (IO OwnerMail)
   }
 data Factory = Shared Service | Scoped (IO Service)
 type Factories = [Factory]
@@ -126,14 +123,10 @@ screeningLookup rules store cloud number = do
 
 assembleServices :: AccountStore -> ServiceRules -> AccountConfig -> Send -> Accounts -> Maybe Ledger -> Maybe Ledger -> ProfileStore -> LookupCaller -> Services
 assembleServices book rules account sender prepared mailLedger calendarLedger store lookupCaller =
-  Services (primary ++ extras) (Just (profileContext rules store)) lookupCaller (noteDelivery rules prepared mailLedger) Nothing
+  Services (primary ++ extras) (Just (profileContext rules store)) lookupCaller Nothing
   where
     primary = googleServices rules prepared mailLedger calendarLedger
     extras = otherServices book rules account sender prepared store
-
-noteDelivery :: ServiceRules -> Accounts -> Maybe Ledger -> Maybe (IO NoteDelivery)
-noteDelivery rules prepared mailLedger = deliver <$> Map.lookup "gmail" prepared <*> mailLedger
-  where deliver authorized ledger = noteSession (noteMail rules) (toolsetRules (gmailToolset rules)) authorized (durable ledger) getCurrentTime
 
 googleServices :: ServiceRules -> Accounts -> Maybe Ledger -> Maybe Ledger -> Factories
 googleServices rules prepared mailLedger calendarLedger = mail ++ agenda

@@ -1,12 +1,14 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Baerbel.Core.Logging where
 
-import Baerbel.Core.JSON ( field, textField )
-import Data.Aeson ( Value(..), object, (.=) )
+import Baerbel.Core.CallTranscript (Speaker(..), speechDelta, addTurn, noTurns, spokenTurns)
+import Baerbel.Core.JSON ( camelOptions, field, textField )
+import Data.Aeson ( ToJSON(..), Value(..), genericToJSON, object, (.=) )
 import Data.Aeson.Types ( Pair )
 import Data.Maybe ( fromMaybe )
 import Data.Text ( Text )
 import Data.Time ( UTCTime, formatTime, defaultTimeLocale )
+import GHC.Generics (Generic)
 import qualified Data.Aeson.Key as Key ( fromText )
 import qualified Data.Vector as Vector ( toList )
 
@@ -19,6 +21,29 @@ eventRecord now name fields = object (["timestamp" .= stamp, "event" .= name] ++
 -- An account's event for its call trace.
 data Traced = Traced {tracedAccount :: Text, tracedAt :: UTCTime, tracedCall :: Maybe Text, tracedEvent :: Text, tracedFields :: Value}
 
+data TranscriptCall = TranscriptCall
+  {transcriptAccount :: Text, transcriptCallId :: Text, transcriptFirstSeenAt :: UTCTime, transcriptHasTranscript :: Bool}
+  deriving (Eq, Show, Generic)
+instance ToJSON TranscriptCall where toJSON = genericToJSON (camelOptions 10)
+
+data TranscriptLine = TranscriptLine {lineSpeaker :: Text, lineText :: Text} deriving (Eq, Show, Generic)
+instance ToJSON TranscriptLine where toJSON = genericToJSON (camelOptions 4)
+
+transcriptEvent :: Text
+transcriptEvent = "live_transcript"
+
+transcriptSpeakers :: [(Text, Text)]
+transcriptSpeakers = [("user", "caller"), ("assistant", "assistant")]
+
+-- Consecutive deltas belong to one speaker turn, including chunks that contain only a space.
+transcriptLines :: [Value] -> [TranscriptLine]
+transcriptLines = map (uncurry TranscriptLine) . spokenTurns . foldl' collect noTurns
+  where
+    collect turns fields
+      | Just speaker <- textField "speaker" fields >>= (`lookup` transcriptSpeakers)
+      , Just chunk <- textField "delta" fields = addTurn speaker chunk turns
+      | otherwise = turns
+
 -- Only an account's events are traced; its account and call leave the fields for columns of their own.
 traced :: UTCTime -> Text -> [Pair] -> Maybe Traced
 traced now name fields = entry <$> text "account"
@@ -28,7 +53,6 @@ traced now name fields = entry <$> text "account"
 
 projectEvent :: Bool -> Value -> [(Text, [Pair])]
 projectEvent owner value@(Object _)
-  | owner && kind `elem` ["session.input_transcript.delta", "session.output_transcript.delta"] = transcript kind value
   | owner && kind == "phone.note_rejected" = [("owner_note_rejected", selected ["action", "state", "error"] value)]
   | kind == "session.delegation.created" = [("live_delegation", delegation value)]
   | kind == "response.event" = backendEvents owner value
@@ -58,13 +82,14 @@ selected keys value = [(Key.fromText key, valueAt key value) | key <- keys]
 valueAt :: Text -> Value -> Value
 valueAt key = fromMaybe Null . field key
 
-transcript :: Text -> Value -> [(Text, [Pair])]
-transcript kind value = [("live_transcript", ("speaker" .= speaker) : selected ["delta", "start_ms", "end_ms"] value)]
+projectSpeech :: Value -> Maybe (Text, [Pair])
+projectSpeech value = entry <$> speechDelta value
   where
-    speaker :: Text
-    speaker
-      | kind == "session.input_transcript.delta" = "user"
-      | otherwise = "assistant"
+    entry (speaker, chunk) = (transcriptEvent, "speaker" .= name speaker : "delta" .= chunk : times)
+    times = selected ["start_ms", "end_ms"] value
+    name :: Speaker -> Text
+    name Caller = "user"
+    name Assistant = "assistant"
 
 delegation :: Value -> [Pair]
 delegation value = ["delegation_id" .= preferred "id" "delegation_id", "target" .= preferred "target" "target"]

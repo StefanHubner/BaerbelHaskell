@@ -19,7 +19,7 @@ data LogLine = LogLine {lineLevel :: Text, lineEvent :: Text, lineSubject :: May
   deriving (Eq, Show)
 
 data LogEntry = LogEntry
-  { entryAccount :: Text, entryAt :: Text, entryLevel :: Text, entryKind :: Text, entryCallId :: Maybe Text
+  { entryId :: Text, entryAccount :: Text, entryAt :: Text, entryLevel :: Text, entryKind :: Text, entryCallId :: Maybe Text
   , entryEvent :: Text, entrySubject :: Maybe Text, entrySummary :: Text } deriving (Eq, Show, Generic)
 instance ToJSON LogEntry where toJSON = genericToJSON (jsonOptions 5)
 

@@ -14,10 +14,8 @@ if [[ "$action" == portal-session ]]; then
   exec ssh -T -- "$target" \
     'exec tail --pid="$PPID" -n 200 -F /var/lib/phone-assistant/portal-trace.jsonl' >> "$traces"
 fi
-archive_name=baerbel-linux-x86_64.tar.gz
-archive="$root/release/$archive_name"
+archive="$root/.portal-release/baerbel-linux-x86_64.tar.gz"
 if [[ "$action" == stage-portal ]]; then
-  archive="$root/.portal-release/$archive_name"
   [[ -s "$archive" ]] || { printf 'The portal release needs to be built with make stage first.\n' >&2; exit 1; }
 fi
 if [[ "$action" == install-account-routing && ! -s "$site" ]]; then
@@ -27,7 +25,7 @@ fi
 # Stage and activate the portal locally when run on the miniserver.
 addresses=" $(hostname -I) "
 case "$addresses:$action" in
-  *" 192.168.50.83 "*:install|*" 192.168.50.83 "*:stage-portal)
+  *" 192.168.50.83 "*:stage-portal)
     install -d -m 0700 "$work"
     install -m 0644 "$root/scripts/remote-deploy.sh" "$work/"
     install -m 0644 "$archive" "$work/release.tar.gz"
@@ -39,7 +37,7 @@ case "$addresses:$action" in
 esac
 
 case "$action" in
-  install|stage-portal)
+  stage-portal)
     ssh -- "$target" "mkdir -p -m 0700 '$work'"
     scp -- "$root/scripts/remote-deploy.sh" "$target:$work/"
     scp -- "$archive" "$target:$work/release.tar.gz"
@@ -56,11 +54,5 @@ case "$action" in
     scp -- "$site" "$target:$work/asterisk-source.yaml"
     ssh -t -- "$target" "sudo bash '$work/remote-deploy.sh' install-account-routing '$work/asterisk-source.yaml'"
     ;;
-  origin)
-    scp -- "$root/scripts/setup-origin.sh" "$root/config/nginx/baerbel-origin-http.conf" \
-      "$root/config/nginx/baerbel-origin.conf" "$target:$work/"
-    ssh -t -- "$target" "sudo sh '$work/setup-origin.sh'"
-    ;;
   activate-portal) ssh -t -- "$target" "sudo bash '$work/remote-deploy.sh' '$action' ${account@Q}" ;;
-  activate) ssh -t -- "$target" "sudo bash '$work/remote-deploy.sh' '$action'" ;;
 esac

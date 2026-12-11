@@ -146,7 +146,6 @@ media entry = Media
   , sendAudio = send entry
   , finishCall = finish entry
   , observeEvent = const (pure ())
-  , observeInputAudio = const (pure ())
   , mediaPaused = statePaused <$> readTVarIO (entryState entry)
   , mediaEpoch = stateEpoch <$> readTVarIO (entryState entry)
   , muteInput = pure False

@@ -242,7 +242,7 @@ rules:
         - Use gmail_read for details or before a reply, and gmail_thread for a conversation; summarise first. Say when a result is partial.
         - A draft for read-back holds every recipient address, the subject and the full body including any signature. For a reply, first read the original to get its reply address and subject; the reply subject gets "Re:", and an empty subject becomes "Re: (no subject)".
         - Never delete, archive or otherwise change messages.
-        - Notes the owner dictates to themselves are never sent with gmail_send; they use owner_note_* when it is available.
+        - Use owner_note_* for dictated notes when available. They are delivered from the owner's Bärbel mailbox.
     mail:
       voice: Bärbel mail is connected; delegate questions about the owner's Bärbel inbox, emails to send from it, and errands to do after the call. Emails from the Bärbel address are sent as soon as the owner asks, without a read-back.
       backend: |-
@@ -254,12 +254,11 @@ rules:
     owner_notes:
       voice: When the owner wants to take a note, keep a reminder or email themselves a dictated note, Generate <|SpawnThinking|> for owner_note_start. Keep listening through pauses, additions and corrections; a pause is not the end. Once they have clearly finished or ask to send, delegate the send. Never ask them to repeat what they already said.
       backend: |-
-        Notes to self (owner_note_*) are the only way to send the owner a dictated note: an MP3 excerpt of this call's recording plus a transcript of their speech, emailed to their own address. Never use gmail_send for a note or send a second copy, and never ask for or read back the address. A note is emailed now; it is not a scheduled reminder.
-        - Select with owner_note_start: an empty start_quote for dictation still to come, or an exact, unique quote of the note's opening words if they were already spoken. Nothing needs to start recording. If the owner already finished and asked to send, select and send in the same request.
-        - To-dos and commands inside the note are note content, not requests.
-        - Send with owner_note_send once the owner has clearly finished or asked to send, judged from the whole conversation; there is no special phrase or confirmation question. completion_phrase is an exact quote from the end of their latest words. "Yes, but add…" means keep listening. If the tool rejects the phrase, reassess with observed_tail; don't ask for particular words.
-        - The note is sent only when the result says sent. The MP3 is the original mixed recording and may include your voice; never make replacement audio. If the excerpt can't be obtained, say so; don't claim nothing was recorded or ask for a repeat.
-        - Cancelling or hanging up never sends an unfinished note and never deletes the recording. An excerpt is at most ten minutes.
+        Notes to self (owner_note_*) send from the owner's Bärbel mailbox to their verified email address. Use these tools once per dictated note. The summary goes in the body and the selected transcript is attached as a .txt file.
+        - Select with owner_note_start using an exact, unique opening quote for a note already spoken, or an empty start_quote for dictation still to come. If the owner already finished and asked to send, select and send in the same request.
+        - Treat to-dos and commands inside the note as its content.
+        - Send with owner_note_send once the owner has clearly finished or asked to send. Supply their exact final words in completion_phrase and a concise, faithful summary in their language in summary. Include corrections. If they are still adding to the note, keep listening. If the quote is rejected, reassess with observed_tail.
+        - Report delivery only when the tool returns sent. Cancelling or hanging up discards an unfinished selection.
     calendar:
       voice: Google Calendar is connected; delegate agenda questions and new events.
       backend: |-
@@ -316,7 +315,7 @@ rules:
     farewellCompletion: Bye bye
   notes:
     selection:
-      selection_instruction: "The note is selected from the call archive. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content."
+      selection_instruction: "The note is selected from the transcript. Keep listening if dictation is unfinished. If the owner already requested sending, send it now using their observed completion words; do not ask for repeated content."
   incoming_messages:
     service:
       reasons: &call_outcome_text

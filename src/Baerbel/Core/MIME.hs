@@ -2,6 +2,7 @@ module Baerbel.Core.MIME where
 
 import Data.ByteString ( ByteString )
 import Data.Text ( Text )
+import Data.Text.Encoding (encodeUtf8)
 import Data.Time ( UTCTime, defaultTimeLocale, formatTime )
 import qualified Data.ByteString.Lazy as Lazy ( fromStrict )
 import qualified Data.Text.Lazy as LazyText ( fromStrict )
@@ -13,7 +14,11 @@ data Envelope = Envelope
   { envelopeFrom :: Text, envelopeTo :: [Text], envelopeSubject :: Text
   , envelopeBody :: Text, envelopeDate :: UTCTime, envelopeMessageId :: Text
   , envelopeHeaders :: [(ByteString, Text)] }
-data File = File {fileMime :: Text, fileName :: Text, fileBytes :: ByteString}
+data File = File {fileMime :: Text, fileName :: Text, fileBytes :: ByteString} deriving (Eq, Show)
+
+transcriptFile :: Text -> Text -> File
+transcriptFile name transcript = File "text/plain; charset=utf-8" name bytes
+  where bytes = encodeUtf8 transcript
 
 compose :: Envelope -> [File] -> MIME.Mail
 compose envelope files = MIME.addAttachmentsBS attachments message

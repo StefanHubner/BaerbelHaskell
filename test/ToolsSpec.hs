@@ -94,7 +94,7 @@ quoteGolden = golden "note-quotes" operation
   where
     operation value = fmap render (decodeValue "quote" value)
     render input = toJSON (quoteSequence (quotePhrase input) (map fragment (quoteFragments input)))
-    fragment item = Fragment (quoteSequenceNumber item) (quoteText item) Nothing Nothing
+    fragment item = Fragment (quoteSequenceNumber item) (quoteText item)
 
 unchangedProfile :: ProfileRules -> Expectation
 unchangedProfile rules = case initial of
@@ -145,16 +145,15 @@ cachedRequests = do
 
 cancelledDelivery :: NoteRules -> Expectation
 cancelledDelivery rules = do
-  snapshot <- newIORef (Transcript [] 0 0 10 True 0 0)
+  snapshot <- newIORef (Transcript [] 0 10 0 0)
   accepted <- newEmptyMVar
   delivered <- newIORef (0 :: Int)
   let deliver _ _ _ = putMVar accepted () >> threadDelay 10000 >> modifyIORef' delivered (+ 1) >> pure (Right (object []))
-      effects = NoteEffects (readIORef snapshot) (\_ _ -> pure (Right "pcm")) deliver
-        (pure ()) (pure "note-id") (\_ _ _ -> pure ())
+      effects = NoteEffects (readIORef snapshot) deliver (pure "note-id") (\_ _ _ -> pure ())
   (execute, _, close) <- notes rules effects
   _ <- execute "owner_note_start" (object ["start_quote" .= ("" :: Text)]) "note-id"
-  writeIORef snapshot (Transcript [Fragment 1 "Remember this, send it" (Just 1) (Just 2)] 5 5 10 True 1 0)
-  delivery <- Async.async (execute "owner_note_send" (object ["completion_phrase" .= ("send it" :: Text)]) "send-id")
+  writeIORef snapshot (Transcript [Fragment 1 "Remember this, send it"] 5 10 1 0)
+  delivery <- Async.async (execute "owner_note_send" (object ["completion_phrase" .= ("send it" :: Text), "summary" .= ("Remember this." :: Text)]) "send-id")
   takeMVar accepted
   Async.cancel delivery
   close

@@ -1,16 +1,18 @@
 module Baerbel.Runtime.MailTasks
-  ( emailCommand, phoneCommand, messageText, PhoneTask(..), AccountCall, ContactLookup, TaskPorts(..), runMailTurn, taskNumber ) where
+  ( emailCommand, phoneCommand, messageText, PhoneTask(..), PhoneInstruction(..), AccountCall, ContactLookup, TaskPorts(..), runMailTurn, taskNumber ) where
 
 import Baerbel.Core.AddressBook (contactDestination)
 import Baerbel.Core.Contacts (SearchResult)
 import Baerbel.Core.Accounts ( AccountConfig(..) )
 import Baerbel.Core.Call (Call(..), CallRules(..), CallTools(..), forParty, Models(..))
+import Baerbel.Core.CallTranscript (excerpt)
 import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Core.HTTP (Auth(Bearer), authorize, Body(..), decodeBody, HttpPolicy, httpRequest, Response(..), responseStatusResult)
 import Baerbel.Core.JSON (field, textField)
 import Baerbel.Core.Ledger (failureValue)
 import Baerbel.Core.Mail
-import Baerbel.Core.MailTask (callFailure, callNotice, channelName, taskNumber, taskPayload)
+import Baerbel.Core.MailTask (callFailure, callNotice, channelName, reportDraft, taskNumber, taskPayload)
+import Baerbel.Core.MIME (File, transcriptFile)
 import Baerbel.Core.Protocol (functionOutput)
 import Baerbel.Core.Session (CallPurpose(..), hostedTools, timeContext)
 import Baerbel.Core.Wording (Wording(..))
@@ -48,11 +50,12 @@ data TaskOwner = TaskOwner {ownerStore :: AccountStore, ownerEmail :: Maybe Text
 
 -- One instruction, whether it arrived by email or by phone.
 data TaskRequest = TaskRequest
-  { requestAction :: Text, requestSubject :: Text, requestInput :: Value, requestChannel :: ReportChannel }
+  { requestAction :: Text, requestSubject :: Text, requestInput :: Value, requestDelivery :: TaskDelivery }
+data TaskDelivery = PreferredChannel ReportChannel | EmailTranscript File
 
 -- An instruction the owner gave Bärbel during a call, run after it by the task worker.
-data PhoneTask = PhoneTask
-  { phoneTaskStore :: AccountStore, phoneTaskId :: Text, phoneTaskText :: Text, phoneTaskReport :: Maybe ReportChannel }
+data PhoneTask = PhoneTask AccountStore Text PhoneInstruction
+data PhoneInstruction = Delegation Text (Maybe ReportChannel) | Meeting Text
 
 type AccountCall = Text -> IO (Result Call)
 
@@ -77,7 +80,7 @@ emailCommand callFor contacts database domain limit report send aws place parse 
       let subject = metadata (fromRight (mailSubject mail) decoded)
           context = TaskContext call domain limit report send aws place now contacts
       body <- readBody
-      ExceptT (runTask context owner (TaskRequest action subject (mailInput subject body) ReportByEmail))
+      ExceptT (runTask context owner (TaskRequest action subject (mailInput subject body) (PreferredChannel ReportByEmail)))
     readBody = lift (fetchMail aws (mailKey mail)) >>= either unavailable readText
     readText bytes = lift (messageText parse bytes) >>= either unavailable (pure . Just)
     unavailable err
@@ -98,43 +101,48 @@ messageText parse bytes = do
 -- owner asked for email.
 phoneCommand :: AccountCall -> ContactLookup -> Text -> Int -> Report -> RawSend -> MailAWS -> PlaceCall -> UTCTime
   -> PhoneTask -> IO (Result ())
-phoneCommand callFor contacts domain limit report send aws place now task =
+phoneCommand callFor contacts domain limit report send aws place now (PhoneTask store ident task) =
   runExceptT (ExceptT (mailReserved store action) >>= prepare)
   where
-    store = phoneTaskStore task
-    action = "call-task:" <> phoneTaskId task
+    action = "call-task:" <> ident
     prepare True = lift (report "mail_task_ignored" ["reason" .= ("mail_already_submitted" :: Text)])
     prepare False = do
       (email, phone) <- ExceptT (taskContact store)
       call <- ExceptT (callFor (accountStoreId store))
       ExceptT (start call email phone)
     start call email phone = runTask (TaskContext call domain limit report send aws place now contacts)
-      (TaskOwner store email phone) request
-    request = TaskRequest action "" (mailInput "" (Just (phoneTaskText task)))
-      (reportChannel ReportByPhone (phoneTaskReport task))
+      (TaskOwner store email phone) (request call)
+    request call = TaskRequest action "" (mailInput "" (Just instruction)) delivery
+      where
+        (instruction, delivery) = case task of
+          Delegation text preferred -> (text, PreferredChannel (reportChannel ReportByPhone preferred))
+          Meeting transcript -> (summaryRequest (callWording call) <> excerpt 60000 transcript,
+                                 EmailTranscript (transcriptFile "meeting-transcript.txt" transcript))
 
 -- Instruction -> agent (answer, or an errand call) -> report by the chosen channel.
 runTask :: TaskContext -> TaskOwner -> TaskRequest -> IO (Result ())
-runTask context owner request = converse (callOutcomes wording) (replySubject wording)
+runTask context owner request = converse (callOutcomes wording)
   where
     call = contextCall context
     wording = callWording call
     -- Bärbel placing phone calls for a task (errands, report calls) is a plan feature.
-    calls = taskCalls (callAccount call)
+    accountCalls = taskCalls (callAccount call)
+    permitted tool = accountCalls || textField "name" tool /= Just "mail_call"
+    (channel, calls, files, tools) = case requestDelivery request of
+      PreferredChannel selected -> (selected, accountCalls, [], hostedTools call <> filter permitted (taskTools (callTools (callRules call))))
+      EmailTranscript file -> (ReportByEmail, False, [file], [])
     noCalls = pure (Left (failure "task_calls_not_in_plan"))
     store = ownerStore owner
     -- Task events also go to the account's own log.
     report = meterReport (logWording (callRules call)) store "task" (contextReport context)
-    converse outcomes untitled = do
+    converse outcomes = do
       let initial = [requestInput request]
           chosen = models (callRules call)
-          tools = hostedTools call <> filter permitted (taskTools (callTools (callRules call)))
-          permitted tool = calls || textField "name" tool /= Just "mail_call"
           tokens usage = report "api_usage" ["service" .= ("openai_task" :: Text), "input_tokens" .= field "input_tokens" usage, "output_tokens" .= field "output_tokens" usage]
           chat = respondToMail call (contextSend context) (contextNow context) tokens
           ports = TaskPorts
             { portReserve = reserveMail store (contextLimit context) (contextNow context) (requestAction request)
-            , portEmail = emailOwner untitled
+            , portEmail = emailOwner
             , portCallOwner = if calls then callOwner else const noCalls
             , portDial = if calls then dial else const noCalls
             , portCalls = calls
@@ -142,7 +150,7 @@ runTask context owner request = converse (callOutcomes wording) (replySubject wo
       result <- chat tools (responsesHttp chosen) initial
       case result of
         Left err -> report "mail_task_model_failed" ["error" .= failureCode err] >> pure (Left err)
-        Right turn -> runMailTurn report outcomes (requestChannel request) ports turn
+        Right turn -> runMailTurn report outcomes channel ports turn
     dial brief = runExceptT $ do
       target <- ExceptT (destination call (contextContacts context store) (ownerPhone owner) brief)
       except (permittedRoute target)
@@ -150,10 +158,10 @@ runTask context owner request = converse (callOutcomes wording) (replySubject wo
       ExceptT (contextPlace context (forParty [target] call) ErrandCall store target text)
     -- The same rule as for putting the owner through: no calls abroad unless the plan allows them.
     permittedRoute target = void (selectRoute Right (routes (callAccount call)) Owner target)
-    emailOwner untitled prefix message = case ownerEmail owner of
-      Nothing -> pure (Left (failure "task_owner_email_unavailable"))
-      Just address -> submitMail (contextAWS context) (baerbelSender (contextDomain context) prefix)
-        (taskReply (replyLayout wording) (language (callAccount call)) untitled address (requestSubject request) message)
+    emailOwner prefix message = either (pure . Left) (submitMail (contextAWS context) sender) draft
+      where
+        sender = baerbelSender (contextDomain context) prefix
+        draft = reportDraft call (ownerEmail owner) (requestSubject request) message files
     callOwner message = contextPlace context call ReportCall store (ownerPhone owner) (T.take 2000 message)
 
 -- How a task reaches the outside world; tests substitute each port.

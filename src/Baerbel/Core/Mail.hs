@@ -2,8 +2,10 @@ module Baerbel.Core.Mail where
 
 import Baerbel.Core.Config (fillTemplate)
 import Baerbel.Core.Error (Result, failure)
-import Baerbel.Core.JSON (decodeBytes, encodeBytes, field, textField, numberField, eventDelta)
+import Baerbel.Core.CallTranscript (Speaker(Caller), speechFrom)
+import Baerbel.Core.JSON (decodeBytes, encodeBytes, field, textField, numberField)
 import Baerbel.Core.MailContent (htmlTextWith)
+import Baerbel.Core.MIME (File)
 import Baerbel.Core.Notes (normalize)
 import Control.Monad (guard)
 import Data.Aeson (FromJSON(..), Value(..), object, withObject, withText, (.:), (.:?), (.!=), (.=))
@@ -108,7 +110,7 @@ forwardedPrefixes names domain mail = filter (`elem` names) (recipientPrefixes d
 
 -- A received message re-sent as text to the forwarding address; replies go to its sender.
 forwardDraft :: Text -> Notification -> Text -> Draft
-forwardDraft target mail body = Draft target (mailSubject mail) body Nothing (mailReplyTo mail)
+forwardDraft target mail body = Draft target (mailSubject mail) body Nothing (mailReplyTo mail) []
 
 baerbelSender :: Text -> Text -> Text
 baerbelSender = namedSender "Bärbel"
@@ -206,7 +208,7 @@ instance FromJSON Reply where
 
 data Draft = Draft
   { draftRecipient :: Text, draftSubject :: Text, draftBody :: Text, draftHTML :: Maybe Text
-  , draftReplyTo :: Maybe Text }
+  , draftReplyTo :: Maybe Text, draftFiles :: [File] }
   deriving (Eq, Show)
 
 -- The task reply mail's plain text, HTML page and HTML paragraph (integrations.mail.reply).
@@ -217,7 +219,7 @@ instance FromJSON ReplyLayout where
 -- `language` is the configured language id (used as the HTML lang) and
 -- `untitled` the configured subject for a request without one.
 taskReply :: ReplyLayout -> Text -> Text -> Text -> Text -> Text -> Draft
-taskReply layout language untitled recipient subject message = Draft recipient replySubject plain (Just html) Nothing
+taskReply layout language untitled recipient subject message = Draft recipient replySubject plain (Just html) Nothing []
   where
     title | T.null subject = untitled
           | otherwise = T.take 155 subject
@@ -246,7 +248,7 @@ instance FromJSON Draft where
     body <- o .: "body"
     let (local, domain) = T.breakOn "@" recipient
     guard (validRecipient local domain && validSubject subject && validBody body)
-    pure (Draft recipient subject body Nothing Nothing)
+    pure (Draft recipient subject body Nothing Nothing [])
     where
       validRecipient local domain = not (T.null local) && T.length local <= 64 && T.all localChar local
         && T.length domain <= 190 && T.any (== '.') domain && all validLabel (T.splitOn "." (T.drop 1 domain))
@@ -264,7 +266,7 @@ initialSpeech = Speech "" 0 False
 
 observeSpeech :: Value -> Speech -> Speech
 observeSpeech event speech
-  | Just chunk <- eventDelta "session.input_transcript.delta" event
+  | Just chunk <- speechFrom Caller event
   , Just begin <- numberField "start_ms" event
   , Just end <- numberField "end_ms" event
   , begin < end && end > speechEnd speech =

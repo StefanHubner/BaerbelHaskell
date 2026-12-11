@@ -190,7 +190,7 @@ install_account_routing() {
   local source=$1 release backup result group
   release=$(readlink -e "$prefix/staged") || return
   group=$(systemctl show "$service" --property=Group --value) || return
-  install_pbx_directories "$group" || return
+  install_event_directory "$group" || return
   backup=$(mktemp -d /var/backups/baerbel-asterisk.XXXXXXXX) || return
   if ! stage_pbx_source "$source" "$backup"; then
     return 1
@@ -208,9 +208,8 @@ install_account_routing() {
   fi
 }
 
-install_pbx_directories() {
-  local group=$1 recordings=/var/lib/phone-assistant-call-recordings events=/var/lib/phone-assistant-incoming-events
-  [[ -d "$recordings" ]] || install -d -o asterisk -g "$group" -m 2750 "$recordings" || return
+install_event_directory() {
+  local group=$1 events=/var/lib/phone-assistant-incoming-events
   [[ -d "$events" ]] || install -d -o asterisk -g "$group" -m 2750 "$events"
 }
 
@@ -257,7 +256,6 @@ verify_running() {
 
 case "$action" in
   prepare) prepare_release ;;
-  activate) activate_prepared ;;
   activate-portal) activate_portal "${2:-}" ;;
   install-account-routing) install_account_routing "$2" ;;
 esac

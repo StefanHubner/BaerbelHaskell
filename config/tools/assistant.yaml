@@ -141,7 +141,7 @@ tools:
   - type: function
     name: note_taker_start
     strict: true
-    description: "Take notes for the rest of this call when the owner has added you to a conference or meeting and asks you to take notes. The tool tells everyone that Bärbel is taking notes; afterwards stay completely silent, do not answer anyone and use no other tool until the call ends. The meeting summary is emailed to the owner after the call."
+    description: "Take notes for the rest of this call when the owner has added you to a conference or meeting and asks you to take notes. The tool tells everyone that Bärbel is taking notes; afterwards stay completely silent, do not answer anyone and use no other tool until the call ends. After the call, the owner's Bärbel mailbox emails their verified address with the summary in the body and the meeting transcript attached as text."
     parameters:
       type: object
       additionalProperties: false
@@ -149,7 +149,7 @@ tools:
   OWNER_NOTE_TOOLS:
   - type: function
     name: owner_note_start
-    description: "Select a note from this call's existing recording; nothing needs to start recording. start_quote is an exact, unique quote of the note's opening words if already spoken, or empty to select the owner's next words. No file, offset or recipient can be given."
+    description: "Select the owner's dictation from the call transcript. start_quote is an exact, unique quote of the note's opening words if already spoken, or empty to select the owner's next words. No file, offset or recipient can be given."
     strict: true
     parameters:
       type: object
@@ -163,7 +163,7 @@ tools:
       additionalProperties: false
   - type: function
     name: owner_note_send
-    description: "Email the selected excerpt as an MP3, with a transcript of the owner's speech, to the owner's own Gmail. completion_phrase is an exact quote from the owner's latest words showing they finished or want it sent."
+    description: "Send a short summary of the selected note from the owner's Bärbel mailbox to their verified email address, with the verbatim transcript attached as a text file. completion_phrase is an exact quote from the owner's latest words showing they finished or want it sent."
     strict: true
     parameters:
       type: object
@@ -173,12 +173,17 @@ tools:
           minLength: 1
           maxLength: 500
           description: Exact short quote of the owner's latest completion or send request.
+        summary:
+          type: string
+          minLength: 1
+          description: Concise summary of the selected dictation for the email body, in the owner's language.
       required:
       - completion_phrase
+      - summary
       additionalProperties: false
   - type: function
     name: owner_note_cancel
-    description: "Cancel the unfinished note selection. This sends nothing and leaves the full-call archive intact."
+    description: "Cancel the unfinished note without sending it."
     strict: true
     parameters:
       type: object

@@ -444,7 +444,6 @@ rules:
     setup_micros: 45000000
     write_micros: 10000000
     max_connections: 32
-    recording_directory: /var/lib/phone-assistant-call-recordings
     tool_micros: 30000000
     direct_extra_micros: 30000000
     websocket_message_bytes: 1048576
@@ -472,11 +471,6 @@ rules:
     ownerAnnouncementMicros: 15000000
   notes:
     observer:
-      vad_mode: 1
-      frame_bytes: 320
-      rate: 8000
-      provider_rate: 24000
-      gap_frames: 15
       history_chars: 60000
     selection:
       maximum_quote_chars: 500
@@ -501,44 +495,9 @@ rules:
         note_already_sent:
           instruction: The note was emailed; cancellation cannot recall it.
           observed: false
-      maximum_seconds: 600
-      maximum_bytes: 9600000
       settle_seconds: 1
       wait_seconds: 3
       delivery_seconds: 25
-    mail:
-      encoding:
-        executable: ffmpeg
-        arguments:
-        - -hide_banner
-        - -loglevel
-        - error
-        - -nostdin
-        - -f
-        - s16le
-        - -ar
-        - '8000'
-        - -ac
-        - '1'
-        - -i
-        - pipe:0
-        - -codec:a
-        - libmp3lame
-        - -b:a
-        - 48k
-        - -f
-        - mp3
-        - pipe:1
-        timeout_seconds: 12
-        maximum_bytes: 5242880
-      subject: 'Bärbel: your voice note'
-      body_prefix: "Your dictated note\n\n"
-      body_suffix: "\n\nThe attached MP3 is an excerpt of your call recording, including any assistant speech. The transcript is automatic and may contain transcription errors.\n"
-      filename_pattern: voice-note-%Y%m%d-%H%M%S.mp3
-      mime: audio/mpeg
-      http:
-        response_bytes: 2097152
-        timeout_seconds: 8
   validation:
     booleans:
     - PHONE_ASSISTANT_WEB_SEARCH

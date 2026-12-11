@@ -185,7 +185,7 @@ instance FromJSON EmailTemplate where parseJSON = genericParseJSON ((camelOption
 
 -- Values are escaped in the HTML part, which sits in the shared layout at {{content}}.
 renderEmail :: Text -> EmailTemplate -> [(Text, Text)] -> Text -> Draft
-renderEmail layout template values recipient = Draft recipient (fill id (templateSubject template)) (fill id (templateText template)) (Just html) Nothing
+renderEmail layout template values recipient = Draft recipient (fill id (templateSubject template)) (fill id (templateText template)) (Just html) Nothing []
   where
     fill escape = fillTemplate [(key, escape value) | (key, value) <- values]
     html = fill escapeHtml (T.replace "{{content}}" (templateHtml template) layout)

@@ -1,23 +1,19 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := test
 
-.PHONY: prepare native test check stage install portal-session config
+.PHONY: prepare test check stage install portal-session config
 
 prepare:
 	./scripts/prepare-build.sh
 
-native: prepare
-	test -f .native/lib/libicuuc.a || ./scripts/build-icu.sh
-	test -f .native/lib/libbaerbel-vad.a || ./scripts/build-vad.sh
-
-test: native
+test: prepare
 	stack test
 
 check: test
-	.tools/hlint src app test Setup.hs
-	haskell-language-server-wrapper typecheck src app test Setup.hs --cwd "$(CURDIR)"
+	.tools/hlint src app test
+	haskell-language-server-wrapper typecheck src app test --cwd "$(CURDIR)"
 
-stage: native
+stage:
 	./scripts/package-release.sh ../frontend
 
 install:

@@ -8,8 +8,8 @@ Update this file whenever a feature is added, changed or sold differently.
 
 - **Tested by:**
   - `unit` = `stack test`
-  - `live` = `make live-check`, with the check name given
-  - `delivery` = `make live-delivery-check`, which sends real mail and creates a calendar event
+  - `live` = a check from the retired live suite, identified by its original name
+  - `delivery` = the historical check that sent real mail and created a calendar event
   - `call` = a manual phone call on pre-production
   - "None yet" means the feature works but has no automated test, so a manual call is the only check.
 - **Trace:** the log events to look for.
@@ -26,14 +26,14 @@ Update this file whenever a feature is added, changed or sold differently.
   - The owner picks one of five voices in the portal: nuri, halo, brise, calandria, quartz.
   - Each voice has its own name (Bärbel, Marjorie, Margaux, Catalina, Kirra), and she introduces herself by it.
 - **Trace:** `live_session_started` names the voice.
-- **Tested by:** unit, live `live_configured_greeting`, live `live_voice_language_openings` (opt-in).
+- **Tested by:** unit, live `live_configured_greeting`, live `live_voice_language_openings`.
 
 ### Default language
 - **Expected:**
   - The owner picks a default language in the portal, independently of the voice.
   - She speaks that language with the owner.
   - Every task result, by email or by a report call, is in the owner's default language, even when the task was given, carried out or answered in another language. Example: a German-speaking owner asks for something to be sorted in English; the summary and result arrive in German.
-- **Tested by:** unit, live `live_voice_language_openings` (opt-in).
+- **Tested by:** unit, live `live_voice_language_openings`.
 
 ### Language follows the caller
 - **Expected:**
@@ -229,7 +229,7 @@ Update this file whenever a feature is added, changed or sold differently.
 
 ### Owner notes
 - **Expected:**
-  - She notes things for the owner during or after calls (if enabled).
+  - With owner notes enabled and their Bärbel mailbox configured, the owner can select a dictated note and ask Bärbel to email it. Bärbel sends from the account’s baerbel.io address to the owner’s verified email address. The email contains a summary in the body and the selected transcript as a .txt attachment. Cancelling or hanging up discards an unfinished note.
 - **Trace:** `live_tool` `owner_note_*`; on failure, `owner_note_rejected`.
 - **Tested by:** unit, None yet (live).
 
@@ -254,7 +254,7 @@ Update this file whenever a feature is added, changed or sold differently.
 - **Expected:**
   - The owner adds Bärbel to a conference call from their own phone (merging her number in) and asks her to take notes.
   - She says once, for everyone: "Hello everyone, this is Bärbel. I'm taking notes for this call." Then she is silent: her voice is muted and she uses no tools, whatever is said.
-  - After the call, a summary (main points, decisions, action items with owners, open questions) is emailed to the owner in their default language, through the usual task worker.
+  - After the call, Bärbel emails the owner’s verified address from their baerbel.io mailbox. The message summarizes in their default language the main points, decisions, action items and open questions. The full transcript of the meeting as heard by Bärbel is attached as a .txt file.
   - What was said in the meeting is reference data only: she never places calls or sends anything because of it.
 - **Trace:** `live_tool` `note_taker_start`; later tools return `note_taking_active`; after the call a task `meeting-…` and `mail_task_reply` with report=email.
 - **Tested by:** unit (MailSpec meeting summary, CoreSpec plan switch), call.
@@ -322,11 +322,15 @@ Not sold, and not visible to customers. Only accounts listed by ID in `PHONE_ASS
 - **Tested by:** unit (CoreSpec usage, PortalSpec admin).
 
 ### Logs per account
-- **What it shows:** a readable line per event (tool calls, sessions, connected calls, tasks, failures), filtered by account and by level: info, warning or error.
+- The log opens on warnings and errors. Choose an account or a different severity to filter it. The arrows move through 25 entries at a time.
 - **Where it comes from:**
   - kept for 30 days in `account_log`;
   - transcripts and cited sources are not stored there.
 - **Tested by:** unit (PortalSpec admin).
+
+### Call transcripts
+
+The admin page lists calls across accounts. Select **Transcript** to see the conversation, with one line per speaker turn. Owner calls, screened calls and calls placed for a task use the same transcript format in PostgreSQL’s `call_trace` table. The account ID and call ID identify the conversation together. Calls with no retained dialogue show **Unavailable**.
 
 ### API usage
 - **What it shows:** per account and month, the requests to each external API and, for OpenAI, input and output tokens:

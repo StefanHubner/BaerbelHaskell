@@ -22,7 +22,7 @@ import GHC.Generics (Generic)
 
 data TelephonyConfig = TelephonyConfig
   { amiUsername :: Text, amiPassword :: Text, directEnabled :: Bool
-  , routeSettings :: RouteSettings, dialTimeoutSeconds :: Int, recordingDirectory :: FilePath, telephonyRules :: TelephonyRules, amiRules :: AMIRules
+  , routeSettings :: RouteSettings, dialTimeoutSeconds :: Int, telephonyRules :: TelephonyRules, amiRules :: AMIRules
   , routePhrases :: RoutePhrases }
 
 -- Telephony from configuration: the portal reads it for its code calls, and calls
@@ -33,7 +33,6 @@ telephonyConfiguration settings = TelephonyConfig
   (setting settings "PHONE_ASSISTANT_AMI_USERNAME") (setting settings "PHONE_ASSISTANT_AMI_PASSWORD")
   <$> booleanSetting settings "PHONE_ASSISTANT_DIRECT_CALLS" <*> parseRoutes "" settings
   <*> integerSetting settings "PHONE_ASSISTANT_DIRECT_CALL_TIMEOUT"
-  <*> rule settings "runtime" "recording_directory"
   <*> rule settings "telephony" "service"
   <*> rule settings "ami" "transport"
   <*> rule settings "telephony" "speech"

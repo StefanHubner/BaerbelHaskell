@@ -9,19 +9,15 @@ active after cutover, and live FastAGI probes passed the Standard and Pro
 admission checks. The carrier-presented CLI and fresh external screening
 through both providers have yet to be observed.
 
-## Check and package
+## Check the build
 
-`make check` validates the repository configuration for a test user database with placeholder keys; per-user settings live in the user database, and the server's private keys in the installed `global.yaml`. Shared settings live in `config/global.yaml`, with prompts in `config/instructions/<language>.yaml` and tool schemas and provider settings in `config/tools/`. `config/phone-numbers.json` supplies reference metadata. Synthetic TTS settings are separate in `test/live/config.json`, used only by the development checker.
+Per-user settings live in the user database and the server's private keys live in the installed `global.yaml`. Shared settings live in `config/global.yaml`, with prompts in `config/instructions/<language>.yaml` and tool schemas and provider settings in `config/tools/`. `config/phone-numbers.json` supplies reference metadata.
 
 ```sh
 make check
-make live-check
-make package
 ```
 
-`make check` runs tests, including that configuration/native check, HLint and HLS. `make live-check` exercises configured providers and synthetic speech, including OAuth refresh and billed model/audio requests. It does not send messages or create calendar events. The separately requested `make live-delivery-check` sends one labelled self-email and creates, verifies and deletes one private test event each time it runs. See [live-checks.md](live-checks.md) for measured results.
-
-Packaging requires committed source and writes `release/baerbel-linux-x86_64.tar.gz`. The archive contains production commands, global configuration, phone-number reference metadata, license notices and templates, with its source revision and platform recorded in `BUILD.txt`. Credentials, runtime state, the development checker and its TTS configuration stay outside the archive. Build products are kept outside Dropbox under `~/.cache/baerbel-hs/`; prerequisites are described in [the README](../README.md#development-checks) and [native/README.md](../native/README.md).
+`make check` runs the test suite, HLint and Haskell Language Server diagnostics. See [the development prerequisites](../README.md#development-checks) and [native dependencies](../native/README.md).
 
 ## Stage the portal release
 
@@ -30,7 +26,7 @@ make stage
 ```
 
 This builds from the current workspace and packages the sibling `frontend/`
-directory under `.portal-release/baerbel-linux-x86_64.tar.gz`.
+directory in `.portal-release/baerbel-linux-x86_64.tar.gz`. The archive contains the server, the desktop authorization helper, `asteriskconfig`, the frontend, shared configuration, templates and license notices. `BUILD.txt` records the backend revision, toolchain and platform.
 
 ## Install the staged release
 
@@ -82,7 +78,7 @@ alone. Updates require idle Asterisk and save the replaced files privately.
 ### A different server
 
 Install and start Asterisk with the stock module configuration and the
-PJSIP, AMI, AudioSocket, CDR and MixMonitor modules. Copy the built release,
+PJSIP, AMI, AudioSocket and CDR modules. Copy the built release,
 the private site YAML and a PostgreSQL dump. Adjust the SIP
 bind, advertised address, local network and handset ACL in the site YAML.
 Provision Bärbel's shared credentials and service separately. The
@@ -102,10 +98,8 @@ sudo bin/asteriskconfig install /etc/phone-assistant/asterisk.yaml \
   "$(sudo mktemp -d /var/backups/baerbel-asterisk.XXXXXXXX)"
 ```
 
-For a complete installation, create the call-recordings and
-incoming-events directories owned by Asterisk with group read access for
-the Bärbel service. The regular `make config` deployment already prepares
-these directories. Confirm registrations and make a Standard call, a Pro
+For a complete installation, create the incoming-events directory owned by Asterisk
+with group read access for the Bärbel service. The regular `make config` deployment prepares it. Confirm registrations and make a Standard call, a Pro
 owner call and a public call to the site’s forwarding route.
 
 ## Trace Asterisk routing
@@ -116,4 +110,4 @@ redacted trace of time, route and outcome at
 `sudo asterisk -rx 'database put baerbel account-routing-trace 0'` on the
 miniserver to disable it.
 
-Activation requires privileged access. No configuration conversion, upload or target binary check needs to be performed manually. See [migration.md](migration.md) for actual deployment status and [live-checks.md](live-checks.md) for provider, synthetic-session and verified real-call evidence.
+Activation requires privileged access. No configuration conversion, upload or target binary check needs to be performed manually. See [the migration record](migration.md) for deployment, provider and real-call evidence.

@@ -1,6 +1,10 @@
 module StoreSpec (spec) where
 
 import Baerbel.Runtime.Worker (withWorker)
+import Baerbel.Core.AccountLog (entryId)
+import Baerbel.Runtime.Store.Database (AccountStore(..))
+import Baerbel.Runtime.Store.Usage (accountLog)
+import Database.PostgreSQL.Simple (execute_)
 import Control.Concurrent.Async (Async, withAsync, async, cancel, wait)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
 import System.Timeout (timeout)
@@ -28,8 +32,27 @@ spec = do
       let state = ProfileState 1 (Map.singleton "home" "München") (Just "2026-11-19T12:00:00Z")
       profileUpdate store (\_ -> Right (state, object [])) `shouldReturn` Right (object [])
       profileRead store `shouldReturn` Right state
+  describe "admin log pages" $
+    it "preserves bigint cursor precision and pages matching entries once in insertion order" checkLogPages
   where
   oversized = ProfileState 1 (Map.singleton "home" "Vienna") (Just "2026-11-19T12:00:00Z")
+
+checkLogPages :: Expectation
+checkLogPages = withTestAccount $ \store connection ->
+  let db = accountDatabase store
+      page account level cursor limit = fmap (map entryId) <$> accountLog db account level cursor limit
+      fixture = "INSERT INTO account_log (id,user_id,at,level,kind,event,summary) OVERRIDING SYSTEM VALUE VALUES \
+        \(9007199254740993,'test',now(),'warning','owner','tool','first'), \
+        \(9007199254740994,'test',now(),'info','owner','tool','info'), \
+        \(9007199254740995,'test',now()-interval '1 day','error','owner','tool','second'), \
+        \(9007199254740996,'test',now()-interval '31 days','error','owner','tool','expired')"
+      newEntry = "INSERT INTO account_log (id,user_id,level,kind,event,summary) OVERRIDING SYSTEM VALUE VALUES \
+        \(9007199254740997,'test','warning','owner','tool','new')"
+  in execute_ connection fixture *> (page "test" "warning" Nothing 1 `shouldReturn` Right ["9007199254740995"])
+     *> execute_ connection newEntry *> (page "test" "warning" (Just 9007199254740995) 2 `shouldReturn` Right ["9007199254740993"])
+     *> (page "test" "warning" (Just 9007199254740993) 2 `shouldReturn` Right [])
+     *> (page "" "error" Nothing 5 `shouldReturn` Right ["9007199254740995"])
+     *> (page "other" "info" Nothing 5 `shouldReturn` Right [])
 
 withMemory :: (ProfileStore -> IO ()) -> IO ()
 withMemory action = withTestAccount (\store _ -> action (accountMemory (StoreRules 4096) store))

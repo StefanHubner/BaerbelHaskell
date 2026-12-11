@@ -29,14 +29,14 @@ spec = describe "Live provider finalization" $ do
     let settings = resolveSettings global (User (Map.singleton "OPENAI_TIMEOUT_SECONDS" "2"))
         budgets cfg = (liveCloseMicros cfg, liveStartupCloseMicros cfg)
     fmap (budgets . (`announcementConfig` "")) (settingsCall settings) `shouldBe` Right (2000000, 100000)
-  it "keeps the final input transcript while waiting for final usage" $ withConfig $ \cfg -> do
+  it "keeps both speakers’ final transcript deltas while waiting for final usage" $ withConfig $ \cfg -> do
     received <- newEmptyMVar
     events <- newIORef []
     let server conn = readCommand conn >>= putMVar received >> sendAcknowledgement conn
         client conn = do
           closeSession cfg True False conn (\event -> modifyIORef' events (event :)) `shouldReturn` Right (Just acknowledgement)
           takeMVar received `shouldReturn` Just closeCommand
-          readIORef events `shouldReturn` [finalSpeech]
+          readIORef events `shouldReturn` [finalSpeech, finalReply]
     withPeer server client
     closedStatus acknowledgement `shouldBe` (True, Just usage)
   it "times out without inventing provider finalization" $ withConfig $ \cfg -> do
@@ -73,13 +73,17 @@ usage = object ["total_tokens" .= (7 :: Int)]
 finalSpeech :: Value
 finalSpeech = object ["type" .= ("session.input_transcript.delta" :: Text), "delta" .= ("until four" :: Text)]
 
+finalReply :: Value
+finalReply = object ["type" .= ("session.output_transcript.delta" :: Text), "delta" .= ("finished" :: Text)]
+
 discard :: Value -> IO ()
 discard _ = pure ()
 
 sendAcknowledgement :: WS.Connection -> IO ()
 sendAcknowledgement conn = do
-  let unrelated = object ["type" .= ("session.output_transcript.delta" :: Text), "delta" .= ("finished" :: Text)]
+  let unrelated = object ["type" .= ("session.output_audio.delta" :: Text), "delta" .= ("AA==" :: Text)]
   WS.sendTextData conn (encode unrelated)
+  WS.sendTextData conn (encode finalReply)
   WS.sendTextData conn (encode finalSpeech)
   WS.sendTextData conn (encode acknowledgement)
 

@@ -15,18 +15,16 @@ import Control.Concurrent.MVar
 import Control.Exception ( mask, onException )
 import Control.Monad ( void )
 import Data.Aeson ( Value )
-import Data.ByteString ( ByteString )
 import Data.Either ( fromRight )
 import Data.Foldable ( traverse_ )
 import Data.Text ( Text )
 import System.Timeout ( timeout )
-import qualified Data.ByteString as Bytes
 import qualified Baerbel.Runtime.Effects as Effects
 
 data NoteEffects = NoteEffects
-  { noteSnapshot :: IO Transcript, noteReadClip :: Double -> Double -> IO (Result ByteString)
-  , noteDeliver :: Text -> Text -> ByteString -> IO (Result Value)
-  , noteReset :: IO (), noteIdentifier :: IO Text, noteReport :: Text -> Text -> Text -> IO () }
+  { noteSnapshot :: IO Transcript
+  , noteDeliver :: Text -> Text -> Text -> IO (Result Value)
+  , noteIdentifier :: IO Text, noteReport :: Text -> Text -> Text -> IO () }
 data Cell = Cell { cellState :: NoteState, cellTask :: Maybe (Async Value) }
 awaitSettled :: NoteRules -> NoteEffects -> IO (Maybe Transcript)
 awaitSettled rules effects = timeout duration loop
@@ -54,25 +52,23 @@ startSelection rules effects phrase transcript current = case select "" phrase t
   Left code -> pure (current {cellState = state}, Rejected code)
   Right chosen -> do
     ident <- noteIdentifier effects
-    noteReset effects
     let updated = chosen {noteSelection = fmap (\selection -> selection {selectionId = ident}) (noteSelection chosen)}
     pure (current {cellState = updated}, Completed (selectionResult rules))
   where state = synchronize transcript (cellState current)
 
-cancel :: NoteEffects -> MVar Cell -> IO Reply
-cancel effects cell = modifyMVar cell update
+cancel :: MVar Cell -> IO Reply
+cancel cell = modifyMVar cell update
   where
     update current = case cancelSelection (cellState current) of
       Left reply -> pure (current, reply)
-      Right state -> noteReset effects >> pure (current {cellState = state}, Completed (result "cancelled"))
+      Right state -> pure (current {cellState = state}, Completed (result "cancelled"))
 
-send :: NoteRules -> NoteEffects -> MVar Cell -> Text -> IO Reply
-send rules effects cell phrase = do
-  transcript <- noteSnapshot effects
-  state <- readState cell transcript
-  case sendDecision phrase transcript state of
-    Immediate reply -> pure reply
-    Settle draft -> awaitDraft rules effects cell draft
+send :: NoteRules -> NoteEffects -> MVar Cell -> Text -> Text -> IO Reply
+send rules effects cell phrase summary = noteSnapshot effects >>= inspect
+  where
+    inspect transcript = readState cell transcript >>= decide . sendDecision phrase summary transcript
+    decide (Immediate reply) = pure reply
+    decide (Settle draft) = awaitDraft rules effects cell draft
 
 awaitDraft :: NoteRules -> NoteEffects -> MVar Cell -> Draft -> IO Reply
 awaitDraft rules effects cell draft = do
@@ -82,10 +78,9 @@ awaitDraft rules effects cell draft = do
     either (pure . Rejected) (restore . waitDelivery cell) accepted
 
 acceptDraft :: NoteRules -> NoteEffects -> Draft -> Maybe Transcript -> Cell -> IO (Cell, Either Text (Async Value))
-acceptDraft rules effects draft transcript current = case confirmDraft rules draft transcript state of
+acceptDraft rules effects draft transcript current = case confirmDraft draft transcript state of
   Left code -> pure (current {cellState = state}, Left code)
   Right prepared -> do
-    noteReset effects
     worker <- asyncWithUnmask (\unmask -> unmask (deliver rules effects prepared))
     let updated = state {notePhase = Sending, noteSelection = Nothing}
     pure (Cell updated (Just worker), Right worker)
@@ -108,24 +103,16 @@ cacheUnknown :: Cell -> Cell
 cacheUnknown current = current {cellState = (cellState current) {noteReceipt = Just unknownOutcome}}
 
 deliver :: NoteRules -> NoteEffects -> Prepared -> IO Value
-deliver rules effects prepared = do
-  let issue = Failure "note_send_outcome_unknown_do_not_retry" True
-  completed <- Effects.within issue duration (ioResult "note_send_outcome_unknown_do_not_retry" operation)
-  pure (fromRight unknownOutcome completed)
+deliver rules effects prepared = fromRight unknownOutcome <$> Effects.within issue duration guarded
   where
+    code = "note_send_outcome_unknown_do_not_retry"
+    issue = Failure code True
     duration = secondsToMicros (noteDeliverySeconds rules)
-    operation = do
-      clip <- Effects.attempt "call_recording_excerpt_unavailable" (noteReadClip effects (preparedBegin prepared) (preparedEnd prepared))
-      either (const (pure excerptUnavailable)) deliverClip clip
-    deliverClip audio
-      | Bytes.null audio || Bytes.length audio > noteMaximumBytes rules = pure excerptUnavailable
-      | otherwise = fmap (either failureValue id) (noteDeliver effects (preparedId prepared) (preparedSpeech prepared) audio)
+    guarded = ioResult code operation
+    operation = either failureValue id <$> noteDeliver effects (preparedId prepared) (preparedSpeech prepared) (preparedSummary prepared)
 
-close :: NoteEffects -> MVar Cell -> IO ()
-close effects cell = do
-  worker <- stateMVar cell closeCell
-  noteReset effects
-  traverse_ (void . wait) worker
+close :: MVar Cell -> IO ()
+close cell = stateMVar cell closeCell >>= traverse_ (void . wait)
 
 closeCell :: Cell -> (Cell, Maybe (Async Value))
 closeCell current = (current {cellState = updated}, cellTask current)
@@ -136,13 +123,13 @@ notes rules effects = do
   cell <- newMVar (Cell (NoteState Idle Nothing Nothing False) Nothing)
   let execute name arguments _ = executeNote rules effects cell name arguments
       pending = pendingNote effects cell
-  pure (execute, pending, close effects cell)
+  pure (execute, pending, close cell)
 
 pendingNote :: NoteEffects -> MVar Cell -> IO Bool
 pendingNote effects cell = do
   transcript <- noteSnapshot effects
   state <- readState cell transcript
-  pure (notePhase state `elem` [Recording, Sending, Limit])
+  pure (notePhase state `elem` [Selected, Sending, Limit])
 
 executeNote :: NoteRules -> NoteEffects -> MVar Cell -> Text -> Value -> IO (Result Value)
 executeNote rules effects cell name arguments = do
@@ -158,5 +145,5 @@ executeNote rules effects cell name arguments = do
       pure (Right value)
   where
     run (Start phrase) = start rules effects cell phrase
-    run (Send phrase) = send rules effects cell phrase
-    run Cancel = cancel effects cell
+    run (Send phrase summary) = send rules effects cell phrase summary
+    run Cancel = cancel cell

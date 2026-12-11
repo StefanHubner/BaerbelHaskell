@@ -16,7 +16,6 @@ data Media = Media
   , muteInput :: IO Bool
   , beforeTool :: (Value -> IO (Result ())) -> Text -> IO (Result ())
   , installControls :: LiveControls -> IO ()
-  , observeInputAudio :: BS.ByteString -> IO ()
   , afterTool :: Text -> Value -> IO ()
   , mediaPaused :: IO Bool
   , mediaEpoch :: IO Int, progressSuppressed :: IO Bool

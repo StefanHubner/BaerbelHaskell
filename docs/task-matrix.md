@@ -50,5 +50,5 @@ Every task the owner gives Bärbel takes the same path: an **input** asks for **
 ## Where things are today
 
 - The phone's `task_delegate` and inbound mail both reach `MailTasks.runTask`. It makes a Responses request, then may place an errand call (`OutboundCall`), then reports by SES mail or by a report call.
-- Notes go out through Gmail. Screening messages go out only by SMS.
+- Dictated notes and meeting summaries go out through the account’s Bärbel mailbox via SES. Screening messages go out only by SMS.
 - Plan checks are spread over several modules, and Enterprise is enforced only in SQL. Mail, `task_delegate` and web search are not gated by plan at all.

@@ -30,10 +30,10 @@ checkFixture fixture = case Base64.decode (Text.encodeUtf8 (caseBytes fixture)) 
     decodeWords (caseHeader fixture) `shouldReturn` expected
 
 spec :: Spec
-spec = describe "mail codec equivalence" $ do
+spec = describe "mail character decoding" $ do
   loaded <- runIO fixtures
   case loaded of
-    Left issue -> it "loads original codec fixtures" (expectationFailure (show issue))
+    Left issue -> it "loads codec fixtures" (expectationFailure (show issue))
     Right cases -> mapM_ codecExample cases
   it "decodes valid UTF-8 scalar boundaries in bodies and strict headers" $ do
     let value = Text.pack ['\0', '\x7f', '\x80', '\x7ff', '\x800', '\xd7ff', '\xe000', '\xffff', '\x10000', '\x10ffff']
@@ -41,7 +41,7 @@ spec = describe "mail codec equivalence" $ do
         header = encodedHeader bytes
     decodeCharset "UTF_8" bytes `shouldReturn` value
     decodeWords header `shouldReturn` Right value
-  it "retains ICU grouping for interrupted UTF-8 and unknown-charset fallback" $
+  it "replaces each interrupted UTF-8 byte in bodies and rejects the encoded header" $
     mapM_ checkInterrupted [[224,160], [237,159], [240,144,128], [244,143,191]]
   it "keeps stateful charset converters independent across concurrent messages" $ do
     let header = "=?iso-2022-jp?B?GyRCRnxLXDhsGyhC?="
@@ -61,6 +61,8 @@ checkInterrupted :: [Word] -> Expectation
 checkInterrupted prefix = do
   let bytes = Bytes.pack (map fromIntegral (prefix <> [65]))
       header = encodedHeader bytes
-  decodeCharset "utf-8" bytes `shouldReturn` "\xfffd\&A"
-  decodeCharset "unknown-test" bytes `shouldReturn` "\xfffd\&A"
+      count = length prefix
+      body = Text.replicate count "\xfffd" <> "A"
+  decodeCharset "utf-8" bytes `shouldReturn` body
+  decodeCharset "unknown-test" bytes `shouldReturn` body
   decodeWords header `shouldReturn` Left (failure "invalid_message_header")

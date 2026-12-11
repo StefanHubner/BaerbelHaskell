@@ -132,7 +132,7 @@
     "charset": "utf-8",
     "bytes": "4YA=",
     "header": "=?utf-8?B?4YA=?=",
-    "body": "�",
+    "body": "��",
     "decoded_header": null
   },
   {
@@ -140,7 +140,7 @@
     "charset": "utf-8",
     "bytes": "4YBB",
     "header": "=?utf-8?B?4YBB?=",
-    "body": "�A",
+    "body": "��A",
     "decoded_header": null
   },
   {
@@ -148,7 +148,7 @@
     "charset": "utf-16le",
     "bytes": "ANhhAA==",
     "header": "=?utf-16le?B?ANhhAA==?=",
-    "body": "�a",
+    "body": "�\u61d8�",
     "decoded_header": null
   },
   {
@@ -156,7 +156,7 @@
     "charset": "utf-16le",
     "bytes": "ANhh",
     "header": "=?utf-16le?B?ANhh?=",
-    "body": "�",
+    "body": "�\u61d8",
     "decoded_header": null
   },
   {
@@ -196,7 +196,7 @@
     "charset": "unknown-test",
     "bytes": "4YBB",
     "header": "=?unknown-test?B?4YBB?=",
-    "body": "�A",
+    "body": "��A",
     "decoded_header": null
   },
   {

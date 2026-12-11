@@ -1,8 +1,9 @@
 module NotesSpec (spec) where
 
-import Baerbel.Core.Error (Result, failure)
+import Baerbel.Core.Error (Result)
 import Baerbel.Core.JSON (decodeBytes, jsonOptions)
 import Baerbel.Runtime.Notes
+import Baerbel.Runtime.NoteRuntime (NoteObserverConfig, NoteRuntime(..), withNoteRuntime)
 import Control.Concurrent.Async (async, cancel)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Data.Aeson hiding (Result)
@@ -15,27 +16,27 @@ import Test.Hspec
 import TestSupport (withRule)
 
 data Observed = Observed
-  { observedSequence :: Int, observedText :: Text, observedStart :: Maybe Double, observedEnd :: Maybe Double } deriving (Generic)
+  { observedSequence :: Int, observedText :: Text } deriving (Generic)
 instance FromJSON Observed where parseJSON = genericParseJSON (jsonOptions 8)
 data Snapshot = Snapshot
-  { snapshotFragments :: [Observed], snapshotLastDelta :: Double, snapshotVoiceStarted :: Double
-  , snapshotNow :: Double, snapshotArchiveBound :: Bool, snapshotSequence :: Int, snapshotDroppedThrough :: Int } deriving (Generic)
+  { snapshotFragments :: [Observed], snapshotLastDelta :: Double
+  , snapshotNow :: Double, snapshotSequence :: Int, snapshotDroppedThrough :: Int } deriving (Generic)
 instance FromJSON Snapshot where parseJSON = genericParseJSON (jsonOptions 8)
 data Step = Step
   { stepTool :: Text, stepArguments :: Value, stepSnapshot :: Snapshot, stepLater :: Maybe Snapshot
-  , stepSettled :: Bool, stepExpected :: Value, stepPending :: Bool, stepDeliveries :: [(Text, Text)], stepLogs :: [Value] } deriving (Generic)
+  , stepSettled :: Bool, stepExpected :: Value, stepPending :: Bool, stepDeliveries :: [(Text, Text, Text)], stepLogs :: [Value] } deriving (Generic)
 instance FromJSON Step where parseJSON = genericParseJSON (jsonOptions 4)
-data Workflow = Workflow { workflowLabel :: Text, workflowAudio :: Text, workflowReceipt :: Value, workflowSteps :: [Step] } deriving (Generic)
+data Workflow = Workflow { workflowLabel :: Text, workflowReceipt :: Value, workflowSteps :: [Step] } deriving (Generic)
 instance FromJSON Workflow where parseJSON = genericParseJSON (jsonOptions 8)
 
 transcript :: Snapshot -> Transcript
 transcript value = Transcript (map fragment (snapshotFragments value)) (snapshotLastDelta value)
-  (snapshotVoiceStarted value) (snapshotNow value) (snapshotArchiveBound value)
+  (snapshotNow value)
   (snapshotSequence value) (snapshotDroppedThrough value)
-  where fragment part = Fragment (observedSequence part) (observedText part) (observedStart part) (observedEnd part)
+  where fragment part = Fragment (observedSequence part) (observedText part)
 
 emptyTranscript :: Transcript
-emptyTranscript = Transcript [] 0 0 10 True 0 0
+emptyTranscript = Transcript [] 0 10 0 0
 
 nextSnapshot :: IORef [Transcript] -> IO Transcript
 nextSnapshot ref = atomicModifyIORef' ref update
@@ -54,20 +55,14 @@ workflow rules fixture = do
   identifiers <- newIORef (0 :: Int)
   logs <- newIORef []
   let identifier = atomicModifyIORef' identifiers (\count -> let next = count + 1 in (next, "note-" <> Text.pack (show next)))
-      deliver ident speech _ = appendRef deliveries (ident, speech) >> pure (Right (workflowReceipt fixture))
+      deliver ident speech summary = appendRef deliveries (ident, speech, summary) >> pure (Right (workflowReceipt fixture))
       report action state code = appendRef logs (object ["action" .= action, "state" .= state, "error" .= code])
-      effects = NoteEffects (nextSnapshot snapshots) (\_ _ -> pure (audio rules (workflowAudio fixture))) deliver (pure ()) identifier report
+      effects = NoteEffects (nextSnapshot snapshots) deliver identifier report
   (execute, busy, close) <- notes rules effects
   mapM_ (runStep snapshots deliveries logs execute busy close) (workflowSteps fixture)
   close
 
-audio :: NoteRules -> Text -> Result Bytes.ByteString
-audio _ "error" = Left (failure "fixture_archive_error")
-audio _ "empty" = Right Bytes.empty
-audio rules "large" = let size = noteMaximumBytes rules + 1 in Right (Bytes.replicate size 0)
-audio _ _ = Right "pcm"
-
-runStep :: IORef [Transcript] -> IORef [(Text, Text)] -> IORef [Value]
+runStep :: IORef [Transcript] -> IORef [(Text, Text, Text)] -> IORef [Value]
   -> (Text -> Value -> Text -> IO (Result Value)) -> IO Bool -> IO () -> Step -> Expectation
 runStep snapshots deliveries logs execute busy close step = do
   let initial = transcript (stepSnapshot step)
@@ -91,12 +86,12 @@ cancelledReceipt rules = do
   delivered <- newEmptyMVar
   let receipt = object ["status" .= ("ok" :: Text), "result" .= ("sent" :: Text)]
       deliver _ _ _ = putMVar accepted () >> takeMVar released >> putMVar delivered () >> pure (Right receipt)
-      effects = NoteEffects (readIORef snapshot) (\_ _ -> pure (Right "pcm")) deliver (pure ()) (pure "note-id") (\_ _ _ -> pure ())
-      arguments = object ["completion_phrase" .= ("send it" :: Text)]
+      effects = NoteEffects (readIORef snapshot) deliver (pure "note-id") (\_ _ _ -> pure ())
+      arguments = object ["completion_phrase" .= ("send it" :: Text), "summary" .= ("Requested note." :: Text)]
       unknown = object ["status" .= ("unknown" :: Text), "error" .= ("note_send_outcome_unknown_do_not_retry" :: Text)]
   (execute, busy, close) <- notes rules effects
   _ <- execute "owner_note_start" (object ["start_quote" .= ("" :: Text)]) "request"
-  writeIORef snapshot (Transcript [Fragment 1 "send it" (Just 1) (Just 2)] 0 0 10 True 1 0)
+  writeIORef snapshot (Transcript [Fragment 1 "send it"] 0 10 1 0)
   caller <- async (execute "owner_note_send" arguments "send")
   takeMVar accepted
   cancel caller
@@ -107,12 +102,29 @@ cancelledReceipt rules = do
   execute "owner_note_send" arguments "repeat-after-delivery" `shouldReturn` Right unknown
   close
 
+transcriptDelivery :: NoteRules -> NoteObserverConfig -> Expectation
+transcriptDelivery rules cfg = withNoteRuntime cfg rules deliver (const (pure ())) exercise `shouldReturn` Right receipt
+  where
+    receipt = object ["status" .= ("ok" :: Text), "result" .= ("sent" :: Text)]
+    start = object ["start_quote" .= ("" :: Text)]
+    send = object ["completion_phrase" .= ("send it" :: Text), "summary" .= ("Bring the train tickets." :: Text)]
+    chunk kind words' = object ["type" .= (kind :: Text), "delta" .= (words' :: Text)]
+    events = [chunk "session.input_transcript.delta" "Bring the tickets. ",
+              chunk "session.output_transcript.delta" "Understood.", chunk "session.input_transcript.delta" "Please send it."]
+    exercise runtime = noteExecute runtime "owner_note_start" start "start" *> mapM_ (noteEvent runtime) events
+      *> noteExecute runtime "owner_note_send" send "send"
+    deliver :: Text -> Text -> Text -> IO (Result Value)
+    deliver _ transcriptText summary = Right receipt <$ checkContents
+      where checkContents = (transcriptText, summary) `shouldBe` ("Bring the tickets. Please send it.", "Bring the train tickets.")
+
 spec :: Spec
-spec = describe "owner note workflow equivalence" $ do
+spec = describe "owner transcript note workflow" $ do
   bytes <- runIO (Bytes.readFile "test/fixtures/owner-notes-workflow.json")
   case decodeBytes "owner_note_fixtures" bytes :: Result [Workflow] of
-    Left issue -> it "loads original note fixtures" (expectationFailure (show issue))
+    Left issue -> it "loads note fixtures" (expectationFailure (show issue))
     Right cases -> mapM_ fixtureExample cases
   it "preserves the unknown receipt when the tool caller cancels an accepted delivery" $
     withRule "notes" "selection" cancelledReceipt
+  it "delivers the caller's transcript and summary from live text events alone" $
+    withRule "notes" "selection" (withRule "notes" "observer" . transcriptDelivery)
   where fixtureExample fixture = it (Text.unpack (workflowLabel fixture)) (withRule "notes" "selection" (`workflow` fixture))

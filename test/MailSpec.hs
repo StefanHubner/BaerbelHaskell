@@ -5,17 +5,20 @@ import Baerbel.Core.Call (Call(..), forParty)
 import Baerbel.Core.Wording (Wording(identity))
 import Baerbel.Core.Accounts (Plan(..), planFeatures)
 import Baerbel.Core.AddressBook (Contact(..), contactDestination)
-import Baerbel.Core.Error (Result, failure)
+import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Core.EndCall (endFarewellText, endCompletionText)
 import Baerbel.Core.HTTP (Body(..), Request(..), Response(..))
 import Baerbel.Core.JSON (encodeBytes, field, textField)
 import Baerbel.Core.Live (liveGreeting, liveSession)
 import Baerbel.Core.Mail
+import Baerbel.Core.Ledger (failureValue)
 import Baerbel.Core.MailConfig (mailConfig)
 import Baerbel.Core.Services (serviceRules)
-import Baerbel.Core.CallTranscript (addDelta, addHeard, answeredStatus, noTurns, renderTurns)
-import Baerbel.Runtime.Session (CallExtras(..), summariseMeeting)
-import Control.Concurrent.STM (newTVarIO)
+import Baerbel.Core.CallTranscript (addDelta, answeredStatus, noTurns, renderTurns)
+import Baerbel.Runtime.Session (CallExtras(..), meetingMedia, summariseMeeting)
+import Baerbel.Runtime.Port.Media (Media(..))
+import Baerbel.Core.AudioMetrics (AudioDelivery(..))
+import Control.Concurrent.STM (atomically, newTVarIO, writeTVar)
 import qualified Data.Set as Set
 import Baerbel.Core.Protocol (SessionRole(Restricted), allowedTools, functionOutput)
 import Baerbel.Core.PhoneNumber (numberValidator)
@@ -28,7 +31,7 @@ import Baerbel.Runtime.Store.AddressBook (saveContacts)
 import Baerbel.Runtime.InboundMime (Reader, TextPart(PlainText), withMimeReader)
 import Baerbel.Runtime.Mail
 import Baerbel.Runtime.MailAWS
-import Baerbel.Runtime.MailTasks (ContactLookup, PhoneTask(..), TaskPorts(..), emailCommand, phoneCommand, runMailTurn, taskNumber)
+import Baerbel.Runtime.MailTasks (ContactLookup, PhoneTask(..), PhoneInstruction(..), TaskPorts(..), emailCommand, phoneCommand, runMailTurn, taskNumber)
 import Control.Monad (forM_, void)
 import Baerbel.Runtime.Store.Mail
 import Baerbel.Runtime.Store.Portal (initializePortal)
@@ -39,10 +42,12 @@ import Baerbel.Runtime.Store.Accounts (outboundOwnerName, saveOutboundSip)
 import Baerbel.Runtime.Store.Database (AccountStore(..), Database)
 import Baerbel.Runtime.Store.Usage (monthlyUsage)
 import Baerbel.Core.Usage (UsageTotal(..))
-import Baerbel.Runtime.Port.HTTP (newClient)
+import Baerbel.Runtime.Port.HTTP (RawSend, newClient)
 import Control.Concurrent.Async (concurrently)
 import Control.Exception (AsyncException(ThreadKilled), throwIO)
 import Data.Aeson (Value(..), object, toJSON, (.=))
+import Baerbel.Core.MIME (transcriptFile)
+import Data.Functor (($>))
 import qualified Data.ByteString.Char8 as Bytes
 import Data.Either (fromRight, isLeft, isRight)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
@@ -59,6 +64,32 @@ import qualified Database.PostgreSQL.Simple as Postgres (execute)
 import PortalSpec (withPortal)
 import Test.Hspec
 import TestSupport (required, settingsCall, withMailDomain, withRule, withSettings)
+
+checkMeetingMedia :: Expectation
+checkMeetingMedia = newIORef [] >>= run
+  where
+    heard text = object ["type" .= ("session.input_transcript.delta" :: Text), "delta" .= (text :: Text)]
+    spoken = object ["type" .= ("session.output_transcript.delta" :: Text), "delta" .= ("I'm muted." :: Text)]
+    base = Media {receiveAudio = pure (Right (Just "caller")), sendAudio = const (pure (Right Delivered)),
+      finishCall = pure (Right ()), observeEvent = const (pure ()), muteInput = pure False,
+      beforeTool = \_ _ -> pure (Right ()), installControls = const (pure ()), afterTool = \_ _ -> pure (),
+      mediaPaused = pure False, mediaEpoch = pure 0, progressSuppressed = pure False}
+    run queued = state >>= exercise
+      where
+        queue ident text = modifyIORef' queued (<> [(ident, text)])
+        state = CallExtras <$> newTVarIO Set.empty <*> newTVarIO False <*> newTVarIO noTurns <*> pure (Just queue)
+        exercise extras = let transport = meetingMedia extras base
+                              begin = atomically (writeTVar (noting extras) True)
+                          in observeEvent transport (heard "Before the meeting.") *> summariseMeeting extras
+                             *> (readIORef queued `shouldReturn` []) *> (sendAudio transport "assistant" `shouldReturn` Right Delivered) *> begin
+                             *> (mediaPaused transport `shouldReturn` False) *> (muteInput transport `shouldReturn` False)
+                             *> (receiveAudio transport `shouldReturn` Right (Just "caller"))
+                             *> (sendAudio transport "assistant" `shouldReturn` Right Suppressed)
+                             *> mapM_ (observeEvent transport) [heard "We agree to ship on Friday. ", spoken, heard "Anna writes the notes."]
+                             *> summariseMeeting extras *> (readIORef queued >>= checkQueued)
+    checkQueued [(ident, text)] = (ident `shouldSatisfy` T.isPrefixOf "meeting-")
+      *> (text `shouldBe` ("Heard: We agree to ship on Friday. Anna writes the notes." :: Text))
+    checkQueued values = expectationFailure ("Unexpected meetings: " <> show values)
 
 spec :: Spec
 spec = describe "Bärbel SES mail" $ do
@@ -90,7 +121,8 @@ spec = describe "Bärbel SES mail" $ do
         draftBody draft `shouldBe` "Hi there"
         let request = sendEmailRequest (sesHttp (awsFor settings)) (setting settings "AWS_REGION") (Credentials "key" "secret" Nothing) received ("Sender <hello@" <> domain <> ">") draft
         case requestBody request of
-          JsonBody payload -> field "ReplyToAddresses" payload `shouldBe` Just (toJSON ["envelope@example.test" :: Text])
+          JsonBody payload -> (field "ReplyToAddresses" payload `shouldBe` Just (toJSON ["envelope@example.test" :: Text]))
+            *> ((field "Content" payload >>= field "Simple" >>= field "Attachments") `shouldBe` Nothing)
           _ -> expectationFailure "Expected a JSON SES request"
 
   it "forwards only reserved usernames" $ do
@@ -185,12 +217,15 @@ spec = describe "Bärbel SES mail" $ do
   it "uses a new authenticated spoken instruction once and sends as Bärbel without a second turn" $ withMailDomain $ \domain -> withMailFixture $ \_ _ a b -> do
     sends <- newIORef []
     now <- getCurrentTime
-    let draft = Draft "test@example.test" "Hello" "A note from Bärbel." Nothing Nothing
+    let draft = Draft "test@example.test" "Hello" "A note from Bärbel." Nothing Nothing []
         aws = mockMail {submitMail = \sender msg -> modifyIORef' sends ((sender, msg) :) >> pure (Right "ses-accepted")}
         mail = Mail domain bucket 1 aws (const (pure (Right "test message"))) (const (pure ()))
         args wordsSpoken = object ["instruction" .= wordsSpoken, "recipient" .= draftRecipient draft, "subject" .= draftSubject draft, "body" .= draftBody draft]
         quote = "Please send an email" :: Text
-    (execute, observe, _) <- ownerMailTools mail a
+    configured <- loadSettings "config/global.yaml" "test/fixtures/local-user.json"
+    owner <- ownerMailTools mail a (required (configured >>= settingsCall))
+    let execute = executeMail owner
+        observe = observeMail owner
     execute "mail_send" (args quote) "first" `shouldReturn` Left (failure "mail_owner_instruction_required")
     observe (transcript "session.output_transcript.delta" 100 2000 quote)
     execute "mail_send" (args quote) "first" `shouldReturn` Left (failure "mail_owner_instruction_required")
@@ -411,7 +446,7 @@ spec = describe "Bärbel SES mail" $ do
             modifyIORef' placed (<> [(purpose, accountStoreId store, target, brief, spoken used)])
             pure (Right (CallReport "answered" "Yes, from ten."))
           run = phoneCommand (const (pure (settingsCall settings))) (contactsFor settings) domain 10 (\_ _ -> pure ()) chat aws place now
-            (PhoneTask standard "call_9" instruction Nothing)
+            (PhoneTask standard "call_9" (Delegation instruction Nothing))
       -- Each language has its own identity instruction: it shows which wording a call speaks.
       let owner = required (settingsCall settings)
           errandLanguage = spoken (forParty ["+4313750466"] owner)
@@ -444,7 +479,7 @@ spec = describe "Bärbel SES mail" $ do
           aws = mockMail {submitMail = \_ message -> modifyIORef' sends (message :) >> pure (Right "ses-accepted")}
           place _ _ _ _ _ = expectationFailure "Standard plans place no task calls." >> pure (Left (failure "unexpected_call"))
       phoneCommand (const (pure (settingsCall settings))) (contactsFor settings) domain 10 (\_ _ -> pure ()) chat aws place now
-        (PhoneTask standard "call_10" instruction Nothing) `shouldReturn` Right ()
+        (PhoneTask standard "call_10" (Delegation instruction Nothing)) `shouldReturn` Right ()
       fmap length (readIORef sends) `shouldReturn` 1
 
   it "keeps both sides of a task call, labelled, with the start and the end of a long one" $ do
@@ -462,23 +497,13 @@ spec = describe "Bärbel SES mail" $ do
     answeredStatus (Left "audiosocket_incomplete_read") (addDelta (said "Hello?") noTurns) `shouldBe` "audiosocket_incomplete_read"
     answeredStatus (Right ()) noTurns `shouldBe` "answered"
 
-  it "turns a meeting she took notes in into one emailed summary task" $ do
-    loaded <- loadSettings "config/global.yaml" "test/fixtures/local-user.json"
-    check loaded $ \settings -> do
-      queued <- newIORef []
-      let heard text = object ["type" .= ("session.input_transcript.delta" :: Text), "delta" .= (text :: Text)]
-          spoken = object ["type" .= ("session.output_transcript.delta" :: Text), "delta" .= ("I'm muted." :: Text)]
-          turns = foldl (flip addHeard) noTurns [heard "We agree to ship on Friday. ", spoken, heard "Anna writes the notes."]
-          queue ident text = modifyIORef' queued (<> [(ident, text)])
-          extras quiet = CallExtras <$> newTVarIO Set.empty <*> newTVarIO quiet <*> newTVarIO turns <*> pure (Just queue)
-      extras False >>= summariseMeeting (required (settingsCall settings))
-      readIORef queued `shouldReturn` []
-      extras True >>= summariseMeeting (required (settingsCall settings))
-      [(ident, text)] <- readIORef queued
-      ident `shouldSatisfy` T.isPrefixOf "meeting-"
-      text `shouldSatisfy` T.isPrefixOf "Summarise the meeting I added you to"
-      text `shouldSatisfy` T.isSuffixOf "Heard: We agree to ship on Friday. Anna writes the notes."
-      text `shouldNotSatisfy` T.isInfixOf "muted"
+  it "keeps caller input live, suppresses playback and queues only the speech heard during meeting notes" checkMeetingMedia
+
+  it "emails a full meeting transcript and summary even when the model requests a phone report" $
+    withNoteMailbox checkMeetingDelivery
+
+  it "sends dictated notes through the account mailbox and preserves successful and uncertain receipts" $
+    withNoteMailbox checkDictatedDelivery
 
   it "escapes the title and response in formatted replies" $ withRule "integrations.mail" "reply" $ \layout -> do
     let draft = taskReply layout "" "" "owner@example.test" "<Now>" "Rain & wind\nBring a coat."
@@ -500,7 +525,7 @@ spec = describe "Bärbel SES mail" $ do
   it "reports rejected SES identities and access failures without returning provider details" $ withSettings $ \settings -> do
     let region = setting settings "AWS_REGION"
         auth = Credentials "test-access" "test-secret" Nothing
-        draft = Draft "unverified@example.test" "Test subject" "Test body" Nothing Nothing
+        draft = Draft "unverified@example.test" "Test subject" "Test body" Nothing Nothing []
         send status payload = deliverEmail (const (pure (Right (Response status [] payload)))) (sesHttp (awsFor settings)) region auth
           "sender@example.test" draft
         rejected = "{\"message\":\"Email address is not verified. unverified@example.test\"}"
@@ -524,7 +549,7 @@ spec = describe "Bärbel SES mail" $ do
     acknowledgeMail aws "receipt" `shouldReturn` Right ()
     fetchMail aws "ses-123" `shouldReturn` Right "plain"
     fetchMail aws "../outside" `shouldReturn` Left (failure "mail_message_unavailable")
-    let draft = Draft "test@example.test" "Hello" "Body" Nothing Nothing
+    let draft = Draft "test@example.test" "Hello" "Body" Nothing Nothing []
     submitMail aws "sender@example.test" draft `shouldReturn` Right "ses-accepted"
     observed <- readIORef requests
     case observed of
@@ -673,6 +698,71 @@ withMailFixture action = withPortal $ \db conn _ -> do
   initializePortal db `shouldReturn` Right ()
   action db conn (AccountStore db "first") (AccountStore db "second")
 
+withNoteMailbox :: (Text -> AccountStore -> Settings -> Expectation) -> Expectation
+withNoteMailbox action = withMailDomain $ \domain -> withMailFixture $ \_ conn _ pro ->
+  let settings = loadSettings "config/global.yaml" "test/fixtures/local-user.json"
+      prepare = execute_ conn "UPDATE web_email_accounts SET prefix='notes',email='owner@example.test' WHERE user_id='second'"
+  in prepare *> (settings >>= flip check (action domain pro))
+
+checkMeetingDelivery :: Text -> AccountStore -> Settings -> Expectation
+checkMeetingDelivery domain store settings = newIORef [] >>= run
+  where
+    heard = "Heard: 시작 " <> T.replicate 31000 "a" <> "Mitte 🌦" <> T.replicate 31000 "b" <> " 終"
+    summary = "The team agreed to ship on Friday."
+    call = settingsCall (withPlan Pro settings)
+    run sent = (ownerMailTools mail store (required call) >>= replay) *> (readIORef sent >>= verify)
+      where
+        aws = mockMail {submitMail = \sender draft -> modifyIORef' sent ((sender, draft) :) $> Right "accepted"}
+        dispatch instruction = phoneCommand (const (pure call)) (contactsFor settings) domain 10 (\_ _ -> pure ())
+          (meetingModel summary) aws noCall received instruction `shouldReturn` Right ()
+        mail = Mail domain bucket 10 aws (const (pure (Right ""))) dispatch
+    replay owner = queueMeeting owner "meeting-test" heard *> queueMeeting owner "meeting-test" heard
+    verify [(sender, draft)] = checkNoteDraft domain "meeting-transcript.txt" heard summary sender draft
+    verify values = expectationFailure ("Expected one meeting email, received " <> show (length values))
+
+meetingModel :: Text -> RawSend
+meetingModel summary request = case requestBody request of
+  JsonBody payload -> let prompt = T.decodeUtf8 (encodeBytes (field "input" payload))
+                      in (field "tools" payload `shouldBe` Just (toJSON ([] :: [Value])))
+                         *> (prompt `shouldSatisfy` T.isInfixOf "Summarise the meeting")
+                         *> (prompt `shouldNotSatisfy` T.isInfixOf "Mitte") $> response
+  _ -> expectationFailure "Expected a meeting summary request" $> Left (failure "unexpected_request")
+  where
+    answer = outputMessage (object ["reply" .= summary, "report" .= ("phone" :: Text)])
+    response = Right (Response 200 [] (encodeBytes (completed [answer])))
+
+checkDictatedDelivery :: Text -> AccountStore -> Settings -> Expectation
+checkDictatedDelivery domain store settings = newIORef (0 :: Int) >>= run
+  where
+    heard = "Dictated: Übersicht 日本語."
+    summary = "Discuss the budget."
+    run count = (ownerMailTools mail store (required (settingsCall settings)) >>= send) *> (readIORef count `shouldReturn` 2)
+      where
+        mail = Mail domain bucket 2 aws (const (pure (Right ""))) (const (expectationFailure "Dictation cannot call a model"))
+        aws = mockMail {submitMail = submit}
+        submit sender draft = checkNoteDraft domain "note-transcript.txt" heard summary sender draft
+          *> modifyIORef' count (+ 1) *> (outcome <$> readIORef count)
+        outcome 1 = Right "accepted"
+        outcome _ = Left (Failure "ses_send_uncertain" True)
+    send owner = let deliver ident = deliverNote owner ident heard summary
+                 in verify "ok" False (deliver "note-1") *> verify "ok" True (deliver "note-1")
+                    *> verify "error" False (deliverNote owner "note-1" "Other words" summary)
+                    *> verify "unknown" False (deliver "note-2") *> verify "unknown" True (deliver "note-2")
+                    *> verify "error" False (deliver "over-quota")
+    verify status duplicate result = result >>= receipt status duplicate . either failureValue id
+    receipt status duplicate value = (textField "status" value `shouldBe` Just status)
+      *> (field "duplicate" value `shouldBe` (if duplicate then Just (Bool True) else Nothing))
+      *> (textField "error" value `shouldBe` Map.lookup status errors)
+    errors = Map.fromList [("error", "note_send_failed"), ("unknown", "note_send_outcome_unknown_do_not_retry")]
+
+checkNoteDraft :: Text -> Text -> Text -> Text -> Text -> Draft -> Expectation
+checkNoteDraft domain name heard summary sender draft =
+  (sender `shouldBe` baerbelSender domain "notes")
+  *> (draftRecipient draft `shouldBe` "owner@example.test")
+  *> (draftBody draft `shouldSatisfy` T.isInfixOf summary)
+  *> (draftBody draft `shouldNotSatisfy` T.isInfixOf heard)
+  *> (draftFiles draft `shouldBe` [transcriptFile name heard])
+
 mockMail :: MailAWS
 mockMail = MailAWS (pure (Right [])) (const (pure (Right ()))) (const (pure (Right ""))) (\_ _ -> pure (Left (failure "mock_send_unset")))
 
@@ -717,9 +807,12 @@ replyResponse :: Maybe Text -> Value
 replyResponse reply = completed [replyMessage reply]
 
 replyMessage :: Maybe Text -> Value
-replyMessage reply = object ["type" .= ("message" :: Text), "content" .= [content]]
+replyMessage reply = outputMessage (object ["reply" .= reply])
+
+outputMessage :: Value -> Value
+outputMessage value = object ["type" .= ("message" :: Text), "content" .= [content]]
   where
-    answer = T.decodeUtf8 (encodeBytes (object ["reply" .= reply]))
+    answer = T.decodeUtf8 (encodeBytes value)
     content = object ["type" .= ("output_text" :: Text), "text" .= answer]
 
 -- The AWS limits as shipped.
