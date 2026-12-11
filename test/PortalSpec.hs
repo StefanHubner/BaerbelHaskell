@@ -5,7 +5,7 @@ import Baerbel.Core.AddressBook (Contact(..))
 import Baerbel.Core.Authorize (pkceChallenge)
 import Baerbel.Core.Config (Global(..), Settings(..), User(..), resolveSettings, rule, setting)
 import Baerbel.Core.Mail (Draft(..))
-import Baerbel.Core.AccountLog (LogEntry(..), ToolCount(..))
+import Baerbel.Core.AccountLog (LogEntry(..), LogWording, ToolCount(..))
 import Baerbel.Runtime.Store.Usage (accountLog, toolCounts)
 import Baerbel.Runtime.Usage (meterReport)
 import Baerbel.Core.Accounts (accountConfig)
@@ -51,7 +51,7 @@ import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 import TestDatabase (withTestDatabase)
-import TestSupport (required, withGlobal, withMailDomain, withSettings)
+import TestSupport (required, withGlobal, withMailDomain, withSection, withSettings)
 
 spec :: Spec
 spec = describe "registration portal" $ do
@@ -248,7 +248,7 @@ spec = describe "registration portal" $ do
       `shouldBe` [Left (failure "reserved_email_username"), Left (failure "reserved_email_username"),
                   Left (failure "reserved_email_username"), Right "infos"]
   it "adds and imports private contacts and uses them in calls and incoming screening" $ withPortal checkAddressBook
-  it "shows usage and per-account logs only to listed admin phones" $ withPortal checkAdmin
+  it "shows usage and per-account logs only to listed admin phones" $ withSection "account_log" (withPortal . checkAdmin)
   it "prices the UK in pounds, the other signup countries in euros and everyone else in the fallback" $ withSettings $ \settings -> do
     let countries = fromRight [] (rule settings "portal" "countries")
     map (visitorCurrency countries "GBP") ["GB", "IE", "DE", "US", ""] `shouldBe` ["GBP", "EUR", "EUR", "GBP", "GBP"]
@@ -279,8 +279,8 @@ spec = describe "registration portal" $ do
 noEmail :: Draft -> IO (Either Failure ())
 noEmail _ = expectationFailure "Unexpected outbound email" >> pure (Right ())
 
-checkAdmin :: Database -> Connection -> FilePath -> Expectation
-checkAdmin db conn files = do
+checkAdmin :: LogWording -> Database -> Connection -> FilePath -> Expectation
+checkAdmin says db conn files = do
   now <- floor <$> getPOSIXTime
   configured <- loadSettings "config/global.yaml" "test/fixtures/local-user.json"
   let fresh = initial {attemptTime = now}
@@ -292,11 +292,11 @@ checkAdmin db conn files = do
   reserveCode db limits "text" "requester" mobile fresh (Just (registration "Standard")) `shouldReturn` Right True
   verifyCode db limits fresh token >>= either (expectationFailure . show) (const (pure ()))
   paid db conn
-  meterReport store "owner" quiet "live_tool" ["call_id" .= ("call-1" :: Text.Text), "tool" .= ("contacts_search" :: Text.Text), "status" .= ("ok" :: Text.Text), "elapsed_ms" .= (420 :: Int)]
-  meterReport store "owner" quiet "live_tool" ["call_id" .= ("call-1" :: Text.Text), "tool" .= ("contacts_search" :: Text.Text), "status" .= ("error" :: Text.Text), "error" .= ("contacts_unavailable" :: Text.Text)]
-  meterReport store "owner" quiet "live_transcript" ["call_id" .= ("call-1" :: Text.Text), "delta" .= ("private words" :: Text.Text)]
-  meterReport store "owner" quiet "live_provider_error" ["call_id" .= ("call-1" :: Text.Text), "code" .= ("provider_error" :: Text.Text)]
-  meterReport store "owner" quiet "connected_call_finished" ["call_id" .= ("call-1" :: Text.Text), "destination" .= ("abroad" :: Text.Text), "seconds" .= (90 :: Int)]
+  meterReport says store "owner" quiet "live_tool" ["call_id" .= ("call-1" :: Text.Text), "tool" .= ("contacts_search" :: Text.Text), "status" .= ("ok" :: Text.Text), "elapsed_ms" .= (420 :: Int)]
+  meterReport says store "owner" quiet "live_tool" ["call_id" .= ("call-1" :: Text.Text), "tool" .= ("contacts_search" :: Text.Text), "status" .= ("error" :: Text.Text), "error" .= ("contacts_unavailable" :: Text.Text)]
+  meterReport says store "owner" quiet "live_transcript" ["call_id" .= ("call-1" :: Text.Text), "delta" .= ("private words" :: Text.Text)]
+  meterReport says store "owner" quiet "live_provider_error" ["call_id" .= ("call-1" :: Text.Text), "code" .= ("provider_error" :: Text.Text)]
+  meterReport says store "owner" quiet "connected_call_finished" ["call_id" .= ("call-1" :: Text.Text), "destination" .= ("abroad" :: Text.Text), "seconds" .= (90 :: Int)]
   fmap (fmap (map entrySummary)) (accountLog db "web-signup" "warning" 10) `shouldReturn`
     Right ["Voice provider error code=provider_error", "Tool contacts_search error: contacts_unavailable"]
   fmap (fmap length) (accountLog db "" "info" 10) `shouldReturn` Right 4

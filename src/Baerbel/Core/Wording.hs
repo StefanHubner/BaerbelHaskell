@@ -6,6 +6,7 @@ import Baerbel.Core.Config (Global, Settings(..), languageIds, rule)
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.Events (EventRules)
 import Baerbel.Core.Incoming (HandoffRules)
+import Baerbel.Core.Mail (ReplyLayout)
 import Baerbel.Core.Messages (MessageRules)
 import Baerbel.Core.Notes (NoteRules)
 import Baerbel.Core.Routing (RoutePhrases)
@@ -22,8 +23,8 @@ data Wording t = Wording
   { identity :: t, liveDefault :: t, greetingDefault :: t, ownerDefault :: t, salutations :: Map Int t
   , prompts :: Map Text (Map Text t)
   , greetingPrefix :: t, announcing :: t, timeTemplate :: t, farewell :: t, farewellDone :: t
-  , noteAnnouncement :: t, noteCompletion :: t, summaryRequest :: t
-  , mailInstructions :: t, replySubject :: t, callOutcomes :: Map Text t, errand :: Outbound t, reportCall :: Outbound t
+  , noteAnnouncement :: t, noteCompletion :: t, noteSilence :: t, summaryRequest :: t
+  , mailInstructions :: t, replySubject :: t, replyLayout :: ReplyLayout, callOutcomes :: Map Text t, errand :: Outbound t, reportCall :: Outbound t
   , spokenName :: t, screeningParts :: Screening t, screenGreeting :: t, messageGreeting :: t, knownGreeting :: t
   , forwardAnnouncement :: t, declineAnnouncement :: t, messageSent :: t, messageUncertain :: t, unavailableMessage :: t
   , promptPin :: Value, incorrectPin :: Value, verifiedPin :: Value, speech :: RoutePhrases, background :: BackgroundRules
@@ -60,8 +61,8 @@ wording settings = Wording <$> rule settings "config" "ASSISTANT_IDENTITY_INSTRU
   <*> (Map.fromList <$> traverse (block . snd) (promptKeys True True (const True)))
   <*> protocol "greetingPrefix" <*> protocol "announcementInstructions" <*> protocol "timeContext"
   <*> protocol "farewellText" <*> protocol "farewellCompletion"
-  <*> notes "announcement" <*> notes "completion" <*> notes "summary_request"
-  <*> mail "EMAIL_AGENT_INSTRUCTIONS" <*> mail "REPLY_DEFAULT_SUBJECT" <*> mail "call_outcomes"
+  <*> notes "announcement" <*> notes "completion" <*> notes "silence" <*> notes "summary_request"
+  <*> mail "EMAIL_AGENT_INSTRUCTIONS" <*> mail "REPLY_DEFAULT_SUBJECT" <*> mail "reply" <*> mail "call_outcomes"
   <*> outbound "OUTBOUND_CALL" <*> outbound "REPORT_CALL"
   <*> incoming "spokenName" <*> (incoming "screening" >>= screeningOf) <*> incoming "screenGreeting" <*> incoming "messageGreeting"
   <*> incoming "knownGreeting" <*> incoming "forwardAnnouncement" <*> incoming "declineAnnouncement"

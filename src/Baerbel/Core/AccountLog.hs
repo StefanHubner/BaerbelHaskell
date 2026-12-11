@@ -2,10 +2,11 @@
 -- A readable per-account activity log for the admin overview: one line per
 -- event, with a level and a subject (tool or destination) to count by.
 -- Transcripts and cited sources stay out: they are the caller's words.
-module Baerbel.Core.AccountLog (LogLine(..), LogEntry(..), ToolCount(..), describe, levelRank) where
+module Baerbel.Core.AccountLog (LogLine(..), LogEntry(..), ToolCount(..), LogWording(..), describe, levelRank) where
 
+import Baerbel.Core.Config (fillTemplate)
 import Baerbel.Core.JSON (field, jsonOptions)
-import Data.Aeson (ToJSON(..), Value(..), genericToJSON, object)
+import Data.Aeson (FromJSON(..), Options(..), ToJSON(..), Value(..), genericParseJSON, genericToJSON, object)
 import Data.Aeson.Types (Pair)
 import qualified Data.Aeson.Key as Key
 import Data.Maybe (fromMaybe, isJust)
@@ -26,32 +27,45 @@ data ToolCount = ToolCount {countAccount :: Text, countEvent :: Text, countSubje
   deriving (Eq, Show, Generic)
 instance ToJSON ToolCount where toJSON = genericToJSON (jsonOptions 5)
 
+-- The admin log's wording (rules.account_log); its {{placeholders}} take the event's values.
+data LogWording = LogWording
+  { logAnswered :: Text, logAsVoice :: Text, logSetup :: Text, logSessionEnded :: Text, logBilled :: Text
+  , logPutThrough :: Text, logForSeconds :: Text, logAnyNumber :: Text, logDomestic :: Text, logAbroad :: Text
+  , logWebSearch :: Text, logDelegation :: Text, logProviderError :: Text, logNoteRejected :: Text
+  , logUsageFailed :: Text, logCallFailed :: Text, logUnknownError :: Text, logTaskIgnored :: Text
+  , logTaskModelFailed :: Text, logTask :: Text, logCallEnded :: Text, logTool :: Text, logUnnamedTool :: Text
+  , logToolError :: Text, logElapsed :: Text, logYes :: Text, logNo :: Text }
+  deriving (Generic)
+instance FromJSON LogWording where parseJSON = genericParseJSON ((jsonOptions 3) {rejectUnknownFields = True})
+
 -- Filtering by a level shows it and everything more severe.
 levelRank :: Text -> Int
 levelRank "error" = 2
 levelRank "warning" = 1
 levelRank _ = 0
 
-describe :: Text -> [Pair] -> Maybe LogLine
-describe name fields = case name of
+describe :: LogWording -> Text -> [Pair] -> Maybe LogLine
+describe says name fields = case name of
   _ | name `elem` omitted -> Nothing
   "live_tool" -> Just (LogLine toolLevel name tool toolSummary)
-  "live_session_started" -> Just (info Nothing ("Bärbel answered" <> maybe "" (" as " <>) (text "voice") <> setup))
-  "live_session_closed" -> Just (info Nothing ("Session ended" <> maybe "" (\s -> ", " <> s <> " s billed") (scalar "final_usage.seconds")))
+  "live_session_started" -> Just (info Nothing (logAnswered says <> optional logAsVoice "voice" (text "voice")
+    <> optional logSetup "ms" (scalar "setup_ms")))
+  "live_session_closed" -> Just (info Nothing (logSessionEnded says <> optional logBilled "seconds" (scalar "final_usage.seconds")))
   "connected_call_finished" -> Just (LogLine "info" name (text "destination")
-    ("Put the owner through to " <> maybe "a number" destination (text "destination") <> maybe "" (\s -> " for " <> s <> " s") (scalar "seconds")))
-  "live_web_search" -> Just (LogLine "info" name (Just "web_search") ("Web search " <> fromMaybe "" (text "status")))
-  "live_delegation" -> Just (info Nothing "Handed a question to the backend model")
-  "live_provider_error" -> Just (LogLine "error" name Nothing ("Voice provider error " <> rest ["code", "error_type", "param"]))
-  "owner_note_rejected" -> Just (LogLine "warning" name Nothing ("Owner note rejected " <> rest ["action", "error"]))
-  "usage_record_failed" -> Just (LogLine "warning" name Nothing ("Could not count usage " <> rest ["error", "kind"]))
-  "call_failed" -> Just (LogLine "error" name Nothing ("Call failed: " <> fromMaybe "unknown" (text "error")))
-  "mail_task_ignored" -> Just (LogLine "warning" name (Just "task") ("Task ignored: " <> fromMaybe "" (text "reason")))
-  "mail_task_model_failed" -> Just (LogLine "error" name (Just "task") ("Task failed in the model: " <> fromMaybe "" (text "error")))
+    (filled logPutThrough "destination" (maybe (logAnyNumber says) destination (text "destination"))
+      <> optional logForSeconds "seconds" (scalar "seconds")))
+  "live_web_search" -> Just (LogLine "info" name (Just "web_search") (filled logWebSearch "status" (orEmpty "status")))
+  "live_delegation" -> Just (info Nothing (logDelegation says))
+  "live_provider_error" -> Just (LogLine "error" name Nothing (details logProviderError ["code", "error_type", "param"]))
+  "owner_note_rejected" -> Just (LogLine "warning" name Nothing (details logNoteRejected ["action", "error"]))
+  "usage_record_failed" -> Just (LogLine "warning" name Nothing (details logUsageFailed ["error", "kind"]))
+  "call_failed" -> Just (LogLine "error" name Nothing (filled logCallFailed "error" (fromMaybe (logUnknownError says) (text "error"))))
+  "mail_task_ignored" -> Just (LogLine "warning" name (Just "task") (filled logTaskIgnored "reason" (orEmpty "reason")))
+  "mail_task_model_failed" -> Just (LogLine "error" name (Just "task") (filled logTaskModelFailed "error" (orEmpty "error")))
   "mail_task_reply" -> Just (LogLine (if text "result" == Just "accepted" then "info" else "warning") name (Just "task")
-    ("Task " <> rest ["operation", "report", "result"]))
+    (details logTask ["operation", "report", "result"]))
   "outbound_call_finished" -> Just (LogLine (if text "status" == Just "answered" then "info" else "warning") name (Just "outbound_call")
-    ("Bärbel's call ended: " <> fromMaybe "" (text "status")))
+    (filled logCallEnded "status" (orEmpty "status")))
   -- Unknown events show only codes and numbers, never free text such as speech.
   _ -> Just (LogLine (generalLevel name) name Nothing (T.replace "_" " " name <> " " <> rest (filter safe (map (Key.toText . fst) fields))))
   where
@@ -72,18 +86,21 @@ describe name fields = case name of
     scalar key = case lookupPath key of
       Just (String found) -> Just found
       Just (Number amount) -> Just (either (T.pack . show . (round :: Double -> Integer)) (T.pack . show) (floatingOrInteger amount :: Either Double Integer))
-      Just (Bool flag) -> Just (if flag then "yes" else "no")
+      Just (Bool flag) -> Just (if flag then logYes says else logNo says)
       _ -> Nothing
     rest keys = T.unwords [key <> "=" <> found | key <- keys, key /= "call_id", Just found <- [scalar key]]
     info = LogLine "info" name
-    setup = maybe "" (\ms -> " (" <> ms <> " ms setup)") (scalar "setup_ms")
+    filled template key value = fillTemplate [(key, value)] (template says)
+    optional template key = maybe "" (filled template key)
+    details template keys = filled template "details" (rest keys)
+    orEmpty key = fromMaybe "" (text key)
     tool = text "tool"
     failed = maybe False (`notElem` ["ok", "completed", "queued"]) (text "status") || isJust (text "error")
     toolLevel | failed = "warning" | otherwise = "info"
-    toolSummary = "Tool " <> fromMaybe "?" tool <> " " <> fromMaybe "" (text "status")
-      <> maybe "" (": " <>) (text "error") <> maybe "" (\ms -> " (" <> ms <> " ms)") (scalar "elapsed_ms")
-    destination "domestic" = "a domestic number"
-    destination _ = "a number abroad"
+    toolSummary = fillTemplate [("tool", fromMaybe (logUnnamedTool says) tool), ("status", orEmpty "status")] (logTool says)
+      <> optional logToolError "error" (text "error") <> optional logElapsed "ms" (scalar "elapsed_ms")
+    destination "domestic" = logDomestic says
+    destination _ = logAbroad says
     generalLevel event
       | any (`T.isSuffixOf` event) ["_failed", "_unavailable", "_rejected", "_invalid"] = "error"
       | any (`T.isSuffixOf` event) ["_retry", "_ignored"] = "warning"

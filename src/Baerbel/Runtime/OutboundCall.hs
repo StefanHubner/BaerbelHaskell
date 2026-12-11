@@ -57,9 +57,10 @@ placeOutboundCall report (OutboundCalls pending) socket call purpose store numbe
       let (cfg, ending) = outboundConversation call purpose name brief
       ident <- randomUUID
       ended <- newEmptyTMVarIO
-      let metered = meterReport store "task" report
+      let says = logWording (callRules call)
+          metered = meterReport says store "task" report
           closed event = when (textField "type" event == Just "phone.session_closed") (reportOwnerEvent metered ident event)
-          serve = meteredCall store "task" report (\_ client -> do
+          serve = meteredCall says store "task" report (\_ client -> do
             outcome <- conversation call cfg ending closed client
             atomically (putTMVar ended outcome)
             pure (Right ())) ident

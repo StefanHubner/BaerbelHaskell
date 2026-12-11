@@ -23,22 +23,22 @@ record output store usage = bookkeep output "usage_record_failed" ["kind" .= usa
 
 -- Passes every event on to the log and counts the billed voice seconds and
 -- connected calls it reports, for calls of the given kind.
-meterReport :: AccountStore -> Text -> Report -> Report
-meterReport store kind output name fields = do
+meterReport :: LogWording -> AccountStore -> Text -> Report -> Report
+meterReport says store kind output name fields = do
   -- The journal line names the account too, so it can be traced back later.
   output name (("account" .= accountStoreId store) : fields)
-  mapM_ (logLine output store kind (callIdentifier fields)) (describe name fields)
+  mapM_ (logLine output store kind (callIdentifier fields)) (describe says name fields)
   mapM_ (recordApi output store) (apiUsageOf name fields)
   mapM_ (record output store) (eventUsage name fields)
 
 -- Counts one call of this kind and its length from connection to hang-up.
-meteredCall :: AccountStore -> Text -> Report -> CallHandler -> CallHandler
-meteredCall store kind output handler callId socket = do
+meteredCall :: LogWording -> AccountStore -> Text -> Report -> CallHandler -> CallHandler
+meteredCall says store kind output handler callId socket = do
   started <- monotonicSeconds
   result <- handler callId socket `finally` do
     ended <- monotonicSeconds
     record output store (Usage kind (Just callId) (round (ended - started)))
-  either (\err -> meterReport store kind (\_ _ -> pure ()) "call_failed" ["call_id" .= callId, "error" .= failureCode err]) (const (pure ())) result
+  either (\err -> meterReport says store kind (\_ _ -> pure ()) "call_failed" ["call_id" .= callId, "error" .= failureCode err]) (const (pure ())) result
   pure result
 
 recordApi :: Report -> AccountStore -> ApiUsage -> IO ()

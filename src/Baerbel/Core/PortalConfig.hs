@@ -1,4 +1,4 @@
-module Baerbel.Core.PortalConfig (PortalConfig(..), PortalEmails(..), parsePortal, callingCodes) where
+module Baerbel.Core.PortalConfig (PortalConfig(..), PortalEmails(..), parsePortal, callingCodes, errorText) where
 
 import Baerbel.Core.Config (Settings, booleanSetting, rule, setting)
 import Baerbel.Core.Error (Result)
@@ -12,6 +12,7 @@ import Baerbel.Core.SMS (Gateway, PinSms, gateway, pinSms)
 import Baerbel.Core.Telephony (TelephonyConfig, telephonyConfiguration)
 import Data.Aeson (FromJSON, Value)
 import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 
 -- What the portal reads from configuration, parsed once when it starts.
@@ -21,7 +22,7 @@ data PortalConfig = PortalConfig
   , portalCountries :: [Country], portalOffered :: [Text]
   , portalPrices :: Map Text Value, portalFallback :: Text, portalReserved :: [Text]
   , portalVoices :: [LiveVoice], portalLanguages :: [LiveLanguage], portalEmails :: PortalEmails
-  , portalCodeText :: Text, portalValidator :: NumberValidator, portalGateway :: Gateway, portalPin :: PinSms
+  , portalCodeText :: Text, portalErrorTexts :: Map Text Text, portalErrorFallback :: Text, portalValidator :: NumberValidator, portalGateway :: Gateway, portalPin :: PinSms
   , portalTelephony :: TelephonyConfig, portalGoogle :: Google, portalOrigin :: Text, portalPort :: Int, portalLimits :: Limits
   , portalCodeRing :: Int, portalTrace :: FilePath }
 
@@ -37,14 +38,15 @@ parsePortal settings = PortalConfig (value "PHONE_ASSISTANT_PORTAL_ADMINS") (val
     (value "PHONE_ASSISTANT_DEFAULT_LANGUAGE") mailDomain
   <$> mailer settings <*> revolutSettings settings <*> rule settings "mail_forwarding" "to" <*> portal "countries" <*> portal "pro_number_countries" <*> portal "prices" <*> portal "fallback_currency"
   <*> portal "reserved_email_usernames" <*> voices <*> rule settings "live" "languages" <*> emails
-  <*> rule settings "portal_sms" "verification" <*> numberValidator settings <*> gateway settings <*> pinSms settings
+  <*> rule settings "portal_sms" "verification" <*> errors "messages" <*> errors "fallback" <*> numberValidator settings <*> gateway settings <*> pinSms settings
   <*> telephonyConfiguration settings <*> google settings <*> pure (value "PHONE_ASSISTANT_PORTAL_ORIGIN")
   <*> portal "port" <*> portal "limits" <*> portal "codeRingSeconds" <*> portal "trace"
   where
     value = setting settings
-    portal, email :: FromJSON a => Text -> Result a
+    portal, email, errors :: FromJSON a => Text -> Result a
     portal = rule settings "portal"
     email = rule settings "portal_email"
+    errors = rule settings "portal_errors"
     voices = shortlisted <$> rule settings "live" "portal_voices" <*> rule settings "live" "voices"
     emails = PortalEmails <$> email "layout" <*> email "verification" <*> email "account_deleted"
       <*> email "registration_standard" <*> email "registration_pro" <*> email "welcome_standard" <*> email "welcome_pro"
@@ -59,3 +61,7 @@ shortlisted wanted catalogue = [voice | name <- wanted, voice <- catalogue, live
 
 callingCodes :: PortalConfig -> [Text]
 callingCodes = map countryCallingCode . portalCountries
+
+-- What the portal tells a visitor about a failure.
+errorText :: PortalConfig -> Text -> Text
+errorText conf code = Map.findWithDefault (portalErrorFallback conf) code (portalErrorTexts conf)

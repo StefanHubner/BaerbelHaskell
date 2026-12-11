@@ -1,8 +1,8 @@
-module TestSupport (withRule, withRules, withMailDomain, withSettings, withGlobal, required, settingsCall) where
+module TestSupport (withRule, withRules, withSection, withMailDomain, withSettings, withGlobal, required, settingsCall) where
 
 import Baerbel.Core.Accounts (accountConfig)
 import Baerbel.Core.Call (Call, accountCall, parseCallRules)
-import Baerbel.Core.Config (Global, Settings, User(..), resolveSettings, rule, setting)
+import Baerbel.Core.Config (Global, Settings, User(..), resolveSettings, rule, ruleSection, setting)
 import Baerbel.Core.Error (Result)
 import Data.Aeson (FromJSON)
 import Baerbel.Runtime.Config (loadGlobal)
@@ -22,6 +22,9 @@ withRule section key run = withSettings (\settings -> either (expectationFailure
 -- The configured mail domain: tests take it from the configuration, never spell one out.
 withMailDomain :: (Text -> Expectation) -> Expectation
 withMailDomain run = withSettings (run . (`setting` "BAERBEL_MAIL_DOMAIN"))
+
+withSection :: FromJSON a => Text -> (a -> Expectation) -> Expectation
+withSection section run = withSettings (either (expectationFailure . show) run . (`ruleSection` section))
 
 withRules :: FromJSON a => Text -> (a -> Expectation) -> Expectation
 withRules = withRule "providers"

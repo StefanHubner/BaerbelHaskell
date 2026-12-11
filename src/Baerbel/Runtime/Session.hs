@@ -246,7 +246,7 @@ ownerServices call services managed pin owner notesRuntime extras = do
       _ <- announceManaged call managed (noteAnnouncement (callWording call)) (noteCompletion (callWording call)) False
       atomically (writeTVar (noting extras) True)
       pure (Right (object ["status" .= ("ok" :: Text), "result" .= ("taking_notes" :: Text)
-        , "instruction" .= ("Stay silent until the call ends. Do not answer anyone." :: Text)]))
+        , "instruction" .= noteSilence (callWording call)]))
     calling = maybe [] (\control -> [Service "direct" (directTools tools) (guarded (executeDirect control))]) owner
     -- On plans with PHONE_ASSISTANT_PUT_THROUGH=found, only numbers Maps returned in this call.
     guarded execute name args request = do

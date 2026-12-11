@@ -124,7 +124,7 @@ runTask context owner request = converse (callOutcomes wording) (replySubject wo
     noCalls = pure (Left (failure "task_calls_not_in_plan"))
     store = ownerStore owner
     -- Task events also go to the account's own log.
-    report = meterReport store "task" (contextReport context)
+    report = meterReport (logWording (callRules call)) store "task" (contextReport context)
     converse outcomes untitled = do
       let initial = [requestInput request]
           chosen = models (callRules call)
@@ -153,7 +153,7 @@ runTask context owner request = converse (callOutcomes wording) (replySubject wo
     emailOwner untitled prefix message = case ownerEmail owner of
       Nothing -> pure (Left (failure "task_owner_email_unavailable"))
       Just address -> submitMail (contextAWS context) (baerbelSender (contextDomain context) prefix)
-        (taskReply (language (callAccount call)) untitled address (requestSubject request) message)
+        (taskReply (replyLayout wording) (language (callAccount call)) untitled address (requestSubject request) message)
     callOwner message = contextPlace context call ReportCall store (ownerPhone owner) (T.take 2000 message)
 
 -- How a task reaches the outside world; tests substitute each port.

@@ -480,8 +480,8 @@ spec = describe "Bärbel SES mail" $ do
       text `shouldSatisfy` T.isSuffixOf "Heard: We agree to ship on Friday. Anna writes the notes."
       text `shouldNotSatisfy` T.isInfixOf "muted"
 
-  it "escapes the title and response in formatted replies" $ do
-    let draft = taskReply "" "" "owner@example.test" "<Now>" "Rain & wind\nBring a coat."
+  it "escapes the title and response in formatted replies" $ withRule "integrations.mail" "reply" $ \layout -> do
+    let draft = taskReply layout "" "" "owner@example.test" "<Now>" "Rain & wind\nBring a coat."
     draftSubject draft `shouldBe` "Re: <Now>"
     draftHTML draft `shouldSatisfy` maybe False (T.isInfixOf "&lt;Now&gt;")
     draftHTML draft `shouldSatisfy` maybe False (T.isInfixOf "Rain &amp; wind<br>Bring a coat.")

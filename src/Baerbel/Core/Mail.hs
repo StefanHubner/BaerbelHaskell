@@ -1,5 +1,6 @@
 module Baerbel.Core.Mail where
 
+import Baerbel.Core.Config (fillTemplate)
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.JSON (decodeBytes, encodeBytes, field, textField, numberField, eventDelta)
 import Baerbel.Core.MailContent (htmlTextWith)
@@ -208,32 +209,26 @@ data Draft = Draft
   , draftReplyTo :: Maybe Text }
   deriving (Eq, Show)
 
+-- The task reply mail's plain text, HTML page and HTML paragraph (integrations.mail.reply).
+data ReplyLayout = ReplyLayout {layoutText :: Text, layoutHtml :: Text, layoutParagraph :: Text}
+instance FromJSON ReplyLayout where
+  parseJSON = withObject "reply layout" (\fields -> ReplyLayout <$> fields .: "text" <*> fields .: "html" <*> fields .: "paragraph")
+
 -- `language` is the configured language id (used as the HTML lang) and
 -- `untitled` the configured subject for a request without one.
-taskReply :: Text -> Text -> Text -> Text -> Text -> Draft
-taskReply language untitled recipient subject message = Draft recipient replySubject plain (Just html) Nothing
+taskReply :: ReplyLayout -> Text -> Text -> Text -> Text -> Text -> Draft
+taskReply layout language untitled recipient subject message = Draft recipient replySubject plain (Just html) Nothing
   where
     title | T.null subject = untitled
           | otherwise = T.take 155 subject
     replySubject = "Re: " <> title
-    plain = message <> "\n\n— Bärbel"
+    plain = fillTemplate [("message", message)] (layoutText layout)
     languageAttribute
       | T.null language = ""
       | otherwise = " lang=\"" <> escapeHTML language <> "\""
-    html = T.concat
-      [ "<!doctype html><html", languageAttribute, "><body style=\"margin:0;background:#f6f4ef;color:#25231f\">"
-      , "<table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\"><tr>"
-      , "<td align=\"center\" style=\"padding:24px 12px\">"
-      , "<table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\""
-      , " style=\"max-width:600px;background:#ffffff;border:1px solid #cbc7bd\"><tr>"
-      , "<td style=\"padding:28px 24px;font:16px/1.6 Arial,sans-serif\">"
-      , "<p style=\"margin:0 0 16px;color:#625f58;font:20px Georgia,serif\">Bärbel</p>"
-      , "<h1 style=\"margin:0 0 20px;font:normal 28px/1.2 Georgia,serif\">", escapeHTML title, "</h1>"
-      , paragraphs
-      , "</td></tr></table></td></tr></table></body></html>"
-      ]
+    html = fillTemplate [("lang", languageAttribute), ("title", escapeHTML title), ("paragraphs", paragraphs)] (layoutHtml layout)
     paragraphs = T.concat (map paragraph (T.splitOn "\n\n" message))
-    paragraph block = "<p style=\"margin:0 0 16px\">" <> linesOfText <> "</p>"
+    paragraph block = fillTemplate [("lines", linesOfText)] (layoutParagraph layout)
       where linesOfText = T.intercalate "<br>" (map escapeHTML (T.lines block))
 
 escapeHTML :: Text -> Text

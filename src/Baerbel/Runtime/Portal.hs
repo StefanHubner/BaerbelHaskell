@@ -66,7 +66,7 @@ limits = portalLimits . setup
 data Browser = Browser
   { browserToken :: Text, browserSession :: Text, browserNow :: Int, browserRequester :: Text
   , browserTrace :: Text }
-data Reply = Reply W.Response Text
+data Reply = Reply W.Response Text | Problem Failure
 
 newtype VoiceChoice = VoiceChoice Text
 instance FromJSON VoiceChoice where
@@ -161,8 +161,8 @@ route portal req browser = case (W.requestMethod req, W.pathInfo req) of
   ("GET", []) | desktopCallback (origin portal) query -> callback
   ("DELETE", ["api","me","services", name]) -> tracedService "google_disconnect" name (authorized portal browser (disconnect portal name))
   (_, "api" : _) -> traced "unknown_api" (pure missing)
-  ("GET", path) -> responseOnly <$> static portal browser path
-  _ -> pure (responseOnly missing)
+  ("GET", path) -> responseOnly conf <$> static portal browser path
+  _ -> pure (responseOnly conf missing)
   where
     conf = setup portal
     db = database portal
@@ -176,8 +176,8 @@ route portal req browser = case (W.requestMethod req, W.pathInfo req) of
     region = object ["currency" .= currency, "prices" .= Map.lookup currency prices]
     expectedOrigin = Just (T.encodeUtf8 (origin portal))
     originMatches = lookup "Origin" (W.requestHeaders req) == expectedOrigin
-    prohibited = problem (failure "invalid_origin")
-    missing = problem (failure "not_found")
+    prohibited = Problem (failure "invalid_origin")
+    missing = Problem (failure "not_found")
     -- Only listed admin phones see it; to anyone else the endpoint does not exist.
     adminUsage = admin (usageReport db)
     admin :: ToJSON a => IO (Result a) -> WebSession -> IO Reply
@@ -199,7 +199,7 @@ route portal req browser = case (W.requestMethod req, W.pathInfo req) of
     tracedService operation name = track operation fields
       where fields = either (const []) (const ["service" .= name]) (googleAccount name)
     track operation fields action = do
-      Reply response outcome <- action
+      (response, outcome) <- rendered conf <$> action
       let ref = browserTrace browser
           info = ["request_id" .= ref, "operation" .= (operation :: Text), "status" .= statusCode (W.responseStatus response), "outcome" .= outcome]
           traceHeader = ("X-Baerbel-Request-Id", T.encodeUtf8 ref)
@@ -213,7 +213,7 @@ startRegistration portal browser fields = do
         reg <- validateSignup countries (portalValidator conf) ident fields
         prefix <- proPrefix countries (portalOffered conf) (registrationPlan reg) fields
         pure reg {registrationPrefix = prefix}
-  either (pure . problem) send checked
+  either (pure . Problem) send checked
   where
     conf = setup portal
     countries = portalCountries conf
@@ -233,11 +233,11 @@ resendRegistration :: Portal -> Browser -> Channel -> Text -> IO Reply
 resendRegistration portal browser channel ident = registration portal browser ident >>= \case
   Right reg | registrationStatus reg == "awaiting_verification" ->
     requestCode portal browser channel "registration" ident (registrationPhone reg) Nothing (registrationResult reg)
-  Right _ -> pure (problem (failure "verification_invalid"))
-  Left err -> pure (problem err)
+  Right _ -> pure (Problem (failure "verification_invalid"))
+  Left err -> pure (Problem err)
 
 startSignIn :: Portal -> Browser -> Mobile -> IO Reply
-startSignIn portal browser input = either (pure . problem) send checked
+startSignIn portal browser input = either (pure . Problem) send checked
   where
     checked = validateMobile (portalCountries conf) (portalValidator conf) input
     conf = setup portal
@@ -250,7 +250,7 @@ startSignIn portal browser input = either (pure . problem) send checked
 callSignIn :: Portal -> Browser -> Text -> IO Reply
 callSignIn portal browser ident = codePhone (database portal) ident "signin" (browserToken browser) >>= \case
   Right phone -> requestCode portal browser ByCall "signin" ident phone Nothing (object ["id" .= ident])
-  Left err -> pure (problem err)
+  Left err -> pure (Problem err)
 
 requestCode :: Portal -> Browser -> Channel -> Text -> Text -> Text -> Maybe Registration -> Value -> IO Reply
 requestCode portal browser channel kind ident phone signup payload = do
@@ -283,7 +283,7 @@ deliverCode portal phone code = Right <$> sendSms (portalSend portal) rules (add
 
 verify :: Portal -> Browser -> Text -> Text -> Code -> IO Reply
 verify portal browser kind ident (Code code)
-  | not (validCode 6 code) = pure (problem (failure "verification_invalid"))
+  | not (validCode 6 code) = pure (Problem (failure "verification_invalid"))
   | otherwise = do
       token <- randomHex 32
       result <- verifyCode (database portal) policy (newAttempt browser kind ident code) token
@@ -300,8 +300,8 @@ newAttempt browser kind ident code = CodeAttempt ident kind token (codeDigest to
 authorized :: Portal -> Browser -> (WebSession -> IO Reply) -> IO Reply
 authorized portal browser action = currentSession portal browser >>= \case
   Right (Just session) -> action session
-  Right Nothing -> pure (problem (failure "sign_in_required"))
-  Left err -> pure (problem err)
+  Right Nothing -> pure (Problem (failure "sign_in_required"))
+  Left err -> pure (Problem err)
 
 addressBook :: ToJSON a => Portal -> (AccountStore -> IO (Result a)) -> WebSession -> IO Reply
 addressBook portal action session = do
@@ -345,11 +345,11 @@ sendSignupEmail portal browser session (PersonalEmail input) =
 
 -- A valid address gets a code; the reservation returns the address it went to.
 emailChallenge :: Portal -> WebSession -> Text -> (Text -> Text -> IO (Result Text)) -> IO Reply
-emailChallenge portal session input reserve = either (pure . problem) (emailCode portal session . reserve) (validatePersonalEmail input)
+emailChallenge portal session input reserve = either (pure . Problem) (emailCode portal session . reserve) (validatePersonalEmail input)
 
 verifySignupEmail :: Portal -> Browser -> WebSession -> Code -> IO Reply
 verifySignupEmail portal browser session (Code code)
-  | not (validCode 6 code) = pure (problem (failure "verification_invalid"))
+  | not (validCode 6 code) = pure (Problem (failure "verification_invalid"))
   | otherwise = verifySignupEmailCode (database portal) (limits portal) session (browserNow browser) code
       >>= reply (\status -> ok (object ["status" .= status]))
 
@@ -393,7 +393,7 @@ startPhoneChallenge portal browser session input = runExceptT send >>= reply (co
 
 verifyPhoneChallenge :: Portal -> Browser -> WebSession -> Code -> IO Reply
 verifyPhoneChallenge portal browser session (Code code)
-  | not (validCode 6 code) = pure (problem (failure "verification_invalid"))
+  | not (validCode 6 code) = pure (Problem (failure "verification_invalid"))
   | otherwise = verifyPhoneCode (database portal) (limits portal) session (browserNow browser) code
       >>= reply (\phone -> ok (object ["phone" .= phone]))
 
@@ -418,7 +418,7 @@ saveDefaultLanguage portal session (DefaultLanguageChoice choice) = saveChoice p
 -- Store a per-user setting only when it names an entry of its config catalogue.
 saveChoice :: Portal -> WebSession -> Text -> Text -> [Text] -> Text -> IO Reply
 saveChoice portal session name problemCode allowed choice
-  | choice `notElem` allowed = pure (problem (failure problemCode))
+  | choice `notElem` allowed = pure (Problem (failure problemCode))
   | otherwise = do
       result <- runExceptT $ do
         store <- ExceptT (activeAccountFor (database portal) session)
@@ -536,7 +536,7 @@ registrationResult reg = object ["id" .= registrationId reg, "status" .= registr
 parse :: FromJSON a => W.Request -> (a -> IO Reply) -> IO Reply
 parse req action = do
   body <- readBody req 4096
-  either (pure . problem) action (body >>= decodeUnique "invalid_input")
+  either (pure . Problem) action (body >>= decodeUnique "invalid_input")
 
 readBody :: W.Request -> Int -> IO (Result ByteString)
 readBody req remaining = do
@@ -578,14 +578,14 @@ static portal browser path = case path of
       ["account.html"] -> protected language "account.html"
       [name] | name `elem` ["index.html","register.html","login.html"] -> file (T.unpack (language <> name))
       _ | page `elem` [[], [""]] -> file (T.unpack (language <> "index.html"))
-      _ -> pure (problem (failure "not_found"))
+      _ -> pure (Problem (failure "not_found"))
     protected language name = currentSession portal browser >>= \case
       Right (Just _) -> file (T.unpack (language <> name))
       _ -> pure (redirect (T.encodeUtf8 ("/" <> language <> "login.html")))
     file name = do
       let full = frontend portal </> name
       exists <- doesFileExist full
-      pure (if exists then normal (W.responseFile status200 (headers (mime name)) full Nothing) else problem (failure "not_found"))
+      pure (if exists then normal (W.responseFile status200 (headers (mime name)) full Nothing) else Problem (failure "not_found"))
     safe part = not (T.null part || "." `T.isPrefixOf` part) && T.all (/= '/') part
 
 mime :: FilePath -> ByteString
@@ -603,14 +603,24 @@ mime name = case takeExtension name of
 normal :: W.Response -> Reply
 normal response = Reply response "ok"
 
-responseOnly :: Reply -> W.Response
-responseOnly (Reply response _) = response
+responseOnly :: PortalConfig -> Reply -> W.Response
+responseOnly conf = fst . rendered conf
+
+-- The response a reply sends, and the outcome its trace records.
+rendered :: PortalConfig -> Reply -> (W.Response, Text)
+rendered _ (Reply response outcome) = (response, outcome)
+rendered conf (Problem err) = rendered conf (withOutcome code (json status [] payload))
+  where
+    code = failureCode err
+    status = toEnum (failureStatus code)
+    payload = object ["code" .= code, "message" .= errorText conf code]
 
 withOutcome :: Text -> Reply -> Reply
 withOutcome outcome (Reply response _) = Reply response outcome
+withOutcome _ failed = failed
 
 reply :: (a -> Reply) -> Result a -> IO Reply
-reply render = pure . either problem render
+reply render = pure . either Problem render
 
 ok :: Value -> Reply
 ok = json status200 []
@@ -623,64 +633,6 @@ redirect url = normal (W.responseLBS status303 [(hLocation, url), (hCacheControl
 
 headers :: ByteString -> ResponseHeaders
 headers kind = [(hContentType, kind), (hCacheControl, "no-store"), ("Referrer-Policy", "same-origin"), ("X-Content-Type-Options", "nosniff")]
-
-problem :: Failure -> Reply
-problem err = withOutcome code (json status [] payload)
-  where
-    code = failureCode err
-    payload = object ["code" .= code, "message" .= message]
-    (status, message) = case code of
-      "invalid_origin" -> (status403, "Please reload this page and try again.")
-      "sign_in_required" -> (status401, "Please sign in to continue.")
-      "reauthentication_required" -> (status403, "Please sign in again before requesting a Gmail PIN.")
-      "verification_invalid" -> (status400, "That code is incorrect or has expired. Request a new code if needed.")
-      "verification_rate_limited" -> (status429, "Please wait before requesting another code.")
-      "invalid_name" -> (status400, "Enter the name Bärbel should use.")
-      "invalid_contact_name" -> (status400, "Enter the contact’s name.")
-      "invalid_contact_number" -> (status400, "Enter a valid phone number with its country or area code.")
-      "invalid_contact_label" -> (status400, "Use up to 40 characters for the phone label.")
-      "invalid_vcard" -> (status400, "Choose a readable vCard (.vcf) file.")
-      "invalid_email" -> (status400, "Enter a valid email address.")
-      "invalid_personal_email" -> (status400, "Enter a valid personal email address.")
-      "invalid_email_username" -> (status400, "Use letters, numbers, dots, hyphens or underscores. Start and end with a letter or number.")
-      "email_username_taken" -> (status409, "That username is taken. Choose another one.")
-      "reserved_email_username" -> (status409, "That username is reserved. Choose another one.")
-      "email_username_already_set" -> (status409, "Your Bärbel email username has already been set.")
-      "invalid_mobile" -> (status400, "Enter a valid mobile number for the selected country.")
-      "phone_in_use" -> (status409, "That number is already registered with Bärbel.")
-      "phone_change_unavailable" -> (status409, "Accounts with their own number change their phone through us. Please get in touch.")
-      "invalid_country" -> (status400, "Choose a supported country.")
-      "invalid_plan" -> (status400, "Choose Standard or Pro.")
-      "invalid_pro_country" -> (status400, "Choose the country for your Pro number.")
-      "invalid_pro_area" -> (status400, "Enter the UK area code for your Pro number, such as 117 for Bristol.")
-      "invalid_input" -> (status400, "Check the details you entered and try again.")
-      "invalid_voice" -> (status400, "Choose an available voice.")
-      "invalid_default_language" -> (status400, "Choose an available default language.")
-      "registration_not_found" -> (status404, "This registration has expired or belongs to another browser.")
-      "account_not_found" -> (status404, "There is no Bärbel account for this number. Register to create one.")
-      "account_not_active" -> (status409, "Email setup is available after your account is active.")
-      "not_found" -> (status404, "This page is unavailable.")
-      "enterprise_required" -> (status403, "Google services are available on Enterprise accounts.")
-      "gmail_not_connected" -> (status409, "Connect Gmail before requesting a PIN.")
-      "google_unconfigured" -> (status503, "Google sign-in has not been configured for this portal.")
-      "google_client_ambiguous" -> (status503, "The portal has more than one saved Google client. Set up a Google web client to continue.")
-      "pin_sms_uncertain" -> (status503, "We could not confirm delivery of your Gmail PIN. Please try again later.")
-      "pin_sms_failed" -> (status503, "We could not send your Gmail PIN. Please try again later.")
-      "sms_unavailable" -> (status503, "We could not send a verification text. Please try again later.")
-      "email_unavailable" -> (status503, "Email verification is unavailable.")
-      "ses_identity_unverified" -> (status503, "Amazon SES requires a verified sender and, in sandbox mode, a verified recipient.")
-      "ses_access_denied" -> (status503, "Amazon SES denied access to the mail service.")
-      "ses_send_rejected" -> (status503, "We could not send the verification email. Please try again later.")
-      "sip_number_in_use" -> (status409, "That number is already in use.")
-      "code_call_unavailable" -> (status400, "We can only call UK numbers with the code. Please use the text message.")
-      "payments_unconfigured" -> (status503, "Card payments are not available yet.")
-      "revolut_unavailable" -> (status503, "We could not reach our payment provider. Please try again.")
-      "payment_not_required" -> (status409, "There is no payment due on this account.")
-      "email_not_required" -> (status409, "There is no email to verify on this account.")
-      "account_closure_unavailable" -> (status409, "Please email us at hello@baerbel.io to close this account.")
-      "usage_unavailable" -> (status503, "The usage figures could not be read from the user database.")
-      "account_log_unavailable" -> (status503, "The account logs could not be read from the user database.")
-      _ -> (status503, "Something went wrong. Please try again later.") :: (Status, Text)
 
 -- Operator emails go through SES to the configured mail forwarding address.
 mailWorker :: Portal -> IO ()

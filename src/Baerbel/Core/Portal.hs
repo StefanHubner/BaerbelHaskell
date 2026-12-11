@@ -6,6 +6,7 @@ import Baerbel.Core.JSON (camelOptions)
 import Baerbel.Core.Mail (Draft(..))
 import Baerbel.Core.Routing (NumberValidator)
 import Baerbel.Core.Authorize (pkceChallenge)
+import Baerbel.Core.Config (fillTemplate)
 import Control.Monad (guard)
 import Data.Aeson (FromJSON(..), Options(..), ToJSON(..), genericParseJSON, genericToJSON, withObject, (.:))
 import Data.Int (Int64)
@@ -186,7 +187,7 @@ instance FromJSON EmailTemplate where parseJSON = genericParseJSON ((camelOption
 renderEmail :: Text -> EmailTemplate -> [(Text, Text)] -> Text -> Draft
 renderEmail layout template values recipient = Draft recipient (fill id (templateSubject template)) (fill id (templateText template)) (Just html) Nothing
   where
-    fill escape text = foldr (\(key, value) -> T.replace ("{{" <> key <> "}}") (escape value)) text values
+    fill escape = fillTemplate [(key, escape value) | (key, value) <- values]
     html = fill escapeHtml (T.replace "{{content}}" (templateHtml template) layout)
 
 escapeHtml :: Text -> Text
@@ -248,3 +249,22 @@ activatedPlan _ = Nothing
 -- A requester may have a code sent while it is under its limit for the window.
 underSendLimit :: Limits -> Maybe Int64 -> Bool
 underSendLimit limits = maybe False ((< limitSendsPerWindow limits) . fromIntegral)
+
+-- The HTTP status a failed portal request answers with: the visitor's mistakes are 4xx, the rest 503.
+failureStatus :: Text -> Int
+failureStatus code
+  | code `elem` [
+      "verification_invalid", "invalid_name", "invalid_contact_name", "invalid_contact_number",
+      "invalid_contact_label", "invalid_vcard", "invalid_email", "invalid_personal_email",
+      "invalid_email_username", "invalid_mobile", "invalid_country", "invalid_plan",
+      "invalid_pro_country", "invalid_pro_area", "invalid_input", "invalid_voice",
+      "invalid_default_language", "code_call_unavailable"] = 400
+  | code == "sign_in_required" = 401
+  | code `elem` ["invalid_origin", "reauthentication_required", "enterprise_required"] = 403
+  | code `elem` ["registration_not_found", "account_not_found", "not_found"] = 404
+  | code `elem` [
+      "email_username_taken", "reserved_email_username", "email_username_already_set", "phone_in_use",
+      "phone_change_unavailable", "account_not_active", "gmail_not_connected", "sip_number_in_use",
+      "payment_not_required", "email_not_required", "account_closure_unavailable"] = 409
+  | code == "verification_rate_limited" = 429
+  | otherwise = 503

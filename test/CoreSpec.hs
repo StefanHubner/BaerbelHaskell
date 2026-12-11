@@ -31,6 +31,7 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import GHC.Generics (Generic)
 import Test.Hspec
+import TestSupport (withSection)
 
 data FingerprintCase = FingerprintCase
   { caseName :: Text, caseArguments :: Value, caseFingerprint :: Text }
@@ -91,15 +92,15 @@ spec = do
       receipt pro "calendar" "calendar" `shouldReturn` Right (String "calendar")
       receipt standard "gmail" "standard" `shouldReturn` Right (String "standard")
       fmap (fmap Map.size) (readAccounts (accountDatabase pro)) `shouldReturn` Right 2
-    it "counts usage per account, day and kind without mixing accounts" $ withUserFixture $ \standard pro _ -> do
+    it "counts usage per account, day and kind without mixing accounts" $ withSection "account_log" $ \says -> withUserFixture $ \standard pro _ -> do
       let logged = []
           closed = ["final_usage" .= object ["seconds" .= (82 :: Int)], "finalized" .= True]
           connected = ["destination" .= ("abroad" :: Text), "seconds" .= (300 :: Int)]
           quiet _ _ = pure ()
-      meterReport pro "owner" quiet "live_session_closed" closed
-      meterReport pro "owner" quiet "live_session_closed" closed
-      meterReport pro "owner" quiet "connected_call_finished" connected
-      meterReport pro "owner" quiet "live_transcript" logged
+      meterReport says pro "owner" quiet "live_session_closed" closed
+      meterReport says pro "owner" quiet "live_session_closed" closed
+      meterReport says pro "owner" quiet "connected_call_finished" connected
+      meterReport says pro "owner" quiet "live_transcript" logged
       recordUsage pro (Usage "owner" (Just "call-1") 250) `shouldReturn` Right ()
       recordUsage pro (Usage "owner" (Just "call-2") 150) `shouldReturn` Right ()
       recordUsage standard (Usage "task" Nothing 60) `shouldReturn` Right ()
@@ -107,11 +108,11 @@ spec = do
       monthlyUsage standard `shouldReturn` Right [UsageTotal "task" 1 60]
       let backend = object ["type" .= ("response.event" :: Text), "delegation_id" .= ("d1" :: Text), "event" .= object
             ["type" .= ("response.completed" :: Text), "response" .= object ["usage" .= object ["input_tokens" .= (1200 :: Int), "output_tokens" .= (80 :: Int)]]]]
-      forM_ (projectEvent True backend) (\(name, fields) -> meterReport pro "owner" quiet name (("call_id" .= ("call-1" :: Text)) : fields))
-      meterReport pro "owner" quiet "live_tool" ["call_id" .= ("call-1" :: Text), "tool" .= ("maps_find_place" :: Text), "status" .= ("ok" :: Text)]
-      meterReport pro "owner" quiet "live_tool" ["call_id" .= ("call-1" :: Text), "tool" .= ("contacts_search" :: Text), "status" .= ("ok" :: Text)]
-      meterReport pro "owner" quiet "live_web_search" ["call_id" .= ("call-1" :: Text), "status" .= ("completed" :: Text)]
-      meterReport pro "task" quiet "api_usage" ["service" .= ("openai_task" :: Text), "input_tokens" .= (500 :: Int), "output_tokens" .= (40 :: Int)]
+      forM_ (projectEvent True backend) (\(name, fields) -> meterReport says pro "owner" quiet name (("call_id" .= ("call-1" :: Text)) : fields))
+      meterReport says pro "owner" quiet "live_tool" ["call_id" .= ("call-1" :: Text), "tool" .= ("maps_find_place" :: Text), "status" .= ("ok" :: Text)]
+      meterReport says pro "owner" quiet "live_tool" ["call_id" .= ("call-1" :: Text), "tool" .= ("contacts_search" :: Text), "status" .= ("ok" :: Text)]
+      meterReport says pro "owner" quiet "live_web_search" ["call_id" .= ("call-1" :: Text), "status" .= ("completed" :: Text)]
+      meterReport says pro "task" quiet "api_usage" ["service" .= ("openai_task" :: Text), "input_tokens" .= (500 :: Int), "output_tokens" .= (40 :: Int)]
       fmap (fmap (map (\row -> (apiRowService row, apiRowRequests row, apiRowInputTokens row, apiRowOutputTokens row)))) (apiReport (accountDatabase pro))
         `shouldReturn` Right [("google_maps", 1, 0, 0), ("openai_backend", 1, 1200, 80), ("openai_task", 1, 500, 40), ("openai_web_search", 1, 0, 0)]
       let route = selectRoute Right (RouteSettings "44" True True False True) Owner

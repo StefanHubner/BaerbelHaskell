@@ -11,7 +11,7 @@ import GHC.Generics ( Generic )
 import Text.Read ( readMaybe )
 import qualified Data.Map.Strict as Map
     ( empty, insert, lookup, union, unions, unionWith, findWithDefault, adjust, mapKeys, difference )
-import qualified Data.Text as Text ( toLower, unpack, replace, null )
+import qualified Data.Text as Text ( breakOn, drop, toLower, unpack, replace, null )
 
 data Global = Global
   { globalDefaults :: Map Text Text
@@ -210,3 +210,14 @@ ruleSection settings section = maybe missing decode values
   values = Map.lookup section (globalRules (settingsGlobal settings))
   decode = decodeValue "invalid_rule_section" . toJSON
   missing = Left (failure ("missing_rule_section:" <> section))
+
+-- A template with each {{name}} replaced by its value, in one pass, so a value is never read as a placeholder.
+fillTemplate :: [(Text, Text)] -> Text -> Text
+fillTemplate values template = before <> rest
+  where
+    (before, found) = Text.breakOn "{{" template
+    (key, after) = Text.breakOn "}}" (Text.drop 2 found)
+    rest
+      | Text.null found = ""
+      | Just value <- lookup key values, not (Text.null after) = value <> fillTemplate values (Text.drop 2 after)
+      | otherwise = "{{" <> fillTemplate values (Text.drop 2 found)

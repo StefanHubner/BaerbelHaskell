@@ -2,10 +2,11 @@ module Baerbel.Core.Call
   ( CallRules(..), Models(..), IncomingRules(..), OutboundRules(..), CallTools(..), Call(..)
   , parseCallRules, accountCall, forParty, callTelephony, partyLanguage ) where
 
+import Baerbel.Core.AccountLog (LogWording)
 import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.Accounts (AccountConfig(..))
 import Baerbel.Core.AudioSocket (SocketRules)
-import Baerbel.Core.Config (Settings(..), booleanSetting, integerSetting, numericSetting, rule, setting, toolDefinitions)
+import Baerbel.Core.Config (booleanSetting, integerSetting, numericSetting, rule, ruleSection, setting, Settings(..), toolDefinitions)
 import Baerbel.Core.Error (orFailure, Result)
 import Baerbel.Core.HTTP (HttpPolicy)
 import Baerbel.Core.Live (LiveConfig(..), ToolLimits(..))
@@ -37,7 +38,7 @@ data CallRules = CallRules
   , integrationOrder :: [Text], callZone :: TZ, helpTexts :: Map Text Text, pauseSeconds :: Int
   , models :: Models, webSearch :: Bool, incomingRules :: IncomingRules, outboundRules :: OutboundRules, callTools :: CallTools
   , validator :: NumberValidator
-  , numberLanguages :: Map Text Text, callWordings :: Wordings }
+  , numberLanguages :: Map Text Text, callWordings :: Wordings, logWording :: LogWording }
 
 data Models = Models
   { apiKey :: Text, liveModel :: Text, chatModel :: Text, chatEffort :: Text, chatTier :: Text
@@ -69,7 +70,7 @@ parseCallRules settings = CallRules <$> live settings <*> pin <*> telephonyConfi
   <*> protocol "ownerAnnouncementMicros" <*> protocol "farewellMicros" <*> protocol "integrationOrder" <*> zone
   <*> rule settings "providers" "help" <*> rule settings "runtime" "native_pause_extra_seconds" <*> chosen
   <*> booleanSetting settings "PHONE_ASSISTANT_WEB_SEARCH" <*> incoming <*> outbound <*> pure tools <*> numberValidator settings
-  <*> rule settings "live" "number_languages" <*> wordings (settingsGlobal settings)
+  <*> rule settings "live" "number_languages" <*> wordings (settingsGlobal settings) <*> ruleSection settings "account_log"
   where
     protocol, screen, out :: FromJSON a => Text -> Result a
     protocol = rule settings "protocol"
