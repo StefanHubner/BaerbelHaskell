@@ -80,12 +80,17 @@ bind, advertised address, local network and handset ACL in the site YAML.
 Provision Bärbel's shared credentials and service separately. The
 Asterisk installer does not require a previous Bärbel dialplan.
 
+The database `baerbel` belongs to the service user's PostgreSQL role. Root
+gets its own role that works as the service's
+(`GRANT <service user> TO root; ALTER ROLE root SET role = <service user>`),
+so both connect with `dbname=baerbel` over the local socket.
+
 From the unpacked release on that server:
 
 ```sh
 sudo install -D -m 0600 config/asterisk.yaml /etc/phone-assistant/asterisk.yaml
 sudo bin/asteriskconfig install /etc/phone-assistant/asterisk.yaml \
-  "dbname=baerbel user=$SERVICE_USER" config/asterisk \
+  dbname=baerbel config/asterisk \
   "$(sudo mktemp -d /var/backups/baerbel-asterisk.XXXXXXXX)"
 ```
 

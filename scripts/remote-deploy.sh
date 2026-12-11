@@ -10,6 +10,8 @@ override=/etc/systemd/system/phone-assistant.service.d/zz-baerbel-haskell.conf
 global_config=/etc/phone-assistant/global.yaml
 pbx_config=/etc/phone-assistant/asterisk.yaml
 pbx_directory=/etc/asterisk
+# Root's own database role works as the service user's role, so root and the service share the tables.
+database='dbname=baerbel'
 
 prepare_release() {
   local digest release stage
@@ -46,13 +48,6 @@ require_idle() {
   [[ -z "$channels" ]] || { printf 'Asterisk has active calls; the service was not restarted.\n' >&2; return 1; }
 }
 
-# The service's database as its user; root reaches it through the server's peer map.
-database_info() {
-  local user
-  user=$(systemctl show "$service" --property=User --value) || return
-  printf 'dbname=baerbel user=%s' "$user"
-}
-
 install_unit() {
   local destination=$1 unit status=0
   unit=$(mktemp) || return
@@ -82,14 +77,13 @@ UNIT
 }
 
 activate_prepared() {
-  local release backup status installer database
+  local release backup status installer
   [[ -f "$global_config" && -f "$pbx_config" ]] || {
     printf 'The installed global and Asterisk configuration are required.\n' >&2
     return 1
   }
   release=$(readlink -e "$prefix/staged") || return
   installer="$release/bin/asteriskconfig"
-  database=$(database_info) || return
   require_idle || return
   backup=$(mktemp -d /var/backups/baerbel-asterisk.XXXXXXXX) || return
   cp -a "$global_config" "$override" "$backup/" || return
@@ -161,10 +155,9 @@ UNIT
 }
 
 install_account_routing() {
-  local source=$1 release backup result group database
+  local source=$1 release backup result group
   release=$(readlink -e "$prefix/staged") || return
   group=$(systemctl show "$service" --property=Group --value) || return
-  database=$(database_info) || return
   install_pbx_directories "$group" || return
   backup=$(mktemp -d /var/backups/baerbel-asterisk.XXXXXXXX) || return
   if ! stage_pbx_source "$source" "$backup"; then
