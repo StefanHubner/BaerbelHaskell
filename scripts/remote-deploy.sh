@@ -6,6 +6,8 @@ prefix=/home/stefan/apps/baerbel
 service=phone-assistant.service
 portal_service=baerbel-portal.service
 portal_unit="/etc/systemd/system/$portal_service"
+backup_timer=baerbel-backup.timer
+backup_unit=/etc/systemd/system/baerbel-backup
 override=/etc/systemd/system/phone-assistant.service.d/zz-baerbel-haskell.conf
 global_config=/etc/phone-assistant/global.yaml
 pbx_config=/etc/phone-assistant/asterisk.yaml
@@ -56,6 +58,36 @@ install_unit() {
   return "$status"
 }
 
+# A daily SQL dump of the database, kept in the service user's private state directory.
+install_backup() {
+  local release=$1 service_user=$2
+  install_unit "$backup_unit.service" <<UNIT || return
+[Unit]
+Description=Bärbel database backup
+
+[Service]
+Type=oneshot
+User=$service_user
+StateDirectory=phone-assistant/backups
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=$release/bin/backup-database.sh $database %S/phone-assistant/backups
+UNIT
+  install_unit "$backup_unit.timer" <<UNIT || return
+[Unit]
+Description=Daily Bärbel database backup
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+  systemctl daemon-reload || return
+  systemctl enable --now "$backup_timer"
+}
+
 activate_release() {
   local release service_user
   require_idle || return
@@ -71,7 +103,7 @@ WorkingDirectory=$release
 ExecStart=
 ExecStart=$release/bin/phone-assistant-server $global_config
 UNIT
-  systemctl daemon-reload || return
+  install_backup "$release" "$service_user" || return
   systemctl restart "$service" || return
   verify_service "$release/bin/phone-assistant-server"
 }

@@ -22,6 +22,7 @@ mkdir -p "$stage/baerbel/bin" "$stage/baerbel/config" "$stage/baerbel/native" "$
 install -m 0755 "$install_root/bin/phone-assistant-server" "$stage/baerbel/bin/"
 install -m 0755 "$install_root/bin/phone-assistant-gmail-auth" "$stage/baerbel/bin/"
 install -m 0755 "$install_root/bin/asteriskconfig" "$stage/baerbel/bin/"
+install -m 0755 scripts/backup-database.sh "$stage/baerbel/bin/"
 strip "$stage/baerbel/bin/phone-assistant-server" "$stage/baerbel/bin/phone-assistant-gmail-auth" "$stage/baerbel/bin/asteriskconfig"
 install -m 0644 config/global.yaml config/phone-numbers.json config/schema.sql "$stage/baerbel/config/"
 install -d "$stage/baerbel/config/instructions"

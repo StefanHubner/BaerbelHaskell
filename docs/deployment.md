@@ -52,6 +52,14 @@ the service user. The release reads user state from PostgreSQL.
 
 Activation applies the packaged dialplan and AMI templates from the private site YAML and PostgreSQL. It then writes `/etc/systemd/system/phone-assistant.service.d/zz-baerbel-haskell.conf`, reloads systemd and restarts the existing `phone-assistant.service`. The helper verifies both assistant and Asterisk are active, checks `/proc/MainPID/exe` against the installed executable, waits three seconds and verifies the same PID again. It also installs and starts `baerbel-portal.service` and checks the registration API over loopback.
 
+Activation also installs `baerbel-backup.timer`, which dumps the database to
+`/var/lib/phone-assistant/backups/baerbel-<date>.sql` every midnight and keeps two weeks.
+To restore one into an empty `baerbel` database, run as the service user:
+
+```sh
+psql -X -1 -v ON_ERROR_STOP=1 -d baerbel -f /var/lib/phone-assistant/backups/baerbel-<date>.sql
+```
+
 The provider and notification workers use the user database. See
 [migration.md](migration.md) for the record of real calls and production
 checks.
