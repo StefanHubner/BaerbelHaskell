@@ -3,7 +3,7 @@ module Baerbel.Runtime.Windguru (module Baerbel.Core.Windguru, windguru) where
 
 import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.Error ( Result, failure )
-import Baerbel.Core.HTTP ( Request(requestQuery, requestUrl) )
+import Baerbel.Core.HTTP (httpTimeoutSeconds, Request(requestQuery, requestUrl))
 import Baerbel.Core.ProviderConfig ( WindguruRules(..) )
 import Baerbel.Core.Windguru
 import Baerbel.Runtime.Cache ( memoize )
@@ -58,7 +58,7 @@ beforeDeadline (Deadline end) action = do
 -- The saved spots, each with every set model it offers, within one deadline that includes reading the saved entry.
 forecastSet :: WindguruRules -> TimedSend -> IO UTCTime -> LocalZone -> IO (Result Text) -> Window -> IO (Result Value)
 forecastSet rules send clock local readSaved window = runExceptT $ do
-  deadline <- lift (newDeadline (windguruHttpTimeout rules))
+  deadline <- lift (newDeadline (httpTimeoutSeconds (windguruHttp rules)))
   saved <- ExceptT (fromMaybe overdue <$> beforeDeadline deadline readSaved)
   spots <- except (parseSpots rules saved)
   ExceptT (loadSpots rules send clock local deadline window spots)
@@ -116,4 +116,4 @@ execute rules send clock local readSet name arguments _ = runExceptT (except (pa
       pure (toJSON (metadata rules local models found))
     bounded = within deadline micros
     deadline = failure "windguru_timeout"
-    micros = secondsToMicros (windguruHttpTimeout rules)
+    micros = secondsToMicros (httpTimeoutSeconds (windguruHttp rules))

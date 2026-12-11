@@ -3,6 +3,7 @@ module Baerbel.Runtime.MapsRoute (module Baerbel.Core.MapsRoute, route) where
 
 import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.Error ( Result )
+import Baerbel.Core.HTTP (HttpPolicy(..))
 import Baerbel.Core.JSON ( decodeValue )
 import Baerbel.Core.MapTypes ( Place )
 import Baerbel.Core.MapsRoute
@@ -26,7 +27,7 @@ route rules send elevation origin destination = runExceptT $ do
         TerrainSamples samples positions spacing -> survey value path samples positions spacing
     survey value path samples positions spacing = do
       let request = elevationRequest rules samples
-          durationMicros = secondsToMicros (routeElevationTimeout rules)
+          durationMicros = secondsToMicros (httpTimeoutSeconds (routeElevationHttp rules))
       response <- timeout durationMicros (requestJSON send request (decodeValue "invalid_elevation_response"))
       let ground = terrain rules path samples positions spacing response
       pure (finishRoute rules value ground)

@@ -3,7 +3,7 @@
 module Baerbel.Core.MapsRoute where
 
 import Baerbel.Core.Error ( Failure(..), Result, failure )
-import Baerbel.Core.HTTP ( Body(..), Request(..) )
+import Baerbel.Core.HTTP (Request(..), withHeader)
 import Baerbel.Core.JSON ( jsonOptions, camelOptions )
 import Baerbel.Core.MailContent ( htmlTextWith )
 import Baerbel.Core.MapTypes
@@ -12,8 +12,7 @@ import Baerbel.Core.MapTypes
       Point(..),
       point,
       placeWaypoint )
-import Baerbel.Core.Provider
-    ( firstOr, textParam, combine, referenceByteSize )
+import Baerbel.Core.Provider (combine, firstOr, get, post, referenceByteSize, textParam)
 import Baerbel.Core.ProviderConfig ( RouteRules(..) )
 import Control.Monad ( foldM )
 import Data.Aeson hiding (Result, pairs)
@@ -346,7 +345,7 @@ planTerrain rules path
     (samples, positions) = samplePath count points
 
 elevationRequest :: RouteRules -> [Point] -> Request
-elevationRequest rules samples = Request "GET" (routeElevationUrl rules) [] params EmptyBody (routeHttpBytes rules) (routeElevationTimeout rules)
+elevationRequest rules samples = get (routeElevationHttp rules) (routeElevationUrl rules) params
   where
     coordinate item = Text.pack (printf "%.6f,%.6f" (latitude item) (longitude item))
     locations = Text.intercalate "|" (map coordinate samples)
@@ -408,9 +407,8 @@ routeRequest rules origin destination = do
   validateWaypoint rules origin
   validateWaypoint rules destination
   let resource = RouteRequest (placeWaypoint origin) (placeWaypoint destination) "WALK" (routeLanguage rules) "METRIC" False "HIGH_QUALITY" "GEO_JSON_LINESTRING"
-      body = JsonBody (toJSON resource)
       fields = Text.encodeUtf8 (routeRouteFields rules)
-  Right (Request "POST" (routeRouteUrl rules) [("X-Goog-FieldMask", fields)] [] body (routeHttpBytes rules) (routeHttpTimeout rules))
+  Right (withHeader "X-Goog-FieldMask" fields (post (routeHttp rules) (routeRouteUrl rules) [] resource))
 
 finishRoute :: RouteRules -> RouteResult -> (Terrain, [DetailedStep]) -> Result Value
 finishRoute rules value (ground, steps) = toJSON <$> routeBudget rules result

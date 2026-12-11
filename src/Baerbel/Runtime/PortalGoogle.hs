@@ -89,8 +89,8 @@ startGoogle conf db origin session now name state verifier = runExceptT $ do
     oauth = portalGoogle conf
     authorization = googleAuthorization oauth
 
-finishGoogle :: IO RawSend -> PortalConfig -> Database -> Text -> WebSession -> Int -> ByteString -> Query -> IO (Result ())
-finishGoogle sender conf db origin session now path query = runExceptT $ do
+finishGoogle :: RawSend -> PortalConfig -> Database -> Text -> WebSession -> Int -> ByteString -> Query -> IO (Result ())
+finishGoogle send conf db origin session now path query = runExceptT $ do
   (user, _) <- ExceptT (enterpriseUserFor db session)
   PortalClient client expectedPath <- ExceptT (portalClient conf db origin)
   _ <- except (if path == expectedPath then Right () else Left (failure "oauth_invalid_callback"))
@@ -111,7 +111,6 @@ finishGoogle sender conf db origin session now path query = runExceptT $ do
     oauth = portalGoogle conf
     authorization = googleAuthorization oauth
     exchange client scopes request = do
-      send <- sender
       response <- send request
       clock <- getCurrentTime
       pure (exchangeCode authorization client scopes clock response)

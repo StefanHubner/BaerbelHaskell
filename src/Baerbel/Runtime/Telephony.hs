@@ -2,7 +2,7 @@
 {-# LANGUAGE TupleSections #-}
 module Baerbel.Runtime.Telephony
   ( TelephonyConfig(..), TelephonyRules(..), TelephonyMedia(..), OwnerControl(..), IncomingControl(..), IncomingEnd(..)
-  , Handoffs, newHandoffs, claimHandoff, openOwner, openIncoming, agiSession, routeHome, agiCommand, freshUUID
+  , Handoffs, newHandoffs, claimHandoff, openOwner, openIncoming, agiSession, routeHome, agiCommand
   ) where
 
 import Baerbel.Core.Concurrent (secondsToMicros)
@@ -51,23 +51,20 @@ import Control.Exception ( finally, onException )
 import Control.Monad ( when, unless, void )
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
-import Crypto.Random ( getRandomBytes )
 import Data.Aeson ( object, Value(String, Object), KeyValue((.=)) )
-import Data.ByteArray.Encoding ( Base(Base16), convertToBase )
 import Data.ByteString ( ByteString )
 import Data.Maybe ( fromMaybe, isNothing )
 import Data.Text ( Text )
-import Data.Text.Encoding ( decodeUtf8, decodeUtf8', encodeUtf8 )
+import Data.Text.Encoding (decodeUtf8', encodeUtf8)
 import Network.Socket ( Socket )
 import System.Timeout ( timeout )
 import qualified Data.ByteString as B
 import qualified Baerbel.Runtime.Effects as Effects
+import Baerbel.Runtime.Random (randomHex, randomUUID)
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.Map.Strict as M
 import qualified Network.Socket.ByteString as N
 import qualified Data.Text as T
-import qualified Data.UUID as UUID
-import qualified Data.UUID.V4 as UUID
 
 data TelephonyMedia = TelephonyMedia
   { announceRoute :: Route -> Maybe Text -> IO (Result Bool)
@@ -90,12 +87,6 @@ data OwnerRuntime = OwnerRuntime
   { ownerAMI :: AMI, ownerState :: MVar CallState, ownerEvents :: TChan ()
   , ownerLock :: MVar (), ownerConfig :: TelephonyConfig, ownerMedia :: TelephonyMedia
   , ownerReconnect :: IO (Result ()) }
-
-freshToken :: IO Text
-freshToken = render <$> (getRandomBytes 16 :: IO ByteString)
-  where
-    render :: ByteString -> Text
-    render = decodeUtf8 . convertToBase Base16
 
 bindOwner :: AMIRules -> AMI -> Text -> IO (Result Channel)
 bindOwner rules ami identifier = (>>= ownerChannel rules identifier) <$> statuses
@@ -173,8 +164,8 @@ executeOwner runtime pending validate name args requestId = withMVar (ownerLock 
 
 runDirect :: OwnerRuntime -> MVar (Maybe CallState) -> DirectMode -> Text -> DirectArgs -> Route -> IO (Result Value)
 runDirect runtime pending mode requestId args route = do
-  token <- freshToken
-  attempt <- freshUUID
+  token <- randomHex 16
+  attempt <- randomUUID
   now <- Effects.monotonicSeconds
   state <- currentState runtime pending
   let request = DialRequest requestId attempt (argumentToken args) route (argumentLabel args) (argumentConfirmed args) token now
@@ -347,13 +338,10 @@ data Handoffs = Handoffs TelephonyRules (MVar (M.Map Text PendingHandoff))
 newHandoffs :: TelephonyRules -> IO Handoffs
 newHandoffs rules = Handoffs rules <$> newMVar M.empty
 
-freshUUID :: IO Text
-freshUUID = UUID.toText <$> UUID.nextRandom
-
 prepareHandoff :: Handoffs -> Channel -> Text -> Text -> IO (Result Text)
 prepareHandoff (Handoffs rules pending) channel identifier text = do
   now <- Effects.monotonicSeconds
-  token <- freshUUID
+  token <- randomUUID
   stateMVar pending (insert now token)
   where
     insert :: Double -> Text -> M.Map Text PendingHandoff -> (M.Map Text PendingHandoff, Result Text)

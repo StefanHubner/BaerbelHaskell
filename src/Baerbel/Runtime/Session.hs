@@ -49,7 +49,6 @@ import Baerbel.Runtime.Telephony
       OwnerControl(..),
       Handoffs,
       claimHandoff,
-      freshUUID,
       openOwner )
 import Control.Concurrent ( threadDelay )
 import Control.Concurrent.Async ( race )
@@ -74,6 +73,7 @@ import qualified Baerbel.Runtime.Effects as Effects
 import qualified Baerbel.Runtime.Pin as Pin
 import qualified Data.Text as T
 import qualified Baerbel.Core.Tools as Tools
+import Baerbel.Runtime.Random (randomUUID)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 
@@ -334,7 +334,7 @@ summariseMeeting call extras = do
   heard <- readTVarIO (meeting extras)
   case (quiet && hasTurns heard, emailTask extras) of
     (True, Just queue) -> do
-      ident <- freshUUID
+      ident <- randomUUID
       queue ("meeting-" <> ident) (summaryRequest (callWording call) <> renderTurns 60000 heard)
     _ -> pure ()
 

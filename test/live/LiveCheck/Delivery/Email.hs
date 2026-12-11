@@ -11,7 +11,7 @@ import Baerbel.Core.ProviderConfig (GmailRules(..))
 import Baerbel.Core.Speech (audiblePCM)
 import Baerbel.Runtime.Encoder (encodeAudio)
 import Baerbel.Runtime.Gmail (decodeSummaryHeaders)
-import Baerbel.Runtime.HTTP (Send, requestJSON, newRawSender)
+import Baerbel.Runtime.HTTP (Send, requestJSON, newClient, rawSend)
 import Baerbel.Runtime.Ledger (Ledger, durable)
 import Baerbel.Runtime.NoteMail (noteSession)
 import Control.Exception (mask)
@@ -51,7 +51,7 @@ selfEmail speechRules settings sender = runExceptT $ do
 syntheticClip :: SpeechSettings -> Settings -> IO (Result ByteString)
 syntheticClip speechRules settings = runExceptT $ do
   rate <- except (rule settings "runtime" "input_rate" :: Result Int)
-  raw <- lift newRawSender
+  raw <- rawSend <$> lift newClient
   let text = "This is Bärbel's authorised Haskell voice note delivery check."
       speech = synthesise speechRules settings raw
   clip <- ExceptT (spoken settings speech text)

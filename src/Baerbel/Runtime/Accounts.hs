@@ -1,4 +1,4 @@
-module Baerbel.Runtime.Accounts (loadInstallation, installedAccounts, AccountIngress(..), accountIngress, issuePin, issueAccountPin, randomDigits, connectGoogle) where
+module Baerbel.Runtime.Accounts (loadInstallation, installedAccounts, AccountIngress(..), accountIngress, issuePin, issueAccountPin, connectGoogle) where
 
 import Baerbel.Core.Accounts
 import Baerbel.Core.Config (Global(..), Installation(..), Settings, User(..), resolveSettings)
@@ -9,9 +9,9 @@ import Baerbel.Runtime.AMI (AMI(..), connectAMI, field, incomingMatch, ownerMatc
 import Baerbel.Runtime.Config (loadGlobal)
 import Baerbel.Runtime.ConfigPaths (validatePaths)
 import Baerbel.Runtime.Effects (Run, withResult)
-import Baerbel.Runtime.HTTP (newRawSender)
+import Baerbel.Runtime.HTTP (RawSend, newClient, rawSend)
 import Baerbel.Core.Protocol (applyInstructions)
-import Baerbel.Core.SMS (Delivery(Sent, Uncertain), Gateway(..), PinSms(..), addressed, classify, pinSms, smsRequest)
+import Baerbel.Core.SMS (Delivery(Sent, Uncertain), Gateway(..), PinSms(..), addressed, pinSms)
 import Baerbel.Runtime.OAuth (loadCredentials)
 import Baerbel.Runtime.Store.Accounts (readAccounts, saveGoogleCredentials, updatePin)
 import Baerbel.Runtime.Store.Database (AccountStore(..), Database, withDatabase)
@@ -21,9 +21,9 @@ import Baerbel.Runtime.Telephony (agiCommand, agiSession, routeHome)
 import Baerbel.Core.Call (CallRules(..), accountCall, callTelephony)
 import Baerbel.Core.Routing (homeEnabled)
 import Baerbel.Core.Validation (validateSettings)
-import Control.Monad.Trans.Class (lift)
+import Baerbel.Runtime.Random (randomBytes, randomDigits)
+import Baerbel.Runtime.SMS (sendSms)
 import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
-import Crypto.Random (getRandomBytes)
 import qualified Data.ByteString as Bytes
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -124,19 +124,20 @@ withAccount globalPath ident action = loadInstallation globalPath select
     unknown = pure (Left (failure "unknown_account"))
 
 issuePin :: FilePath -> Text -> IO (Result ())
-issuePin globalPath ident = withAccount globalPath ident issue
-  where
-    issue store sub = runExceptT $ do
-      sms <- except (pinSms (subscriberSettings sub))
-      ExceptT (issueAccountPin store sms (accountPhone (subscriberAccount sub)))
+issuePin globalPath ident = do
+  client <- newClient
+  let issue store sub = runExceptT $ do
+        sms <- except (pinSms (subscriberSettings sub))
+        ExceptT (issueAccountPin (rawSend client) store sms (accountPhone (subscriberAccount sub)))
+  withAccount globalPath ident issue
 
-issueAccountPin :: AccountStore -> PinSms -> Text -> IO (Result ())
-issueAccountPin store sms phone = do
+issueAccountPin :: RawSend -> AccountStore -> PinSms -> Text -> IO (Result ())
+issueAccountPin deliver store sms phone = do
   digits <- randomDigits 4
-  salt <- getRandomBytes 16
+  salt <- randomBytes 16
   let encoded = encodePinHash salt digits
       save = updatePin store encoded
-  sendPin save sms phone digits
+  sendPin deliver save sms phone digits
 
 connectGoogle :: FilePath -> Text -> Text -> FilePath -> IO (Result ())
 connectGoogle globalPath ident service token = withAccount globalPath ident connect
@@ -146,24 +147,11 @@ connectGoogle globalPath ident service token = withAccount globalPath ident conn
       credentials <- ExceptT (loadCredentials rules required allowed token)
       ExceptT (saveGoogleCredentials store service credentials)
 
-randomDigits :: Int -> IO Bytes.ByteString
-randomDigits count = do
-  sample <- getRandomBytes count
-  let uniform = Bytes.map (\byte -> 48 + byte `mod` 10) (Bytes.filter (< 250) sample)
-      missing = count - Bytes.length uniform
-  case missing of
-    0 -> pure uniform
-    _ -> (uniform <>) <$> randomDigits missing
-
-sendPin :: IO (Result ()) -> PinSms -> Text -> Bytes.ByteString -> IO (Result ())
-sendPin save (PinSms sms wording) phone digits = deliver (gatewayRules sms)
+sendPin :: RawSend -> IO (Result ()) -> PinSms -> Text -> Bytes.ByteString -> IO (Result ())
+sendPin sender save (PinSms sms wording) phone digits = deliver (gatewayRules sms)
   where
     body = applyInstructions wording [("{{pin}}", Text.decodeUtf8 digits)]
-    deliver rules = runExceptT $ do
-      let message = smsRequest rules (addressed sms phone) body
-      sender <- lift newRawSender
-      result <- lift (sender message)
-      ExceptT (delivery (either (const Uncertain) (classify rules) result))
+    deliver rules = sendSms sender rules (addressed sms phone) body >>= delivery
     delivery result = case result of
       Sent -> save
       Uncertain -> pure (Left (Failure "pin_sms_uncertain" True))

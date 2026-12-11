@@ -1,13 +1,11 @@
 module Baerbel.Core.ProviderConfig where
 
+import Baerbel.Core.HTTP (HttpPolicy)
 import Baerbel.Core.JSON (jsonOptions)
 import Data.Aeson (FromJSON(..), genericParseJSON)
 import Data.Text (Text)
 import Data.Map.Strict (Map)
 import GHC.Generics (Generic)
-
-data HttpPolicy = HttpPolicy {httpResponseBytes :: Int, httpTimeoutSeconds :: Int} deriving (Generic)
-instance FromJSON HttpPolicy where parseJSON = genericParseJSON (jsonOptions 4)
 
 data GmailRules = GmailRules
   { gmailHttp :: HttpPolicy, gmailBase :: Text
@@ -100,8 +98,7 @@ data MapsRules = MapsRules
   , mapsCandidateLimit :: Int
   , mapsReferenceBytes :: Int
   , mapsReferenceLimit :: Int
-  , mapsHttpBytes :: Int
-  , mapsHttpTimeout :: Int
+  , mapsHttp :: HttpPolicy
   , mapsSearchFields :: Text
   , mapsDetailsFields :: Text
   , mapsApproximateTypes :: [Text]
@@ -118,9 +115,8 @@ data RouteRules = RouteRules
   { routeRouteUrl :: Text
   , routeElevationUrl :: Text
   , routeLanguage :: Text
-  , routeHttpBytes :: Int
-  , routeHttpTimeout :: Int
-  , routeElevationTimeout :: Int
+  , routeHttp :: HttpPolicy
+  , routeElevationHttp :: HttpPolicy
   , routeGeometryLimit :: Int
   , routeStepLimit :: Int
   , routeInstructionChars :: Int
@@ -150,8 +146,7 @@ data WindguruRules = WindguruRules
   , windguruMaximumSourceHours :: Double, windguruResolutionLimit :: Double, windguruStartChars :: Int
   , windguruProviderRows :: Int, windguruBaseUrl :: Text
   , windguruApiUrl :: Text
-  , windguruHttpBytes :: Int
-  , windguruHttpTimeout :: Int
+  , windguruHttp :: HttpPolicy
   , windguruUserAgent :: Text
   , windguruCacheEntries :: Int
   , windguruCacheSeconds :: Double

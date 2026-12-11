@@ -23,7 +23,7 @@ import Baerbel.Runtime.Directory (DirectoryRules, LookupCaller, greetingName, wi
 import Baerbel.Runtime.Error ( Result, failure )
 import Baerbel.Runtime.Gmail ( gmailSession )
 import Baerbel.Runtime.HTTP
-    ( Send, newSender, newSenderWith, authenticated )
+    ( Client, Send, authenticated, send, sendWith )
 import Baerbel.Runtime.Ledger
     ( Ledger, accountLedger, durable, lookupExisting )
 import Baerbel.Runtime.Maps ( maps )
@@ -73,9 +73,9 @@ scopedService :: Text -> [Value] -> IO Execute -> Factory
 scopedService name schemas prepare = Scoped (Service name schemas <$> prepare)
 type Accounts = Map Text Send
 
-withServices :: AccountStore -> ServiceRules -> AccountConfig -> (Services -> IO (Result a)) -> IO (Result a)
-withServices store rules account action = runExceptT $ do
-  sender <- lift (newSenderWith (mutationPolicy (httpMutations rules)))
+withServices :: Client -> AccountStore -> ServiceRules -> AccountConfig -> (Services -> IO (Result a)) -> IO (Result a)
+withServices client store rules account action = runExceptT $ do
+  let sender = sendWith (mutationPolicy (httpMutations rules)) client
   prepared <- ExceptT (prepareAccounts store rules account sender)
   ExceptT (bindGoogle store rules account sender action prepared)
 
@@ -173,17 +173,17 @@ contactServices rules store sender = [scopedService "contacts" schemas open]
 noContacts :: ContactSearch
 noContacts _ = pure (Right (SearchResult "ok" "address_book" [] 0 False False "account" True))
 
-emailContactSearch :: ServiceRules -> AccountStore -> Text -> IO (Result SearchResult)
-emailContactSearch rules store name = runExceptT $ do
+emailContactSearch :: ServiceRules -> Client -> AccountStore -> Text -> IO (Result SearchResult)
+emailContactSearch rules client store name = runExceptT $ do
   search <- except (prepareSearch contacts query)
   ExceptT (preferLocal contacts store fallback search)
   where
     contacts = toolsetRules (contactsToolset rules)
     query = Query name (contactsSearchLimit contacts)
+    plain = send client
     fallback search = runExceptT $ do
-      sender <- lift newSender
       spec <- except (googleAccount "contacts")
-      account <- ExceptT (prepareAccount store rules sender spec)
+      account <- ExceptT (prepareAccount store rules plain spec)
       ExceptT (cloud search account)
     cloud search Nothing = noContacts search
     cloud search (Just (_, sender)) = do
@@ -239,9 +239,8 @@ accountProfile scoped rules = fmap (store <$) (profileRead store)
 profileContext :: ServiceRules -> ProfileStore -> IO (Result Text)
 profileContext rules store = Right . renderProfileContext (toolsetRules (profileToolset rules)) (profilePrefix rules) <$> profileRead store
 
-checkServices :: AccountStore -> ServiceRules -> AccountConfig -> IO (Result ())
-checkServices store rules account = do
-  sender <- newSender
-  accountsResult <- prepareAccounts store rules account sender
+checkServices :: Client -> AccountStore -> ServiceRules -> AccountConfig -> IO (Result ())
+checkServices client store rules account = do
+  accountsResult <- prepareAccounts store rules account (send client)
   profileResult <- accountProfile store rules
   pure (void accountsResult <* profileResult)

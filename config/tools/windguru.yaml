@@ -100,8 +100,9 @@ providers:
   windguru:
     base_url: https://www.windguru.cz/
     api_url: https://www.windguru.cz/int/iapi.php
-    http_bytes: 1048576
-    http_timeout: 20
+    http:
+      response_bytes: 1048576
+      timeout_seconds: 20
     user_agent: phone-assistant/0.1 (public forecast lookup)
     cache_entries: 40
     cache_seconds: 300.0

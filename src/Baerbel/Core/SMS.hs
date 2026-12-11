@@ -2,7 +2,7 @@ module Baerbel.Core.SMS where
 
 import Baerbel.Core.Config ( Settings, requiredSetting, rule )
 import Baerbel.Core.Error ( Result, failure )
-import Baerbel.Core.HTTP ( Request(..), Body(..), Response(..) )
+import Baerbel.Core.HTTP (Body(..), HttpPolicy, httpRequest, Request(..), Response(..))
 import Baerbel.Core.JSON ( jsonOptions )
 import Data.Aeson
     ( FromJSON(..),
@@ -23,7 +23,7 @@ import qualified Data.Text.Encoding as Text ( encodeUtf8 )
 
 data SMSRules = SMSRules
   { smsEndpoint :: Text, smsMaximumParts :: Int, smsMaximumUnits :: Int
-  , smsMaximumResponse :: Int, smsTimeoutSeconds :: Int, smsTruncatedMarker :: Text
+  , smsHttp :: HttpPolicy, smsTruncatedMarker :: Text
   , smsRejectedStatuses :: [Int] } deriving (Eq, Show, Generic)
 instance FromJSON SMSRules where parseJSON = genericParseJSON (jsonOptions 3)
 data SMSCredentials = SMSCredentials
@@ -110,8 +110,7 @@ resumeReservation _ ((status, _, _) : _) = Just (parseDelivery status)
 resumeReservation _ [] = Just Uncertain
 
 smsRequest :: SMSRules -> SMSCredentials -> Text -> Request
-smsRequest rules credentials body = Request "POST" (smsEndpoint rules) [] [] (FormBody form)
-  (smsMaximumResponse rules) (smsTimeoutSeconds rules)
+smsRequest rules credentials body = httpRequest (smsHttp rules) "POST" (smsEndpoint rules) (FormBody form)
   where
     form = map (second Text.encodeUtf8)
       [("username", smsUsername credentials), ("password", smsPassword credentials)

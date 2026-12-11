@@ -1,6 +1,6 @@
 
 module Baerbel.Runtime.HTTP
-  ( module Core, Send, RawSend, newSender, newSenderWith, newRawSender, send, rawSend, authenticated, requestJSON ) where
+  ( module Core, Client, Send, RawSend, newClient, send, sendWith, rawSend, authenticated, requestJSON ) where
 
 import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.Error ( Failure(..), Result, failure )
@@ -16,6 +16,9 @@ import Baerbel.Core.HTTP as Core
     ( Response(..),
       Request(..),
       Body(..),
+      Auth(..),
+      Credentials(..),
+      authorize,
       responseStatusResult,
       decodeBody,
       jsonObject )
@@ -41,7 +44,6 @@ import qualified Network.HTTP.Client as HTTP
       RequestBody(RequestBodyLBS),
       Response(responseHeaders, responseBody, responseStatus) )
 import qualified Data.Text as Text ( unpack )
-import qualified Data.Text.Encoding as Text ( encodeUtf8 )
 
 type RawSend = Request -> IO (Result Response)
 type Send = Request -> IO (Result Value)
@@ -49,27 +51,21 @@ type Send = Request -> IO (Result Value)
 requestJSON :: Send -> Request -> (Value -> Result a) -> IO (Result a)
 requestJSON sender request parse = (>>= parse) <$> sender request
 
-newSender :: IO Send
-newSender = newSenderWith (const Nothing)
+-- One client per process, made at startup; every request shares its connections.
+type Client = HTTP.Manager
 
-newSenderWith :: (Request -> Maybe (Int -> Bool)) -> IO Send
-newSenderWith mutation = sendWith mutation <$> newTransportManager
-
-newRawSender :: IO RawSend
-newRawSender = rawSend <$> newTransportManager
-
-newTransportManager :: IO HTTP.Manager
-newTransportManager = HTTP.newManager configured
+newClient :: IO Client
+newClient = HTTP.newManager configured
   where
     direct :: HTTP.ManagerSettings
     direct = HTTP.managerSetProxy HTTP.noProxy tlsManagerSettings
     configured :: HTTP.ManagerSettings
     configured = direct {HTTP.managerRetryableException = const False}
 
-send :: HTTP.Manager -> Send
+send :: Client -> Send
 send = sendWith (const Nothing)
 
-sendWith :: (Request -> Maybe (Int -> Bool)) -> HTTP.Manager -> Send
+sendWith :: (Request -> Maybe (Int -> Bool)) -> Client -> Send
 sendWith mutation manager spec = withResponse uncertain manager spec consumeJSON
   where
   policy = mutation spec
@@ -80,12 +76,12 @@ sendWith mutation manager spec = withResponse uncertain manager spec consumeJSON
     except (first mark (decodeBody body))
   mark err = err {failureUncertain = uncertain}
 
-rawSend :: HTTP.Manager -> RawSend
+rawSend :: Client -> RawSend
 rawSend manager spec = withResponse True manager spec readRaw
   where
   readRaw response = readResponse response <$> readBounded (requestLimit spec) (HTTP.responseBody response)
 
-withResponse :: Bool -> HTTP.Manager -> Request -> (HTTP.Response HTTP.BodyReader -> IO (Result a)) -> IO (Result a)
+withResponse :: Bool -> Client -> Request -> (HTTP.Response HTTP.BodyReader -> IO (Result a)) -> IO (Result a)
 withResponse uncertain manager spec consumeResponse = runExceptT (except (prepare spec) >>= ExceptT . exchange)
   where
   exchange request = do
@@ -144,7 +140,6 @@ readBounded limit reader = collect limit []
         collect left (chunk : chunks)
 
 authenticated :: IO (Result Text) -> (Request -> IO (Result a)) -> Request -> IO (Result a)
-authenticated token base request = runExceptT (ExceptT token >>= ExceptT . base . authorize)
-  where
-  authorize value = request
-    { requestHeaders = ("Authorization", "Bearer " <> Text.encodeUtf8 value) : requestHeaders request }
+authenticated token base request = runExceptT $ do
+  value <- ExceptT token
+  ExceptT (base (authorize (Bearer value) request))

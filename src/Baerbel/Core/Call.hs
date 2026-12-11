@@ -7,6 +7,7 @@ import Baerbel.Core.Accounts (AccountConfig(..))
 import Baerbel.Core.AudioSocket (SocketRules)
 import Baerbel.Core.Config (Settings(..), booleanSetting, integerSetting, numericSetting, rule, setting, toolDefinitions)
 import Baerbel.Core.Error (orFailure, Result)
+import Baerbel.Core.HTTP (HttpPolicy)
 import Baerbel.Core.Live (LiveConfig(..), ToolLimits(..))
 import Baerbel.Core.NoteRuntime (NoteObserverConfig)
 import Baerbel.Core.PhoneNumber (numberValidator)
@@ -40,7 +41,7 @@ data CallRules = CallRules
 
 data Models = Models
   { apiKey :: Text, liveModel :: Text, chatModel :: Text, chatEffort :: Text, chatTier :: Text
-  , liveTokens :: Int, chatTokens :: Int, responsesUrl :: Text }
+  , liveTokens :: Int, chatTokens :: Int, responsesUrl :: Text, responsesHttp :: HttpPolicy, followHttp :: HttpPolicy }
 
 -- Screening timings and token limits.
 data IncomingRules = IncomingRules
@@ -81,7 +82,7 @@ parseCallRules settings = CallRules <$> live settings <*> pin <*> telephonyConfi
     chosen = Models (setting settings "OPENAI_API_KEY") (setting settings "OPENAI_LIVE_MODEL") (setting settings "OPENAI_CHAT_MODEL")
       (setting settings "OPENAI_CHAT_REASONING_EFFORT") (setting settings "OPENAI_CHAT_SERVICE_TIER")
       <$> integerSetting settings "OPENAI_LIVE_MAX_OUTPUT_TOKENS" <*> integerSetting settings "OPENAI_CHAT_MAX_OUTPUT_TOKENS"
-      <*> rule settings "runtime" "responses_url"
+      <*> rule settings "runtime" "responses_url" <*> rule settings "runtime" "responses_http" <*> rule settings "runtime" "follow_http"
     incoming = IncomingRules <$> screen "ANNOUNCEMENT_TIMEOUT" <*> screen "lookupMicros" <*> screen "messageWaitMicros"
       <*> screen "reserveMicros" <*> screen "screeningMicros" <*> screen "messageTokenLimit" <*> screen "screenTokenLimit"
       <*> screen "workflowSeconds"

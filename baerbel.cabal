@@ -209,6 +209,7 @@ library
       Baerbel.Runtime.PortalGoogle
       Baerbel.Runtime.Profile
       Baerbel.Runtime.Provider
+      Baerbel.Runtime.Random
       Baerbel.Runtime.Recording
       Baerbel.Runtime.Ringback
       Baerbel.Runtime.Server

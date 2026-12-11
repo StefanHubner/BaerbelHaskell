@@ -4,7 +4,7 @@ import Baerbel.Runtime.CLI (runProgram, rejected)
 import Baerbel.Runtime.Authorize
 import Baerbel.Core.Config (Global, User(..), Settings, resolveSettings, rule)
 import Baerbel.Runtime.Error (Result, ioResult)
-import Baerbel.Runtime.HTTP (newRawSender)
+import Baerbel.Runtime.HTTP (newClient, rawSend)
 import Baerbel.Runtime.Config (readGlobal)
 import Control.Monad (void)
 import Control.Monad.Trans.Class (lift)
@@ -46,7 +46,7 @@ configure :: [String] -> (AuthorizationRules, ScopeGroups) -> IO (Result ())
 configure arguments (rules, groups) = runExceptT $ do
   options <- except (parseOptions rules arguments)
   client <- ExceptT (readClient rules (authClientFile options))
-  sender <- lift newRawSender
+  sender <- rawSend <$> lift newClient
   let effects = AuthorizationEffects sender Text.putStrLn openBrowser getCurrentTime
   ExceptT (authorize rules groups options client effects)
 

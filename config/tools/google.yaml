@@ -348,8 +348,9 @@ providers:
     candidate_limit: 5
     reference_bytes: 12
     reference_limit: 100
-    http_bytes: 2097152
-    http_timeout: 20
+    http:
+      response_bytes: 2097152
+      timeout_seconds: 20
     search_fields: places.id,places.displayName,places.formattedAddress,places.location,places.types,nextPageToken
     details_fields: id,displayName,formattedAddress,businessStatus,timeZone.id,utcOffsetMinutes,currentOpeningHours,regularOpeningHours,internationalPhoneNumber
     approximate_types:
@@ -400,9 +401,12 @@ providers:
     route_url: https://routes.googleapis.com/directions/v2:computeRoutes
     elevation_url: https://maps.googleapis.com/maps/api/elevation/json
     language: en-GB
-    http_bytes: 2097152
-    http_timeout: 20
-    elevation_timeout: 5
+    http:
+      response_bytes: 2097152
+      timeout_seconds: 20
+    elevation_http:
+      response_bytes: 2097152
+      timeout_seconds: 5
     geometry_limit: 12000
     step_limit: 80
     instruction_chars: 1200

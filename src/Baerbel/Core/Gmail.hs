@@ -363,7 +363,10 @@ sendRequest rules thread bytes = post (gmailHttp rules) url [] resource
   where
     encoded = Text.decodeUtf8 (URL64.encode bytes)
     resource = SendResource encoded thread
-    url = gmailBase rules <> "/messages/send"
+    url = sendUrl rules
+
+sendUrl :: GmailRules -> Text
+sendUrl rules = gmailBase rules <> "/messages/send"
 
 sendReceipt :: [Text] -> Value -> Result Value
 sendReceipt recipients value = either unknown receipt (decodeValue "gmail_send_response_missing_receipt" value)

@@ -1,9 +1,9 @@
 module LiveCheck.Delivery.Common (withGoogle, withReceiptLedger, freshId) where
 
-import Baerbel.Core.Config (Settings, rule)
+import Baerbel.Core.Config (Settings)
 import Baerbel.Core.Error (Result)
-import Baerbel.Core.Services (AccountSpec, mutationPolicy)
-import Baerbel.Runtime.HTTP (Send, RawSend, authenticated, newRawSender, newSenderWith)
+import Baerbel.Core.Services (AccountSpec, mutationPolicy, serviceRules, ServiceRules(..))
+import Baerbel.Runtime.HTTP (Send, RawSend, authenticated, newClient, rawSend, sendWith)
 import Baerbel.Runtime.Ledger (Ledger, accountLedger)
 import Control.Monad (void)
 import Control.Monad.Trans.Class (lift)
@@ -19,9 +19,10 @@ withGoogle :: Settings -> Send -> AccountSpec -> (Send -> RawSend -> IO (Result 
 withGoogle settings sender account action = runExceptT $ do
   source <- ExceptT (googleToken settings sender account)
   void (ExceptT source)
-  mutations <- except (rule settings "http" "mutations")
-  json <- lift (newSenderWith (mutationPolicy mutations))
-  raw <- lift newRawSender
+  mutations <- except (httpMutations <$> serviceRules settings)
+  client <- lift newClient
+  let json = sendWith (mutationPolicy mutations) client
+      raw = rawSend client
   ExceptT (action (authenticated source json) (authenticated source raw))
 
 withReceiptLedger :: (Ledger -> IO (Result a)) -> IO (Result a)

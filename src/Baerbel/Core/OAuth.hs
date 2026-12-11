@@ -1,7 +1,7 @@
 module Baerbel.Core.OAuth where
 
 import Baerbel.Core.Error ( Failure(..), Result, failure )
-import Baerbel.Core.HTTP ( Body(..), Request(..) )
+import Baerbel.Core.HTTP (Body(..), HttpPolicy, httpRequest, Request(..))
 import Baerbel.Core.JSON ( decodeValue, jsonOptions )
 import Control.Applicative ( (<|>) )
 import Data.Aeson
@@ -26,7 +26,7 @@ data Credentials = Credentials
 
 data OAuthRules = OAuthRules
   { oauthEndpoint :: Text, oauthCredentialBytes :: Int, oauthFieldChars :: Int
-  , oauthTokenChars :: Int, oauthResponseBytes :: Int, oauthTimeoutSeconds :: Int
+  , oauthTokenChars :: Int, oauthHttp :: HttpPolicy
   , oauthCacheSeconds :: Int, oauthRefreshSkewSeconds :: Int }
   deriving (Eq, Show, Generic)
 instance FromJSON OAuthRules where parseJSON = genericParseJSON (jsonOptions 5)
@@ -88,7 +88,7 @@ storeToken _ previous (Left problem) = (previous, Left problem {failureUncertain
 storeToken now _ (Right (value, lifetime)) = (Just (value, now + fromIntegral lifetime), Right value)
 
 refreshRequest :: OAuthRules -> Credentials -> Request
-refreshRequest rules credentials = Request "POST" (oauthEndpoint rules) [] [] body (oauthResponseBytes rules) (oauthTimeoutSeconds rules)
+refreshRequest rules credentials = httpRequest (oauthHttp rules) "POST" (oauthEndpoint rules) body
   where
     bytes :: Text -> BS.ByteString
     bytes = Text.encodeUtf8

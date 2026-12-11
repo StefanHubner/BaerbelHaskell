@@ -15,7 +15,6 @@ import Control.Concurrent.STM
 import Control.Exception
     ( bracket, bracketOnError, try, IOException )
 import Control.Monad ( (>=>), void, unless )
-import Crypto.Random ( getRandomBytes )
 import Data.Bits ( (.&.) )
 import Data.Maybe ( fromMaybe )
 import Data.Text ( Text )
@@ -76,14 +75,13 @@ import Baerbel.Core.Authorize as Core
       consentResult,
       defaultTokenPath,
       parseOptions )
+import Baerbel.Runtime.Random (randomBase64)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import qualified Data.ByteString.Lazy as BL ( fromStrict )
-import qualified Data.ByteString as BS ( ByteString, readFile )
-import qualified Data.ByteString.Base64.URL as Base64
-    ( encodeUnpadded )
+import qualified Data.ByteString as BS (readFile)
 import qualified Data.Text as T ( replace, pack )
-import qualified Data.Text.Encoding as T ( decodeUtf8, encodeUtf8 )
+import qualified Data.Text.Encoding as T (encodeUtf8)
 import qualified Network.Wai as Wai
     ( responseLBS,
       Application,
@@ -105,9 +103,6 @@ readClient rules path = do
   let readBytes = ioResult "authorization_client_unreadable" (BS.readFile expanded)
       decode = decodeBytes "authorization_client_invalid" >=> clientDocument rules
   (>>= decode) <$> readBytes
-
-randomText :: Int -> IO Text
-randomText count = T.decodeUtf8 . Base64.encodeUnpadded <$> (getRandomBytes count :: IO BS.ByteString)
 
 callbackApplication :: AuthorizationRules -> Text -> TMVar (Result Text) -> Wai.Application
 callbackApplication rules state selected request respond = do
@@ -169,8 +164,8 @@ authorize rules groups options client effects = runExceptT $ do
 
 startAuthorization :: AuthorizationRules -> ScopeGroups -> AuthorizationOptions -> DesktopClient -> AuthorizationEffects -> [Text] -> FilePath -> IO (Result ())
 startAuthorization rules groups options client effects scopes tokenPath = do
-  verifier <- randomText 64
-  state <- randomText 32
+  verifier <- randomBase64 64
+  state <- randomBase64 32
   let run = consent rules groups options client effects scopes tokenPath verifier state
   attempt "authorization_callback_unavailable" (bracket (openCallback (authPort options)) close run)
 

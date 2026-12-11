@@ -5,7 +5,7 @@ module Baerbel.Core.Maps where
 
 import Baerbel.Core.Cache ( insertBounded )
 import Baerbel.Core.Error (failure, orFailure, Result)
-import Baerbel.Core.HTTP ( Request(..), Body(..) )
+import Baerbel.Core.HTTP (Request(..), withHeader)
 import Baerbel.Core.JSON
     ( argumentOptions, camelOptions, jsonOptions, decodeValue )
 import Baerbel.Core.MapTypes
@@ -15,8 +15,7 @@ import Baerbel.Core.MapTypes
       point )
 import Baerbel.Core.OpeningHours
     ( Hours, openingHours, hoursAvailable )
-import Baerbel.Core.Provider
-    ( Nullable(Nullable), textParam, truthy )
+import Baerbel.Core.Provider (get, Nullable(Nullable), post, textParam, truthy)
 import Baerbel.Core.ProviderConfig
     ( MapsRules(mapsAreaLimit, mapsGeocodeRegion, mapsGeocodeUrl,
                 mapsBiasRadius, mapsApproximateTypes, mapsPrecisions,
@@ -24,7 +23,7 @@ import Baerbel.Core.ProviderConfig
                 mapsLocationPrompt, mapsQueryChars, mapsAreaChars,
                 mapsSearchFields, mapsPlacesUrl, mapsCandidateLimit,
                 mapsDetailsUrl, mapsDetailsFields, mapsLanguage, mapsPlacesRegion,
-                mapsHttpBytes, mapsHttpTimeout, mapsNameChars, mapsAddressChars,
+                mapsHttp, mapsNameChars, mapsAddressChars,
                 mapsPhoneChars, mapsBusinessStatuses, mapsZoneChars,
                 mapsOffsetLimit, mapsApiStatuses, mapsReferenceLimit) )
 import Baerbel.Core.TimeFormat ( isoUtc )
@@ -118,7 +117,7 @@ data NeedsContext = NeedsContext
 instance ToJSON NeedsContext where toJSON = genericToJSON ((jsonOptions 7) {omitNothingFields = True})
 
 geocodeRequest :: MapsRules -> Text -> Request
-geocodeRequest rules query = Request "GET" (mapsGeocodeUrl rules) [] params EmptyBody (mapsHttpBytes rules) (mapsHttpTimeout rules)
+geocodeRequest rules query = get (mapsHttp rules) (mapsGeocodeUrl rules) params
   where
     params = [textParam "address" query, textParam "language" (mapsLanguage rules), textParam "region" (mapsGeocodeRegion rules)]
 
@@ -214,10 +213,9 @@ planFind rules args
     invalid text cap = Text.null (Text.strip text) || Text.length text > cap || Text.any (\char -> char < ' ' || char == '\DEL') text
 
 searchRequest :: MapsRules -> Text -> Geocode -> Request
-searchRequest rules query area = Request "POST" (mapsPlacesUrl rules) [("X-Goog-FieldMask", fields)] [] body (mapsHttpBytes rules) (mapsHttpTimeout rules)
+searchRequest rules query area = withHeader "X-Goog-FieldMask" fields (post (mapsHttp rules) (mapsPlacesUrl rules) [] resource)
   where
     resource = SearchRequest query (mapsLanguage rules) (mapsPlacesRegion rules) (mapsCandidateLimit rules) (areaBias rules area)
-    body = JsonBody (toJSON resource)
     fields = Text.encodeUtf8 (mapsSearchFields rules)
 
 placeCandidates :: MapsRules -> (Text -> Text) -> PlacePage -> Result (Maybe (Bool, [(Place, Candidate)]))
@@ -242,7 +240,7 @@ findResult rules redact area more candidates = FindResult "ok" candidates count 
 
 
 detailsRequest :: MapsRules -> Place -> Request
-detailsRequest rules place = Request "GET" url [("X-Goog-FieldMask", fields)] params EmptyBody (mapsHttpBytes rules) (mapsHttpTimeout rules)
+detailsRequest rules place = withHeader "X-Goog-FieldMask" fields (get (mapsHttp rules) url params)
   where
     encoded = Text.decodeUtf8 (urlEncode True (Text.encodeUtf8 (placeId place)))
     url = mapsDetailsUrl rules <> encoded

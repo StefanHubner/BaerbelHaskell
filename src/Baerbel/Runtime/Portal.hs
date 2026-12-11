@@ -12,11 +12,11 @@ import Baerbel.Core.Revolut (Revolut, webhookSubscription)
 import Baerbel.Core.Routing (normalizeDestination)
 import Baerbel.Core.PortalConfig
 import Baerbel.Core.Protocol (applyInstructions)
-import Baerbel.Core.SMS (Delivery(..), Gateway(..), addressed, classify, deliveryText, smsRequest)
-import Baerbel.Runtime.Accounts (issueAccountPin, randomDigits)
+import Baerbel.Core.SMS (Delivery(..), Gateway(..), addressed, deliveryText)
+import Baerbel.Runtime.Accounts (issueAccountPin)
 import Baerbel.Runtime.Store.AddressBook (deleteContact, listContacts, saveContacts)
 import Baerbel.Runtime.Error (ioResult)
-import Baerbel.Runtime.HTTP (RawSend, newRawSender)
+import Baerbel.Runtime.HTTP (RawSend, newClient, rawSend)
 import Baerbel.Runtime.Logging (Report, withLogging)
 import Baerbel.Runtime.Payments (closeAccount, paymentProgress, settleSubscription, startCheckout)
 import Baerbel.Runtime.PortalGoogle
@@ -30,14 +30,14 @@ import Baerbel.Core.Usage (isAdmin)
 import Baerbel.Runtime.Store.Accounts (removeGoogleConnection, googleCredentials)
 import Baerbel.Core.Services (googleAccount, googleRequirements)
 import Baerbel.Core.OAuth (checkCredentials)
+import Baerbel.Runtime.Random (randomDigits, randomHex)
+import Baerbel.Runtime.SMS (sendSms)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Control.Monad (forever, join, unless, when, (>=>))
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
-import Crypto.Random (getRandomBytes)
 import Data.Aeson (FromJSON(..), ToJSON, Value, encode, object, toJSON, withObject, (.:), (.=))
-import Data.ByteArray.Encoding (Base(Base16), convertToBase)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as L
@@ -56,7 +56,7 @@ import System.FilePath ((</>), takeExtension)
 
 data Portal = Portal
   { setup :: PortalConfig, database :: Database, frontend :: FilePath
-  , portalReport :: Report, portalEmail :: Draft -> IO (Result ()) }
+  , portalReport :: Report, portalEmail :: Draft -> IO (Result ()), portalSend :: RawSend }
 
 origin :: Portal -> Text
 origin = portalOrigin . setup
@@ -93,14 +93,15 @@ runPortal :: Settings -> Database -> FilePath -> IO (Result ())
 runPortal config db files = runExceptT $ do
   parsed <- except (parsePortal config)
   ExceptT (privateFile (portalTrace parsed))
-  ExceptT (withLogging (Just (portalTrace parsed)) (start parsed))
+  deliver <- rawSend <$> lift newClient
+  ExceptT (withLogging (Just (portalTrace parsed)) (start deliver parsed))
   where
-    start parsed report = do
+    start deliver parsed report = do
       result <- runExceptT (ExceptT (initializePortal db) >> ExceptT (withAsync (mailWorker portal) (const http)))
       either (\err -> report "portal_stopped" ["outcome" .= failureCode err]) (const (pure ())) result
       pure result
       where
-        portal = Portal parsed db files report (sendEmail (portalMailer parsed))
+        portal = Portal parsed db files report (sendEmail deliver (portalMailer parsed)) deliver
         port = portalPort parsed
         http = ioResult "portal_listener_unavailable" (Warp.runSettings listener (application portal))
         ready = do
@@ -111,8 +112,8 @@ runPortal config db files = runExceptT $ do
 application :: Portal -> W.Application
 application portal req respond = do
   now <- floor <$> getPOSIXTime
-  token <- maybe (randomToken 32) pure (requestCookie "baerbel-flow" req)
-  ref <- randomToken 8
+  token <- maybe (randomHex 32) pure (requestCookie "baerbel-flow" req)
+  ref <- randomHex 8
   let browser = Browser token session now requester ref
   route portal req browser >>= respond
   where
@@ -212,7 +213,7 @@ route portal req browser = case (W.requestMethod req, W.pathInfo req) of
 
 startRegistration :: Portal -> Browser -> Signup -> IO Reply
 startRegistration portal browser fields = do
-  ident <- randomToken 16
+  ident <- randomHex 16
   let checked = do
         reg <- validateSignup countries (portalValidator conf) ident fields
         prefix <- proPrefix countries (portalOffered conf) (registrationPlan reg) fields
@@ -246,7 +247,7 @@ startSignIn portal browser input = either (pure . problem) send checked
     checked = validateMobile (portalCountries conf) (portalValidator conf) input
     conf = setup portal
     send phone = do
-      ident <- randomToken 16
+      ident <- randomHex 16
       let result = object ["id" .= ident]
       requestCode portal browser ByText "signin" ident phone Nothing result
 
@@ -269,7 +270,7 @@ requestCode portal browser channel kind ident phone signup payload = do
     medium | byCall = "call"
            | otherwise = "text"
     notify code = do
-      delivered <- if byCall then callCode (portalTelephony (setup portal)) (portalCodeRing (setup portal)) phone code else deliverCode (setup portal) phone code
+      delivered <- if byCall then callCode (portalTelephony (setup portal)) (portalCodeRing (setup portal)) phone code else deliverCode portal phone code
       let outcome = either failureCode deliveryText delivered
       portalReport portal (if byCall then "portal_code_call" else "portal_sms") ["request_id" .= browserTrace browser, "flow" .= kind, "outcome" .= outcome]
       pure (if kind == "signin" then Right () else delivered >>= accepted)
@@ -277,12 +278,10 @@ requestCode portal browser channel kind ident phone signup payload = do
     accepted _ = Right ()
     response = json status202 [cookie portal "baerbel-flow" (browserToken browser) (limitSessionSeconds (limits portal))] payload
 
-deliverCode :: PortalConfig -> Text -> Text -> IO (Result Delivery)
-deliverCode conf phone code = do
-  sender <- newRawSender
-  response <- sender (smsRequest rules (addressed sms phone) message)
-  pure (Right (either (const Uncertain) (classify rules) response))
+deliverCode :: Portal -> Text -> Text -> IO (Result Delivery)
+deliverCode portal phone code = Right <$> sendSms (portalSend portal) rules (addressed sms phone) message
   where
+    conf = setup portal
     sms = portalGateway conf
     rules = gatewayRules sms
     message = applyInstructions (portalCodeText conf) [("{{code}}", code)]
@@ -291,7 +290,7 @@ verify :: Portal -> Browser -> Text -> Text -> Code -> IO Reply
 verify portal browser kind ident (Code code)
   | not (validCode 6 code) = pure (problem (failure "verification_invalid"))
   | otherwise = do
-      token <- randomToken 32
+      token <- randomHex 32
       result <- verifyCode (database portal) policy (newAttempt browser kind ident code) token
       reply (response token) result
   where
@@ -392,7 +391,7 @@ startPhoneChallenge portal browser session input = runExceptT send >>= reply (co
       phone <- except (validateMobile (portalCountries conf) (portalValidator conf) input)
       code <- T.decodeUtf8 <$> lift (randomDigits 6)
       ExceptT (reservePhoneCode (database portal) (limits portal) session (browserNow browser) phone (codeDigest (sessionKey session) code))
-      delivered <- ExceptT (deliverCode conf phone code)
+      delivered <- ExceptT (deliverCode portal phone code)
       except (if delivered == Failed then Left (failure "sms_unavailable") else Right ())
     conf = setup portal
     accepted = json status202 [] (object [])
@@ -433,9 +432,7 @@ saveChoice portal session name problemCode allowed choice
 
 -- Card payments need the Revolut settings and an HTTP client.
 payments :: Portal -> (RawSend -> Revolut -> IO (Result a)) -> IO (Result a)
-payments portal action = do
-  deliver <- newRawSender
-  action deliver (portalRevolut (setup portal))
+payments portal action = action (portalSend portal) (portalRevolut (setup portal))
 
 startPayment :: Portal -> Browser -> WebSession -> IO Reply
 startPayment portal browser session = payments portal start >>= reply (ok . toJSON)
@@ -448,8 +445,7 @@ paymentStatus portal browser session = payments portal progress >>= reply (\stat
 -- Deleting cancels the Revolut subscription first, then removes the account and signs the browser out.
 deleteAccount :: Portal -> WebSession -> IO Reply
 deleteAccount portal session = do
-  deliver <- newRawSender
-  closed <- closeAccount deliver (portalRevolut (setup portal)) (database portal) session
+  closed <- closeAccount (portalSend portal) (portalRevolut (setup portal)) (database portal) session
   traverse_ (confirmClosure portal) closed
   reply (const (signedOut portal)) closed
 
@@ -495,15 +491,15 @@ currentSession portal browser
 
 googleStart :: Portal -> Browser -> Text -> WebSession -> IO Reply
 googleStart portal browser name session = do
-  state <- randomToken 32
-  verifier <- randomToken 32
+  state <- randomHex 32
+  verifier <- randomHex 32
   result <- startGoogle (setup portal) (database portal) (origin portal) session (browserNow browser) name state verifier
   reply (\url -> ok (object ["url" .= url])) result
 
 googleCallback :: Portal -> Browser -> ByteString -> Query -> IO Reply
 googleCallback portal browser path query = currentSession portal browser >>= \case
   Right (Just session) -> do
-    result <- finishGoogle newRawSender (setup portal) (database portal) (origin portal) session (browserNow browser) path query
+    result <- finishGoogle (portalSend portal) (setup portal) (database portal) (origin portal) session (browserNow browser) path query
     pure (either failed (const (redirect "/account.html?google=connected")) result)
   Right Nothing -> pure (withOutcome "sign_in_required" (redirect "/login.html"))
   Left err -> pure (withOutcome (failureCode err) (redirect "/login.html"))
@@ -537,15 +533,10 @@ sendGmailPin portal browser session = runExceptT send >>= reply (const (ok (obje
       _ <- except (checkCredentials rules required allowed grant)
       let recent = browserNow browser - sessionTime session <= limitGmailReauthSeconds (limits portal)
       _ <- except (if recent then Right () else Left (failure "reauthentication_required"))
-      ExceptT (issueAccountPin store (portalPin (setup portal)) phone)
+      ExceptT (issueAccountPin (portalSend portal) store (portalPin (setup portal)) phone)
 
 registrationResult :: Registration -> Value
 registrationResult reg = object ["id" .= registrationId reg, "status" .= registrationStatus reg]
-
-randomToken :: Int -> IO Text
-randomToken count = do
-  bytes <- getRandomBytes count :: IO ByteString
-  pure (T.decodeUtf8 (convertToBase Base16 bytes))
 
 parse :: FromJSON a => W.Request -> (a -> IO Reply) -> IO Reply
 parse req action = do

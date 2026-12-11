@@ -19,11 +19,9 @@ import Data.Maybe ( isJust )
 import Data.Text ( Text )
 import qualified Data.ByteString as BS
 import qualified Baerbel.Runtime.Effects as Effects
+import Baerbel.Runtime.Random (randomHex)
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.Sequence as Seq
-import qualified Data.Text as T
-import qualified Data.UUID as UUID
-import qualified Data.UUID.V4 as UUID
 
 data NoteRuntime = NoteRuntime
   { noteExecute :: Execute, notePending :: IO Bool
@@ -45,7 +43,7 @@ createObserver cfg rules archive deliver report converter vad action = do
   let reset = atomically (modifyTVar' state (\current -> current {observedPending = BS.empty}))
       rejected actionName phase code = report (object ["type" .= ("phone.note_rejected" :: Text),
         "action" .= actionName, "state" .= phase, "error" .= code])
-      effects = NoteEffects (snapshot state) (archiveRead archive) deliver reset freshIdentifier rejected
+      effects = NoteEffects (snapshot state) (archiveRead archive) deliver reset (randomHex 16) rejected
   (execute, pending, close) <- notes rules effects
   let event value = maybe (pure ()) (uncurry (addTranscript cfg state)) (observeEvent value)
       runtime = NoteRuntime execute pending (observeAudio cfg converter vad state) event
@@ -85,7 +83,3 @@ addTranscript :: NoteObserverConfig -> TVar Observation -> KM.KeyMap Value -> Te
 addTranscript cfg state fields text = do
   now <- Effects.monotonicSeconds
   atomically (modifyTVar' state (appendFragment (observerHistoryChars cfg) now fields text))
-
-freshIdentifier :: IO Text
-freshIdentifier = textHex <$> UUID.nextRandom
-  where textHex = T.filter (/= '-') . UUID.toText

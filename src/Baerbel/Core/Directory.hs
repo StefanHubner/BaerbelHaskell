@@ -2,10 +2,10 @@ module Baerbel.Core.Directory where
 
 import Baerbel.Core.Contacts ( Person(..), Name(..), Number(..) )
 import Baerbel.Core.Error ( Result, failure )
-import Baerbel.Core.HTTP ( Request(..), Body(..) )
+import Baerbel.Core.HTTP (HttpPolicy, Request(..))
 import Baerbel.Core.Incoming ( callbackNumber )
 import Baerbel.Core.JSON ( jsonOptions, camelOptions )
-import Baerbel.Core.Provider ( firstOr, textParam )
+import Baerbel.Core.Provider (firstOr, get, textParam)
 import Data.Aeson ( FromJSON(..), genericParseJSON )
 import Data.Char ( isAlpha, isAscii, isDigit )
 import Data.Map.Strict ( Map )
@@ -20,8 +20,7 @@ data DirectoryRules = DirectoryRules
   { directoryEndpoint :: Text, directoryRefreshMicros :: Int, directoryMaximumAge :: Double
   , directoryPages :: Int, directoryPageSize :: Int, directoryPhoneCount :: Int
   , directoryNameChars :: Int, directoryTokenChars :: Int, directoryReadyMicros :: Int
-  , directoryRefreshTimeoutMicros :: Int, directoryRequestSeconds :: Int
-  , directoryResponseBytes :: Int } deriving (Generic)
+  , directoryRefreshTimeoutMicros :: Int, directoryHttp :: HttpPolicy } deriving (Generic)
 instance FromJSON DirectoryRules where parseJSON = genericParseJSON (jsonOptions 9)
 data Page = Page {pageConnections :: Maybe [Person], pageNextPageToken :: Maybe Text} deriving (Generic)
 instance FromJSON Page where parseJSON = genericParseJSON (camelOptions 4)
@@ -68,7 +67,7 @@ chooseName rules name = case nameGivenName name >>= greetingName rules of
   where fallback = firstOr "" (Text.words (fromMaybe "" (nameDisplayName name)))
 
 directoryRequest :: DirectoryRules -> Maybe Text -> Request
-directoryRequest rules token = Request "GET" (directoryEndpoint rules) [] parameters EmptyBody (directoryResponseBytes rules) (directoryRequestSeconds rules)
+directoryRequest rules token = get (directoryHttp rules) (directoryEndpoint rules) parameters
   where
     parameters = [textParam "personFields" "names,phoneNumbers", textParam "pageSize" (Text.pack (show (directoryPageSize rules))), textParam "sources" "READ_SOURCE_TYPE_CONTACT"]
       ++ maybe [] (pure . textParam "pageToken") token

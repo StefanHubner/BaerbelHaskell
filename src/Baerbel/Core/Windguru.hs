@@ -4,18 +4,10 @@
 module Baerbel.Core.Windguru where
 
 import Baerbel.Core.Error (failure, Failure(..), orFailure, Result)
-import Baerbel.Core.HTTP ( Body(..), Request(..) )
+import Baerbel.Core.HTTP (Request(..))
 import Baerbel.Core.JSON
     ( argumentOptions, jsonOptions, decodeValue )
-import Baerbel.Core.Provider
-    ( renamedOptions,
-      referenceByteSize,
-      textParam,
-      clean,
-      firstOr,
-      combine,
-      truthy,
-      optionalField )
+import Baerbel.Core.Provider (clean, combine, firstOr, get, optionalField, referenceByteSize, renamedOptions, textParam, truthy)
 import Baerbel.Core.ProviderConfig ( WindguruRules(..) )
 import Baerbel.Core.TimeFormat ( isoUtc, isoZoned )
 import Control.Applicative ( empty, (<|>) )
@@ -288,7 +280,7 @@ decodeReceived :: FromJSON a => Text -> Received Value -> Result (Received a)
 decodeReceived code value = (`Received` receivedAt value) <$> decodeValue code (receivedValue value)
 
 request :: WindguruRules -> Text -> [(Text, Text)] -> Request
-request rules query params = Request "GET" (windguruApiUrl rules) headers queryParams EmptyBody (windguruHttpBytes rules) (windguruHttpTimeout rules)
+request rules query params = (get (windguruHttp rules) (windguruApiUrl rules) queryParams) {requestHeaders = headers}
   where
     queryParams = textParam "q" query : map (\(key, value) -> textParam (Text.encodeUtf8 key) value) params
     referer = windguruBaseUrl rules <> fromMaybe "" (lookup "id_spot" params)

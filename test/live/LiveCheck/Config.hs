@@ -1,7 +1,7 @@
 module LiveCheck.Config (Development(..), SpeechSettings(..)) where
 
 import Baerbel.Core.JSON (jsonOptions)
-import Baerbel.Core.ProviderConfig (HttpPolicy)
+import Baerbel.Core.HTTP (HttpPolicy)
 import Data.Aeson (FromJSON(..), genericParseJSON)
 import Data.Text (Text)
 import GHC.Generics (Generic)

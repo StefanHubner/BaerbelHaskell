@@ -15,11 +15,11 @@ import Baerbel.Runtime.Effects (withResult, within)
 import Baerbel.Runtime.EndCall
 import Baerbel.Runtime.Live (LiveConfig, LiveControls(..), Media(..), runLiveSession)
 import Baerbel.Runtime.Logging (Report, reportOwnerEvent)
+import Baerbel.Runtime.Random (randomUUID)
 import Baerbel.Runtime.Usage (meterReport, meteredCall)
 import Baerbel.Runtime.Server (CallHandler, socketMedia)
 import Baerbel.Runtime.Store.Accounts (outboundOwnerName)
 import Baerbel.Runtime.Store.Database (AccountStore(..))
-import Baerbel.Runtime.Telephony (freshUUID)
 import Control.Concurrent (MVar, newMVar)
 import Control.Concurrent.STM (atomically, modifyTVar', newEmptyTMVarIO, newTVarIO, putTMVar, readTVarIO, takeTMVar, writeTVar)
 import Control.Exception (bracket_)
@@ -54,7 +54,7 @@ placeOutboundCall report (OutboundCalls pending) socket call purpose store numbe
   where
     prepare name = do
       let (cfg, ending) = outboundConversation call purpose name brief
-      ident <- freshUUID
+      ident <- randomUUID
       ended <- newEmptyTMVarIO
       let metered = meterReport store "task" report
           closed event = when (textField "type" event == Just "phone.session_closed") (reportOwnerEvent metered ident event)

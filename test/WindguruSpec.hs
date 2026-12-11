@@ -2,7 +2,7 @@ module WindguruSpec (spec) where
 
 import Baerbel.Core.Calendar (TimeZones(..))
 import Baerbel.Core.Error (Failure(..), Result, failure)
-import Baerbel.Core.HTTP (Request(..))
+import Baerbel.Core.HTTP (HttpPolicy(..), Request(..))
 import Baerbel.Core.JSON (decodeBytes, decodeValue, jsonOptions)
 import Baerbel.Core.ProviderConfig (WindguruRules(..))
 import Baerbel.Core.TimeZones (timeZones)
@@ -152,7 +152,7 @@ partialDeadline :: [Case] -> WindguruRules -> Expectation
 partialDeadline cases rules = selectFixture "windguru_forecast_set" cases run
   where
     run fixture = do
-      let bounded = rules {windguruHttpTimeout = 1}
+      let bounded = rules {windguruHttp = (windguruHttp rules) {httpTimeoutSeconds = 1}}
           now = pure (UTCTime (fromGregorian 2026 10 15) 28800)
           saved = pure (Right (caseSavedSpots fixture))
           send request = delay request >> pure (response fixture request)
@@ -168,7 +168,7 @@ resolverDeadline :: [Case] -> WindguruRules -> Expectation
 resolverDeadline cases rules = selectFixture "windguru_forecast_set" cases run
   where
     run fixture = do
-      let bounded = rules {windguruHttpTimeout = 1}
+      let bounded = rules {windguruHttp = (windguruHttp rules) {httpTimeoutSeconds = 1}}
           now = pure (UTCTime (fromGregorian 2026 10 15) 28800)
           saved = threadDelay 3000000 >> pure (Right (caseSavedSpots fixture))
           send _ = pure (Left (failure "unexpected_request"))

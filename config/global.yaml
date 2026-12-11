@@ -86,8 +86,9 @@ rules:
       token_chars: 4096
       ready_micros: 2000000
       refresh_timeout_micros: 20000000
-      request_seconds: 8
-      response_bytes: 2097152
+      http:
+        response_bytes: 2097152
+        timeout_seconds: 8
   incoming_events:
     reader:
       maximum_line: 2048
@@ -226,8 +227,9 @@ rules:
       endpoint: https://sms.aa.net.uk/sms.cgi
       maximum_parts: 66
       maximum_units: 4422
-      maximum_response: 4096
-      timeout_seconds: 8
+      http:
+        response_bytes: 4096
+        timeout_seconds: 8
       truncated_marker: "\n[truncated]"
       rejected_statuses:
       - 400
@@ -292,8 +294,9 @@ rules:
       credential_bytes: 65536
       field_chars: 8192
       token_chars: 16384
-      response_bytes: 2097152
-      timeout_seconds: 20
+      http:
+        response_bytes: 2097152
+        timeout_seconds: 20
       cache_seconds: 3600
       refresh_skew_seconds: 60
     authorization:
@@ -304,8 +307,9 @@ rules:
       defaultTimeout: 300
       maximumExpiry: 31536000
       defaultExpiry: 3600
-      responseBytes: 2097152
-      exchangeSeconds: 30
+      http:
+        response_bytes: 2097152
+        timeout_seconds: 30
       callbackFields: 20
       headerBytes: 65536
       messages:
@@ -381,6 +385,9 @@ rules:
     api_url: https://sandbox-merchant.revolut.com
     api_version: '2026-10-06'
     embed_url: https://sandbox-merchant.revolut.com/embed.js
+    http:
+      response_bytes: 65536
+      timeout_seconds: 15
     # Subscription plan variation per Bärbel plan.
     variations:
       Standard: d0e6f6e3-4a89-43d3-8ea8-bc087e554b79
@@ -395,6 +402,16 @@ rules:
   mail:
     taskSeconds: 220
     phoneTaskSeconds: 420
+    aws:
+      ses_http:
+        response_bytes: 8192
+        timeout_seconds: 10
+      sqs_http:
+        response_bytes: 262144
+        timeout_seconds: 30
+      s3_http:
+        response_bytes: 524288
+        timeout_seconds: 10
   # An errand or report call: how long it rings, how long Asterisk may take to place
   # it, the wait for its audio once answered, and how long the conversation may run.
   outbound:
@@ -412,6 +429,12 @@ rules:
     live_port: 443
     live_path: /v1/live/sessions
     responses_url: https://api.openai.com/v1/responses
+    responses_http:  # a mailed or phoned task's first turn
+      response_bytes: 262144
+      timeout_seconds: 42
+    follow_http:  # each turn after a tool result
+      response_bytes: 262144
+      timeout_seconds: 15
     input_rate: 8000
     provider_rate: 24000
     frame_bytes: 320
@@ -669,13 +692,13 @@ rules:
   http:
     mutations:
     - method: POST
-      url: https://gmail.googleapis.com/gmail/v1/users/me/messages/send
+      request: gmail_send
       definite_minimum: 300
       definite_maximum: 499
       uncertain_statuses:
       - 408
     - method: POST
-      url: https://www.googleapis.com/calendar/v3/calendars/primary/events
+      request: calendar_create
       definite_minimum: 400
       definite_maximum: 499
       uncertain_statuses:

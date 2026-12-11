@@ -1,7 +1,7 @@
 module Baerbel.Core.Authorize where
 
 import Baerbel.Core.Error ( Result, failure )
-import Baerbel.Core.HTTP ( Request(..), Response(..), Body(..) )
+import Baerbel.Core.HTTP (Body(..), HttpPolicy, httpRequest, Request(..), Response(..))
 import Baerbel.Core.JSON ( decodeBytes, decodeValue, camelOptions )
 import Crypto.Hash ( Digest, SHA256, hash )
 import Data.Aeson
@@ -35,7 +35,7 @@ type ScopeGroups = Map Text [Text]
 data AuthorizationRules = AuthorizationRules
   { authEndpoint :: Text, authLegacyEndpoint :: Text, authTokenEndpoint :: Text
   , authDefaultPort :: Int, authDefaultTimeout :: Double, authMaximumExpiry :: Double
-  , authDefaultExpiry :: Double, authResponseBytes :: Int, authExchangeSeconds :: Int
+  , authDefaultExpiry :: Double, authHttp :: HttpPolicy
   , authCallbackFields :: Int, authHeaderBytes :: Int, authMessages :: Map Text Text
   } deriving (Eq, Show, Generic)
 instance FromJSON AuthorizationRules where parseJSON = genericParseJSON (camelOptions 4)
@@ -130,7 +130,7 @@ message rules key = Map.findWithDefault "" key (authMessages rules)
 codeRequest :: AuthorizationRules -> ScopeGroups -> DesktopClient -> [Text] -> Text -> Text -> Text -> Result Request
 codeRequest rules groups client scopes code verifier redirect
   | not (supportedScopes groups scopes) = Left (failure "authorization_scopes_unsupported")
-  | otherwise = Right (Request "POST" (authTokenEndpoint rules) [] [] body (authResponseBytes rules) (authExchangeSeconds rules))
+  | otherwise = Right (httpRequest (authHttp rules) "POST" (authTokenEndpoint rules) body)
   where
     body = FormBody (map (second T.encodeUtf8)
       [("client_id", desktopId client), ("client_secret", desktopSecret client), ("code", code),

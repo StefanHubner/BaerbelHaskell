@@ -1,7 +1,7 @@
 module RevolutSpec (spec) where
 
 import Baerbel.Core.Config (User(..), resolveSettings, rule)
-import Baerbel.Core.HTTP (Body(..), Request(..))
+import Baerbel.Core.HTTP (Body(..), HttpPolicy(..), Request(..))
 import Baerbel.Core.Error (Failure(..), failure)
 import Baerbel.Core.Portal (Country, Payment(..), Registration(..), Signup(..), deliveryStatus, nameUsername, proPrefix, quietSubscription)
 import Baerbel.Core.Revolut
@@ -91,7 +91,7 @@ api :: Revolut
 api = Revolut rules "sk_test" "wsk_test"
   where
     variations = Map.fromList [("Standard", "var-standard"), ("Pro", "var-pro")]
-    rules = RevolutRules "https://sandbox-merchant.revolut.com" "2026-10-06" "https://sandbox-merchant.revolut.com/embed.js" variations
+    rules = RevolutRules "https://sandbox-merchant.revolut.com" "2026-10-06" "https://sandbox-merchant.revolut.com/embed.js" variations (HttpPolicy 65536 15)
 
 pro :: Registration
 pro = Registration "signup" "Test user" "+447700900123" "Pro" (Just "test@example.com") "awaiting_verification" Nothing Nothing

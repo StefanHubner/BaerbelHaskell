@@ -15,7 +15,7 @@ import Control.Monad (forM_, void, (>=>))
 import Crypto.Hash (SHA256)
 import Crypto.MAC.HMAC (HMAC, hmac)
 import Data.ByteArray.Encoding (Base(Base16), convertToBase)
-import Baerbel.Core.Error (Failure, failure)
+import Baerbel.Core.Error (Failure(..), failure)
 import Baerbel.Core.HTTP (Body(FormBody), Request(requestBody), Response(..))
 import Baerbel.Core.JSON (encodeBytes, numberField, textField)
 import Baerbel.Core.OAuth (Credentials(refreshToken))
@@ -24,6 +24,7 @@ import Baerbel.Runtime.Store.AddressBook (listContacts, saveContacts)
 import Baerbel.Runtime.Config (loadGlobal, loadSettings)
 import Baerbel.Core.PortalConfig (PortalConfig(..), parsePortal)
 import Baerbel.Core.Services (serviceRules)
+import Baerbel.Runtime.HTTP (newClient)
 import Baerbel.Runtime.Logging (Report)
 import Baerbel.Runtime.Portal (Portal(Portal), application)
 import Baerbel.Runtime.PortalGoogle (finishGoogle, googleConfigured, startGoogle)
@@ -347,7 +348,8 @@ checkAddressBook db conn files = do
       submit importPath upload `shouldReturn` status200
       listContacts store `shouldReturn` Right [astrid, elodie]
       listContacts stranger `shouldReturn` Right []
-      withServices store (required (serviceRules settings)) (required (accountConfig "44" settings)) (checkCallLookups store) `shouldReturn` Right ()
+      client <- newClient
+      withServices client store (required (serviceRules settings)) (required (accountConfig "44" settings)) (checkCallLookups store) `shouldReturn` Right ()
       let removal = encodeBytes (Contact "Élodie" "+447781123456" "")
       requestStatus app [] "DELETE" base removal `shouldReturn` status403
       requestStatus app headers "DELETE" base removal `shouldReturn` status200
@@ -525,7 +527,7 @@ checkGoogle db conn global = do
     state = "google-state"
     declined = [("state", Just "google-state"), ("error", Just "access_denied")]
     consent = [("state", Just "google-state"), ("code", Just "code-test")]
-    finish = finishGoogle (pure exchange) (parsed config) db site session now
+    finish = finishGoogle exchange (parsed config) db site session now
     exchange request = do
       case requestBody request of
         FormBody fields -> do
@@ -550,7 +552,8 @@ withPortal action = withSystemTempDirectory "portal-test" $ \files -> withTestDa
 
 -- A portal over the parsed setup at the given origin, with the test limits.
 testPortal :: PortalConfig -> Database -> FilePath -> Text.Text -> Report -> (Draft -> IO (Either Failure ())) -> Portal
-testPortal conf db files site = Portal conf {portalOrigin = site, portalLimits = limits} db files
+testPortal conf db files site report email = Portal conf {portalOrigin = site, portalLimits = limits} db files report email offline
+  where offline _ = pure (Left (Failure "connection_failed" True))
 
 limits :: Limits
 limits = Limits 600 60 5 8 600 604800 900

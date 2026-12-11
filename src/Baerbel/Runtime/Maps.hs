@@ -11,12 +11,11 @@ import Baerbel.Runtime.Effects (Run)
 import Baerbel.Runtime.HTTP ( Send, requestJSON )
 import Baerbel.Runtime.MapsRoute ( route )
 import Baerbel.Runtime.Provider ( Execute )
+import Baerbel.Runtime.Random (randomBytes)
 import Control.Concurrent.MVar ( MVar, newMVar, readMVar )
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
-import Crypto.Random ( getRandomBytes )
 import Data.Aeson hiding (Result)
-import Data.ByteString ( ByteString )
 import Data.Text ( Text )
 import Data.Time ( UTCTime )
 import qualified Data.Map.Strict as Map
@@ -26,7 +25,7 @@ type Places = MVar MapState
 
 saveCandidate :: MapsRules -> Places -> (Place, Candidate) -> IO Candidate
 saveCandidate rules places candidate = do
-  bytes <- getRandomBytes (mapsReferenceBytes rules) :: IO ByteString
+  bytes <- randomBytes (mapsReferenceBytes rules)
   stateMVar places (cacheCandidate rules bytes candidate)
 
 lookupArea :: MapsRules -> (Text -> Text) -> Send -> Places -> Text -> IO (Result AreaResolution)

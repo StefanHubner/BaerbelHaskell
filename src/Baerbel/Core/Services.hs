@@ -2,11 +2,13 @@ module Baerbel.Core.Services where
 
 import Baerbel.Core.Config (Settings, booleanSetting, rule, setting, toolDefinitions)
 import Baerbel.Core.Authorize (AuthorizationRules)
+import Baerbel.Core.Calendar (eventUrl)
 import Baerbel.Core.OAuth (OAuthRules)
 import Baerbel.Core.Error ( Failure(..), Result, failure )
-import Baerbel.Core.HTTP ( Request(..) )
+import Baerbel.Core.HTTP (Auth(..), authorize, Request(..))
 import Baerbel.Core.Profile ( ProfileState(..), snapshot )
 import Baerbel.Core.Directory ( DirectoryRules )
+import Baerbel.Core.Gmail (sendUrl)
 import Baerbel.Core.NoteMail ( NoteMailRules )
 import Baerbel.Core.ProviderConfig
     ( CalendarRules, ContactsRules, GmailRules, MapsRules(mapsDetailsUrl), ProfileRules, RouteRules, WindguruRules )
@@ -58,15 +60,19 @@ data Toolset r = Toolset { toolsetRules :: r, toolsetSchemas :: [Value] }
 -- The phone services' rules, read once at startup. None is translated or names the
 -- assistant; the account's own switches come with its call.
 data ServiceRules = ServiceRules
-  { httpMutations :: [Mutation], serviceGoogle :: Google
+  { httpMutations :: [(Text, Mutation)], serviceGoogle :: Google
   , gmailToolset :: Toolset GmailRules, calendarToolset :: Toolset CalendarRules, profileToolset :: Toolset ProfileRules
   , contactsToolset :: Toolset ContactsRules, mapsToolset :: Toolset MapsRules, mapsRoute :: RouteRules
   , windToolset :: Toolset WindguruRules, noteMail :: NoteMailRules, callerDirectory :: DirectoryRules
   , memoryRules :: StoreRules, profilePrefix :: Text, mapsKey :: Text, mapsElevation :: Bool }
 
 serviceRules :: Settings -> Result ServiceRules
-serviceRules settings = ServiceRules <$> rule settings "http" "mutations" <*> google settings
-  <*> provider "gmail" ["GMAIL_TOOLS"] <*> provider "calendar" ["CALENDAR_TOOLS"] <*> provider "profile" ["PROFILE_TOOLS"]
+serviceRules settings = do
+  gmail <- provider "gmail" ["GMAIL_TOOLS"]
+  calendar <- provider "calendar" ["CALENDAR_TOOLS"]
+  configured <- rule settings "http" "mutations"
+  mutations <- traverse (mutationTarget (toolsetRules gmail) (toolsetRules calendar)) configured
+  ServiceRules mutations <$> google settings <*> pure gmail <*> pure calendar <*> provider "profile" ["PROFILE_TOOLS"]
   <*> provider "contacts" ["CONTACTS_TOOLS"] <*> provider "maps" ["MAPS_TOOLS"] <*> rule settings "providers" "route"
   <*> provider "windguru" ["WINDGURU_TOOLS", "WINDGURU_SET_TOOL"] <*> rule settings "notes" "mail"
   <*> rule settings "incoming_contacts" "directory" <*> rule settings "profile" "store" <*> rule settings "profile" "contextPrefix"
@@ -76,16 +82,23 @@ serviceRules settings = ServiceRules <$> rule settings "http" "mutations" <*> go
     provider key groups = (`Toolset` concatMap (toolDefinitions settings) groups) <$> rule settings "providers" key
 
 data Mutation = Mutation
-  { mutationMethod :: Text, mutationUrl :: Text, mutationDefiniteMinimum :: Int
+  { mutationMethod :: Text, mutationRequest :: Text, mutationDefiniteMinimum :: Int
   , mutationDefiniteMaximum :: Int, mutationUncertainStatuses :: [Int] } deriving (Generic)
 instance FromJSON Mutation where parseJSON = genericParseJSON (Baerbel.Core.JSON.jsonOptions 8)
 
-mutationPolicy :: [Mutation] -> Request -> Maybe (Int -> Bool)
-mutationPolicy mutations request = uncertainStatus <$> find matches mutations
+-- Each configured mutation at the URL its provider sends it to.
+mutationTarget :: GmailRules -> CalendarRules -> Mutation -> Result (Text, Mutation)
+mutationTarget gmail calendar mutation = case mutationRequest mutation of
+  "gmail_send" -> Right (sendUrl gmail, mutation)
+  "calendar_create" -> Right (eventUrl calendar "primary", mutation)
+  _ -> Left (failure "mutation_request_unknown")
+
+mutationPolicy :: [(Text, Mutation)] -> Request -> Maybe (Int -> Bool)
+mutationPolicy mutations request = uncertainStatus . snd <$> find matches mutations
   where
   uncertainStatus mutation status = status < mutationDefiniteMinimum mutation
     || status > mutationDefiniteMaximum mutation || status `elem` mutationUncertainStatuses mutation
-  matches mutation = Text.encodeUtf8 (mutationMethod mutation) == requestMethod request && mutationUrl mutation == requestUrl request
+  matches (url, mutation) = Text.encodeUtf8 (mutationMethod mutation) == requestMethod request && url == requestUrl request
 
 prefixErrors :: Text -> Result a -> Result a
 prefixErrors prefix = either (Left . addPrefix) Right
@@ -93,14 +106,11 @@ prefixErrors prefix = either (Left . addPrefix) Right
   addPrefix err = err {failureCode = prefix <> "_" <> failureCode err}
 
 mapsAuthorization :: MapsRules -> Text -> Request -> Request
-mapsAuthorization rules key request
-  | requestMethod request == "POST" || places = request {requestHeaders = header : requestHeaders request}
-  | otherwise = request {requestQuery = parameter : requestQuery request}
+mapsAuthorization rules key request = authorize auth request
   where
+  auth | requestMethod request == "POST" || places = KeyHeader "X-Goog-Api-Key" key
+       | otherwise = KeyQuery "key" key
   places = mapsDetailsUrl rules `Text.isPrefixOf` requestUrl request
-  encoded = Text.encodeUtf8 key
-  header = ("X-Goog-Api-Key", encoded)
-  parameter = ("key", Just encoded)
 
 readSavedSpots :: Result (Maybe ProfileState) -> Result Text
 readSavedSpots result = result >>= maybe missing select

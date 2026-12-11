@@ -6,7 +6,7 @@ import Baerbel.Core.Config (Settings)
 import Baerbel.Core.Error (Failure(..))
 import Baerbel.Core.Validation (validateSettings)
 import Baerbel.Runtime.Config (loadSettings, readConfig)
-import Baerbel.Runtime.HTTP (Send, newSender)
+import Baerbel.Runtime.HTTP (Send, newClient, send)
 import Data.Aeson (object, (.=))
 import LiveCheck.Check (CheckResult(..), emit, successful)
 import LiveCheck.Config (Development)
@@ -36,7 +36,7 @@ configure globalPath userPath developmentPath action = do
     -- no database there is no line: the check calls as from a UK number.
     withCall settings = (,) settings <$> (accountCall <$> parseCallRules settings <*> accountConfig "44" settings)
     execute (development, (settings, call)) = do
-      sender <- newSender
+      sender <- send <$> newClient
       results <- action development settings call sender
       finish results
 

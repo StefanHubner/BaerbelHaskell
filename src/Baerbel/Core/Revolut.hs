@@ -5,7 +5,7 @@ module Baerbel.Core.Revolut
 
 import Baerbel.Core.Config (Settings, ruleSection, setting)
 import Baerbel.Core.Error (Result, failure)
-import Baerbel.Core.HTTP (Body(..), Request(..))
+import Baerbel.Core.HTTP (Auth(Bearer), authorize, Body(..), HttpPolicy, httpRequest, Request(..))
 import Baerbel.Core.JSON (camelOptions, decodeBytes, jsonOptions)
 import Baerbel.Core.Portal (Registration(..))
 import Crypto.Hash (SHA256)
@@ -24,7 +24,7 @@ import GHC.Generics (Generic)
 
 -- Endpoints and the plan variation for each Bärbel plan, from rules.revolut.
 data RevolutRules = RevolutRules
-  { rulesApiUrl :: Text, rulesApiVersion :: Text, rulesEmbedUrl :: Text, rulesVariations :: Map Text Text }
+  { rulesApiUrl :: Text, rulesApiVersion :: Text, rulesEmbedUrl :: Text, rulesVariations :: Map Text Text, rulesHttp :: HttpPolicy }
   deriving (Generic)
 instance FromJSON RevolutRules where parseJSON = genericParseJSON ((jsonOptions 5) {rejectUnknownFields = True})
 
@@ -74,12 +74,11 @@ revolutSettings config
     secret = setting config "REVOLUT_WEBHOOK_SECRET"
 
 revolutRequest :: Revolut -> ByteString -> Text -> Body -> Request
-revolutRequest api method path body = Request method (rulesApiUrl rules <> path) headers [] body 65536 15
+revolutRequest api method path body = authorize (Bearer (revolutSecretKey api)) request
   where
     rules = revolutRules api
-    headers =
-      [ ("Authorization", "Bearer " <> T.encodeUtf8 (revolutSecretKey api))
-      , ("Revolut-Api-Version", T.encodeUtf8 (rulesApiVersion rules)), ("Accept", "application/json") ]
+    headers = [("Revolut-Api-Version", T.encodeUtf8 (rulesApiVersion rules)), ("Accept", "application/json")]
+    request = (httpRequest (rulesHttp rules) method (rulesApiUrl rules <> path) body) {requestHeaders = headers}
 
 customerRequest :: Revolut -> Registration -> Request
 customerRequest api reg = revolutRequest api "POST" "/api/customers" (JsonBody fields)

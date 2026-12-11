@@ -36,8 +36,9 @@ spec = describe "shared HTTP outcome boundary" $ do
   it "treats an upstream timeout as an unknown mutation outcome" $
     compareRequests status408 "invalid" 64 "http_408" True
   it "rejects malformed URLs before transport, with a definite outcome" $ do
-    sender <- newSenderWith mutationPolicy
-    raw <- newRawSender
+    client <- newClient
+    let sender = sendWith mutationPolicy client
+        raw = rawSend client
     let request = testRequest "POST" "not a URL" 64
         rejected = Left (failure "connection_failed")
     sender request `shouldReturn` rejected
@@ -54,7 +55,7 @@ compareRequests status body limit code uncertain = testWithApplication applicati
   where
   application = pure (\_ respond -> respond (Wai.responseLBS status [] body))
   check port = do
-    sender <- newSenderWith mutationPolicy
+    sender <- sendWith mutationPolicy <$> newClient
     let url = "http://127.0.0.1:" <> Text.pack (show port)
         readRequest = testRequest "GET" url limit
         writeRequest = testRequest "POST" url limit
@@ -87,7 +88,7 @@ checkNoReplay listener = do
       requests <- newMVar []
       withAsync (serveStaleConnection listener requests) (const (check requests port))
     check requests port = do
-      sender <- newSenderWith mutationPolicy
+      sender <- sendWith mutationPolicy <$> newClient
       let url = "http://127.0.0.1:" <> Text.pack (show port)
           warm = testRequest "GET" url 64
           mutation = testRequest "POST" url 64

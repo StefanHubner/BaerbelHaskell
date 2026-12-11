@@ -1,6 +1,6 @@
 module Baerbel.Runtime.SMS
   ( SMSRules(..), SMSCredentials(..), Delivery(..), Kind(..), Receipt(..)
-  , SMS, boundedSMS, classify, accountSMS
+  , SMS, boundedSMS, classify, accountSMS, sendSms
   ) where
 
 import Baerbel.Core.SMS
@@ -48,7 +48,10 @@ deliver rules credentials sender reserve remember ident text kind =
 
 sendReserved :: SMSRules -> SMSCredentials -> RawSend -> Remember -> Text -> Text -> IO Receipt
 sendReserved rules credentials sender remember ident body = do
-  let request = smsRequest rules credentials body
-  response <- sender request
-  let status = either (const Uncertain) (classify rules) response
+  status <- sendSms sender rules credentials body
   savedReceipt status <$> remember ident status
+
+-- One text through the gateway, and what the gateway said about it.
+sendSms :: RawSend -> SMSRules -> SMSCredentials -> Text -> IO Delivery
+sendSms sender rules credentials body = either (const Uncertain) (classify rules) <$> sender request
+  where request = smsRequest rules credentials body

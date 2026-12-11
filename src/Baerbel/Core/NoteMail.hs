@@ -4,7 +4,7 @@ import Baerbel.Core.Encoder ( Encoding )
 import Baerbel.Core.Error ( Failure(..), Result )
 import Baerbel.Core.JSON ( jsonOptions )
 import Baerbel.Core.MIME ( Envelope(..), File(..) )
-import Baerbel.Core.ProviderConfig ( HttpPolicy )
+import Baerbel.Core.HTTP ( HttpPolicy )
 import Crypto.Hash ( Digest, SHA256, hash )
 import Data.Aeson
     ( Value,

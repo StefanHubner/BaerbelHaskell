@@ -16,7 +16,7 @@ import Baerbel.Core.Routing (RouteSettings(lineCode))
 import Baerbel.Core.Wording (Wording(greetingDefault))
 import Baerbel.Runtime.EndCall (EndConfig, EndContext(..), EndEffects(..), executeEndCall, parseEndReason)
 import Baerbel.Runtime.Effects (within)
-import Baerbel.Runtime.HTTP (Send, newRawSender)
+import Baerbel.Runtime.HTTP (Send, newClient, rawSend)
 import Baerbel.Runtime.Live (LiveControls(..), finishCall)
 import Baerbel.Runtime.Profile (ProfileStore(..), profile)
 import Baerbel.Runtime.Provider (Execute)
@@ -45,7 +45,7 @@ import qualified Data.Text as Text
 
 conversationChecks :: Development -> Settings -> Call -> Send -> IO [CheckResult]
 conversationChecks development settings call _ = do
-  sender <- newRawSender
+  sender <- rawSend <$> newClient
   let speech = synthesise (developmentSpeech development) settings sender
   sequence
     [ greetingResult call

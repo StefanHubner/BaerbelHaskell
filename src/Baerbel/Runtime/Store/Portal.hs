@@ -6,21 +6,18 @@ import Baerbel.Core.Authorize (pkceChallenge)
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.Mail (emailAddress)
 import Baerbel.Core.Portal hiding (Signup(..))
+import Baerbel.Runtime.Random (randomDigits)
 import Baerbel.Runtime.Store.Database (AccountStore(..), Database, transact)
 import Baerbel.Runtime.Store.Tables
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, join, when)
 import Control.Monad.IO.Class (liftIO)
-import Crypto.Random (getRandomBytes)
 import Data.ByteArray (constEq)
-import Data.ByteString (ByteString)
-import qualified Data.ByteString as B
 import Data.Foldable (traverse_)
 import Data.Int (Int64)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust, listToMaybe)
 import Data.Text (Text)
-import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import Database.Beam
     ( DatabaseEntity, Identity, Q, QBaseScope, QExpr, QGenExpr, TableEntity, (&&.), (/=.), (<-.), (<.), (<=.), (==.), (>.), (||.)
@@ -89,10 +86,7 @@ unusedPrefix :: Text -> Pg Bool
 unusedPrefix prefix = null <$> runSelectReturningList (select (mailboxUserId <$> filter_ (\row -> mailboxPrefix row ==. val_ prefix) (all_ (dbWebEmailAccounts schema))))
 
 threeDigits :: IO Text
-threeDigits = do
-  bytes <- getRandomBytes 2 :: IO ByteString
-  let number = foldl (\total byte -> total * 256 + fromIntegral byte) 0 (B.unpack bytes) `mod` (1000 :: Int)
-  pure (T.justifyRight 3 '0' (T.pack (show number)))
+threeDigits = T.decodeUtf8 <$> randomDigits 3
 
 -- An account opens with the email its signup verified and a Bärbel address made from its name and three random
 -- digits; a name without usable letters keeps the generated address.

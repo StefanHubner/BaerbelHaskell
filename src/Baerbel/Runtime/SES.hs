@@ -1,25 +1,23 @@
 module Baerbel.Runtime.SES (sendEmail, deliverEmail) where
 
 import Baerbel.Core.Error (failure, Failure(..), orFailure, Result)
-import Baerbel.Core.HTTP (Response(..), decodeBody)
+import Baerbel.Core.HTTP (HttpPolicy, Response(..), decodeBody)
 import Baerbel.Core.JSON (textField)
 import Baerbel.Core.Mail (Draft(..))
-import Baerbel.Core.SES (Credentials, Mailer(..), sendEmailRequest)
-import Baerbel.Runtime.HTTP (RawSend, newRawSender)
+import Baerbel.Core.SES (AwsLimits(..), Credentials, Mailer(..), sendEmailRequest)
+import Baerbel.Runtime.HTTP (RawSend)
 import Control.Monad (void)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Time (getCurrentTime)
 
-sendEmail :: Mailer -> Draft -> IO (Result ())
-sendEmail (Mailer region sender auth) draft = do
-  deliver <- newRawSender
-  fmap void (deliverEmail deliver region auth sender draft)
+sendEmail :: RawSend -> Mailer -> Draft -> IO (Result ())
+sendEmail deliver (Mailer region sender auth limits) draft = void <$> deliverEmail deliver (sesHttp limits) region auth sender draft
 
-deliverEmail :: RawSend -> Text -> Credentials -> Text -> Draft -> IO (Result Text)
-deliverEmail deliver region auth sender draft = do
+deliverEmail :: RawSend -> HttpPolicy -> Text -> Credentials -> Text -> Draft -> IO (Result Text)
+deliverEmail deliver policy region auth sender draft = do
   now <- getCurrentTime
-  let req = sendEmailRequest region auth now sender draft
+  let req = sendEmailRequest policy region auth now sender draft
   response <- deliver req
   pure (either (const uncertain) accepted response)
   where

@@ -4,7 +4,7 @@ module AuthSpec (spec) where
 import Baerbel.Runtime.Authorize
 import Baerbel.Core.Config (Global, User(..), resolveSettings, rule)
 import Baerbel.Core.Error (Result, failure)
-import Baerbel.Runtime.HTTP (Request(..), Response(..), Body(..), newRawSender)
+import Baerbel.Runtime.HTTP (Request(..), Response(..), Body(..), newClient, rawSend)
 import Baerbel.Runtime.OAuth
 import Baerbel.Runtime.Config (readGlobal)
 import Control.Concurrent (threadDelay)
@@ -173,7 +173,7 @@ runLoopback :: AuthorizationRules -> ScopeGroups -> Bool -> DesktopClient -> Fil
 runLoopback rules groups declined client path options = do
   threads <- newMVar []
   calls <- newMVar (0 :: Int)
-  callback <- newRawSender
+  callback <- rawSend <$> newClient
   let scopes = Map.findWithDefault [] "gmail" groups
       document = object ["scope" .= T.unwords scopes, "token_type" .= ("bearer" :: Text),
         "access_token" .= ("access" :: Text), "refresh_token" .= ("refresh" :: Text)]

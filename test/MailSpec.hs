@@ -19,7 +19,7 @@ import Control.Concurrent.STM (newTVarIO)
 import qualified Data.Set as Set
 import Baerbel.Core.Protocol (SessionRole(Restricted), allowedTools, functionOutput)
 import Baerbel.Core.PhoneNumber (numberValidator)
-import Baerbel.Core.SES (Credentials(..), awsCredentials, sendEmailRequest)
+import Baerbel.Core.SES (AwsLimits(..), Credentials(..), awsCredentials, sendEmailRequest)
 import Baerbel.Core.Session (CallPurpose(..), buildSessionWithProfile, outboundConversation)
 import Baerbel.Core.Telephony (CallReport(..))
 import qualified Baerbel.Runtime.AMI as AMI
@@ -39,6 +39,7 @@ import Baerbel.Runtime.Store.Accounts (outboundOwnerName, saveOutboundSip)
 import Baerbel.Runtime.Store.Database (AccountStore(..), Database)
 import Baerbel.Runtime.Store.Usage (monthlyUsage)
 import Baerbel.Core.Usage (UsageTotal(..))
+import Baerbel.Runtime.HTTP (newClient)
 import Control.Concurrent.Async (concurrently)
 import Control.Exception (AsyncException(ThreadKilled), throwIO)
 import Data.Aeson (Value(..), object, toJSON, (.=))
@@ -87,7 +88,7 @@ spec = describe "Bärbel SES mail" $ do
         (draftRecipient draft, draftSubject draft, draftReplyTo draft)
           `shouldBe` (target, "Test subject", Just "envelope@example.test")
         draftBody draft `shouldBe` "Hi there"
-        let request = sendEmailRequest (setting settings "AWS_REGION") (Credentials "key" "secret" Nothing) received ("Sender <hello@" <> domain <> ">") draft
+        let request = sendEmailRequest (sesHttp (awsFor settings)) (setting settings "AWS_REGION") (Credentials "key" "secret" Nothing) received ("Sender <hello@" <> domain <> ">") draft
         case requestBody request of
           JsonBody payload -> field "ReplyToAddresses" payload `shouldBe` Just (toJSON ["envelope@example.test" :: Text])
           _ -> expectationFailure "Expected a JSON SES request"
@@ -500,7 +501,7 @@ spec = describe "Bärbel SES mail" $ do
     let region = setting settings "AWS_REGION"
         auth = Credentials "test-access" "test-secret" Nothing
         draft = Draft "unverified@example.test" "Test subject" "Test body" Nothing Nothing
-        send status payload = deliverEmail (const (pure (Right (Response status [] payload)))) region auth
+        send status payload = deliverEmail (const (pure (Right (Response status [] payload)))) (sesHttp (awsFor settings)) region auth
           "sender@example.test" draft
         rejected = "{\"message\":\"Email address is not verified. unverified@example.test\"}"
     send 400 rejected `shouldReturn` Left (failure "ses_identity_unverified")
@@ -518,7 +519,7 @@ spec = describe "Bärbel SES mail" $ do
                 _ | requestMethod request == "GET" -> "plain"
                   | otherwise -> "{\"MessageId\":\"ses-accepted\"}"
           pure (Right (Response 200 [] reply))
-        aws = mailAWS transport region (Credentials "test-key" "test-secret" Nothing) bucket "https://sqs.example.test/queue"
+        aws = mailAWS transport (awsFor settings) region (Credentials "test-key" "test-secret" Nothing) bucket "https://sqs.example.test/queue"
     receiveMail aws `shouldReturn` Right [receive]
     acknowledgeMail aws "receipt" `shouldReturn` Right ()
     fetchMail aws "ses-123" `shouldReturn` Right "plain"
@@ -566,7 +567,7 @@ mimeSpec = do
             let body = sesMessage now recipient "PASS" bucket ident sender subject
                 messages = object ["Messages" .= [object ["ReceiptHandle" .= ("receipt" :: Text), "Body" .= body]]]
                 transport = weatherTransport region note messages mimeBody expected model alias owner
-                aws = mailAWS transport region (Credentials "test-key" "test-secret" Nothing) bucket "https://sqs.example.test/queue"
+                aws = mailAWS transport (awsFor settings) region (Credentials "test-key" "test-secret" Nothing) bucket "https://sqs.example.test/queue"
                 index time mail = do
                   indexed <- indexMail db domain time mail
                   check indexed (`shouldBe` 1)
@@ -662,7 +663,9 @@ weatherTransport region note messages html expected model alias owner request =
 
 -- The contact search over the shipped service rules.
 contactsFor :: Settings -> ContactLookup
-contactsFor = emailContactSearch . required . serviceRules
+contactsFor settings store name = do
+  client <- newClient
+  emailContactSearch (required (serviceRules settings)) client store name
 
 withMailFixture :: (Database -> Connection -> AccountStore -> AccountStore -> IO ()) -> IO ()
 withMailFixture action = withPortal $ \db conn _ -> do
@@ -718,3 +721,7 @@ replyMessage reply = object ["type" .= ("message" :: Text), "content" .= [conten
   where
     answer = T.decodeUtf8 (encodeBytes (object ["reply" .= reply]))
     content = object ["type" .= ("output_text" :: Text), "text" .= answer]
+
+-- The AWS limits as shipped.
+awsFor :: Settings -> AwsLimits
+awsFor settings = required (rule settings "mail" "aws")

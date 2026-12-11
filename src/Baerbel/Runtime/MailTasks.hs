@@ -4,9 +4,9 @@ module Baerbel.Runtime.MailTasks
 import Baerbel.Core.AddressBook (contactDestination)
 import Baerbel.Core.Contacts (SearchResult)
 import Baerbel.Core.Accounts ( AccountConfig(..) )
-import Baerbel.Core.Call ( Call(..), CallRules(..), CallTools(..), Models(..), forParty)
+import Baerbel.Core.Call (Call(..), CallRules(..), CallTools(..), forParty, Models(..))
 import Baerbel.Core.Error (Failure(..), Result, failure)
-import Baerbel.Core.HTTP (Body(..), Request(..), Response(..), decodeBody, responseStatusResult)
+import Baerbel.Core.HTTP (Auth(Bearer), authorize, Body(..), decodeBody, HttpPolicy, httpRequest, Response(..), responseStatusResult)
 import Baerbel.Core.JSON (field, textField)
 import Baerbel.Core.Ledger (failureValue)
 import Baerbel.Core.Mail
@@ -35,7 +35,6 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
-import qualified Data.Text.Encoding as T
 import Data.Time (UTCTime)
 
 -- A task's environment: the account's call, the delivery ports and the contact search.
@@ -129,6 +128,7 @@ runTask context owner request = converse (callOutcomes wording) (replySubject wo
     report = meterReport store "task" (contextReport context)
     converse outcomes untitled = do
       let initial = [requestInput request]
+          chosen = models (callRules call)
           tools = hostedTools call <> filter permitted (taskTools (callTools (callRules call)))
           permitted tool = calls || textField "name" tool /= Just "mail_call"
           tokens usage = report "api_usage" ["service" .= ("openai_task" :: Text), "input_tokens" .= field "input_tokens" usage, "output_tokens" .= field "output_tokens" usage]
@@ -139,8 +139,8 @@ runTask context owner request = converse (callOutcomes wording) (replySubject wo
             , portCallOwner = if calls then callOwner else const noCalls
             , portDial = if calls then dial else const noCalls
             , portCalls = calls
-            , portFollow = \output -> chat [] 15 (initial <> output) }
-      result <- chat tools 42 initial
+            , portFollow = \output -> chat [] (followHttp chosen) (initial <> output) }
+      result <- chat tools (responsesHttp chosen) initial
       case result of
         Left err -> report "mail_task_model_failed" ["error" .= failureCode err] >> pure (Left err)
         Right turn -> runMailTurn report outcomes (requestChannel request) ports turn
@@ -250,10 +250,10 @@ destination call search phone brief = case briefContact brief of
 taskNumber :: NumberValidator -> Text -> Maybe Text -> Result Text
 taskNumber validate phone requested = validate (fromMaybe phone requested)
 
-respondToMail :: Call -> RawSend -> UTCTime -> (Value -> IO ()) -> [Value] -> Int -> [Value] -> IO (Result ([Value], MailTurn))
-respondToMail call send now tokens tools timeout input = exchange (mailInstructions (callWording call) <> "\n\n" <> timeContext call now)
+respondToMail :: Call -> RawSend -> UTCTime -> (Value -> IO ()) -> [Value] -> HttpPolicy -> [Value] -> IO (Result ([Value], MailTurn))
+respondToMail call send now tokens tools policy input = exchange (mailInstructions (callWording call) <> "\n\n" <> timeContext call now)
   where
-    Models token _ model effort tier _ _ url = models (callRules call)
+    Models token _ model effort tier _ _ url _ _ = models (callRules call)
     choice :: Text
     choice | null tools = "none"
            | otherwise = "auto"
@@ -263,8 +263,7 @@ respondToMail call send now tokens tools timeout input = exchange (mailInstructi
             "tools" .= tools, "tool_choice" .= choice, "parallel_tool_calls" .= False,
             "include" .= (["reasoning.encrypted_content"] :: [Text]), "text" .= mailReplyFormat,
             "max_output_tokens" .= (2048 :: Int)])
-          authorization = "Bearer " <> T.encodeUtf8 token
-          request = Request "POST" url [("Authorization", authorization)] [] (JsonBody payload) 262144 timeout
+          request = authorize (Bearer token) (httpRequest policy "POST" url (JsonBody payload))
       response <- send request
       let body = response >>= \answer -> responseStatusResult (const False) (responseStatus answer) >> decodeBody (responseBody answer)
       -- Each answered request counts its tokens for the account.

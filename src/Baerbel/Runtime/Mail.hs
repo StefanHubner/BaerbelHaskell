@@ -7,7 +7,7 @@ import Baerbel.Core.JSON (decodeValue)
 import Baerbel.Core.Mail
 import Baerbel.Core.MailConfig (MailConfig(..))
 import Baerbel.Runtime.Effects (within)
-import Baerbel.Runtime.HTTP (newRawSender)
+import Baerbel.Runtime.HTTP (Client, rawSend)
 import Baerbel.Runtime.InboundMime (TextPart(PlainText), withMimeReader)
 import Baerbel.Runtime.Logging (Report)
 import Baerbel.Runtime.MailAWS
@@ -36,19 +36,19 @@ data Mail = Mail
   , mailDelegate :: PhoneTask -> IO ()
   }
 
-withMail :: Maybe MailConfig -> Database -> Report -> PlaceCall -> AccountCall -> ContactLookup -> (Maybe Mail -> IO a) -> IO a
-withMail Nothing _ _ _ _ _ action = action Nothing
-withMail (Just conf) database report place callFor contacts action = withMimeReader (either stopped initialize)
+withMail :: Client -> Maybe MailConfig -> Database -> Report -> PlaceCall -> AccountCall -> ContactLookup -> (Maybe Mail -> IO a) -> IO a
+withMail _ Nothing _ _ _ _ _ action = action Nothing
+withMail client (Just conf) database report place callFor contacts action = withMimeReader (either stopped initialize)
   where
-    MailConfig domain bucket region queue limit keys target names taskLimit phoneLimit = conf
+    MailConfig domain bucket region queue limit keys target names taskLimit phoneLimit limits = conf
     initialize parse = do
       initialized <- initializePortal database
       either stopped (const start) initialized
       where
         start = do
-          send <- newRawSender
           tasks <- newTQueueIO
-          let aws = mailAWS send region keys bucket queue
+          let send = rawSend client
+              aws = mailAWS send limits region keys bucket queue
               mail = Mail domain bucket limit aws (parse PlainText) (atomically . writeTQueue tasks)
               worker = runMailWorker (pruneAndPoll aws send parse) (threadDelay . secondsToMicros) logFailure
               taskWorker = forever (atomically (readTQueue tasks) >>= runPhoneTask aws send)

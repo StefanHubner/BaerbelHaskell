@@ -3,8 +3,7 @@ module Baerbel.Core.Provider
   ( Nullable(..), renamedOptions, referenceSize, referenceByteSize, truthy, optionalField, get, post, textParam
   , clean, firstOr, limitJson, combine ) where
 
-import Baerbel.Core.ProviderConfig (HttpPolicy(..))
-import Baerbel.Core.HTTP (Body(..), Request(..))
+import Baerbel.Core.HTTP (Body(..), HttpPolicy, Request(..), httpRequest)
 import Baerbel.Core.JSON (jsonOptions)
 import Data.Aeson.Types (parseMaybe)
 import Data.Aeson (Object, Options(..), FromJSON(..), ToJSON(..), Value(..), encode)
@@ -63,10 +62,10 @@ escapedLength char
   | otherwise = 1
 
 get :: HttpPolicy -> Text -> [(ByteString, Maybe ByteString)] -> Request
-get policy url query = Request "GET" url [] query EmptyBody (httpResponseBytes policy) (httpTimeoutSeconds policy)
+get policy url query = (httpRequest policy "GET" url EmptyBody) {requestQuery = query}
 
 post :: ToJSON a => HttpPolicy -> Text -> [(ByteString, Maybe ByteString)] -> a -> Request
-post policy url query body = Request "POST" url [] query (JsonBody resource) (httpResponseBytes policy) (httpTimeoutSeconds policy)
+post policy url query body = (httpRequest policy "POST" url (JsonBody resource)) {requestQuery = query}
   where resource = toJSON body
 
 textParam :: ByteString -> Text -> (ByteString, Maybe ByteString)

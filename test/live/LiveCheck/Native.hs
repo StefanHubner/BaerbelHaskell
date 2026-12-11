@@ -8,7 +8,7 @@ import Baerbel.Core.NoteMail (NoteMailRules(..))
 import Baerbel.Core.NoteRuntime (NoteObserverConfig(..))
 import Baerbel.Core.Speech (audiblePCM, splitFrames)
 import Baerbel.Runtime.Encoder (encodeAudio)
-import Baerbel.Runtime.HTTP (newRawSender)
+import Baerbel.Runtime.HTTP (newClient, rawSend)
 import Baerbel.Runtime.VAD (isSpeech, withVAD)
 import Data.Aeson (ToJSON(..), Value, genericToJSON)
 import Data.ByteString (ByteString)
@@ -28,7 +28,7 @@ instance ToJSON AudioReport where toJSON = genericToJSON (jsonOptions 5)
 
 nativeChecks :: Development -> Settings -> IO [CheckResult]
 nativeChecks development settings = do
-  sender <- newRawSender
+  sender <- rawSend <$> newClient
   let speech = synthesise (developmentSpeech development) settings sender
   result <- check "audio.tts_resample_vad_mp3" (nativeRoundTrip settings speech)
   pure [result]
