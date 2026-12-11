@@ -14,7 +14,7 @@ import Baerbel.Runtime.Port.AudioSocket
       readPacketOrEOF )
 import Baerbel.Runtime.Concurrent ( raceWorkers )
 import Baerbel.Runtime.Error ( Failure, Result, failure )
-import Baerbel.Runtime.Live ( Media(..) )
+import Baerbel.Runtime.Port.Media (Media(..))
 import Control.Concurrent
     ( ThreadId,
       forkIOWithUnmask,

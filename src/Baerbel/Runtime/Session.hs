@@ -18,13 +18,8 @@ import Baerbel.Runtime.EndCall
       EndEffects(..),
       executeEndCall,
       parseEndReason )
-import Baerbel.Runtime.Live
-    ( LiveConfig(liveFrameMicros),
-      appendTranscript,
-      LiveControls(playAnnouncement, hasPendingTools, stopSession),
-      Media(observeEvent, finishCall, beforeTool, observeInputAudio,
-            afterTool, progressSuppressed, sendAudio, muteInput, mediaPaused),
-      runLiveSession )
+import Baerbel.Runtime.Live (LiveConfig(liveFrameMicros), appendTranscript, runLiveSession)
+import Baerbel.Runtime.Port.Media (LiveControls(playAnnouncement, hasPendingTools, stopSession), Media(observeEvent, finishCall, beforeTool, observeInputAudio, afterTool, progressSuppressed, sendAudio, muteInput, mediaPaused))
 import Baerbel.Runtime.Logging ( Report, reportOwnerEvent )
 import Baerbel.Runtime.ManagedMedia
     ( Registry, ManagedCall(..), withManaged )

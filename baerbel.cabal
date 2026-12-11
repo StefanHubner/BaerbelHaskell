@@ -206,6 +206,7 @@ library
       Baerbel.Runtime.Port.AMI
       Baerbel.Runtime.Port.AudioSocket
       Baerbel.Runtime.Port.HTTP
+      Baerbel.Runtime.Port.Media
       Baerbel.Runtime.Port.WebSocket
       Baerbel.Runtime.Portal
       Baerbel.Runtime.PortalGoogle

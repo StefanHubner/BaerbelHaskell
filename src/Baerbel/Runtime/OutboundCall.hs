@@ -13,7 +13,8 @@ import Baerbel.Runtime.Port.AMI (AMI(..), AMIRules(..), Message, connectAMI, fie
 import Baerbel.Runtime.Concurrent (stateMVar, updateMVar)
 import Baerbel.Runtime.Effects (withResult, within)
 import Baerbel.Runtime.EndCall
-import Baerbel.Runtime.Live (LiveConfig, LiveControls(..), Media(..), runLiveSession)
+import Baerbel.Runtime.Live (LiveConfig, runLiveSession)
+import Baerbel.Runtime.Port.Media (LiveControls(..), Media(..))
 import Baerbel.Runtime.Logging (Report, reportOwnerEvent)
 import Baerbel.Runtime.Random (randomUUID)
 import Baerbel.Runtime.Usage (meterReport, meteredCall)

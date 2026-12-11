@@ -13,7 +13,7 @@ import Baerbel.Runtime.Port.AudioSocket
       Packet(..),
       PacketKind(..),
       readPacket )
-import Baerbel.Runtime.Live ( LiveControls, Media(..) )
+import Baerbel.Runtime.Port.Media (LiveControls, Media(..))
 import Control.Concurrent.Async ( race, withAsync )
 import Control.Concurrent.STM
     ( atomically,

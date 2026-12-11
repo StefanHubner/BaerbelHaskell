@@ -15,8 +15,8 @@ import Baerbel.Core.Incoming
 import Baerbel.Core.IncomingSession
 import Baerbel.Core.JSON ( resultValue, eventDelta )
 import Baerbel.Runtime.Port.AMI ( Channel(..) )
-import Baerbel.Runtime.Live
-    ( LiveConfig, Media(..), runLiveSession )
+import Baerbel.Runtime.Live (LiveConfig, runLiveSession)
+import Baerbel.Runtime.Port.Media (Media(..))
 import Baerbel.Runtime.Logging ( Report, reportIncomingEvent )
 import Baerbel.Runtime.ManagedMedia
     ( Registry, ManagedCall(..), withManaged )

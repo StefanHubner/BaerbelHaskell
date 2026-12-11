@@ -4,7 +4,7 @@ import Baerbel.Core.AudioMetrics
 import Baerbel.Runtime.Port.AudioSocket (SocketRules(..), readPacket, Packet(..), PacketKind(Audio))
 import Baerbel.Core.Error (failure)
 import Baerbel.Runtime.Config (loadSettings, rule)
-import Baerbel.Runtime.Live (Media(..))
+import Baerbel.Runtime.Port.Media (Media(..))
 import Baerbel.Runtime.ManagedMedia (newRegistry, withManaged, ManagedCall(..))
 import Baerbel.Runtime.Ringback (withRingback)
 import Baerbel.Runtime.Server (socketMedia)

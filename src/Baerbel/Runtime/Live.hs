@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Baerbel.Runtime.Live
-  ( LiveConfig(..), Media(..), AudioDelivery(..), LiveControls(..), ToolLimits(..), ToolCall(..), ToolBatch(..)
+  ( LiveConfig(..), AudioDelivery(..), ToolLimits(..), ToolCall(..), ToolBatch(..)
   , ToolState, emptyToolState, stepTools, rememberOutput, cachedOutput
   , runLiveSession, closeSession, audioCommand, toolOutputCommand, decodeAudio, abandonUncommitted, recoverable, appendTranscript, observeStarted
   ) where
@@ -77,6 +77,7 @@ import Data.Word ( Word64 )
 import GHC.Clock ( getMonotonicTimeNSec )
 import qualified Data.ByteString as BS
 import qualified Baerbel.Runtime.Effects as Effects
+import Baerbel.Runtime.Port.Media (LiveControls(..), Media(..))
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import qualified Data.Map.Strict as Map
@@ -84,26 +85,6 @@ import qualified Data.Set as Set
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Network.WebSockets as WS
-
-data Media = Media
-  { receiveAudio :: IO (Result (Maybe BS.ByteString))
-  , sendAudio :: BS.ByteString -> IO (Result AudioDelivery)
-  , finishCall :: IO (Result ())
-  , observeEvent :: Value -> IO ()
-  , muteInput :: IO Bool
-  , beforeTool :: (Value -> IO (Result ())) -> Text -> IO (Result ())
-  , installControls :: LiveControls -> IO ()
-  , observeInputAudio :: BS.ByteString -> IO ()
-  , afterTool :: Text -> Value -> IO ()
-  , mediaPaused :: IO Bool
-  , mediaEpoch :: IO Int, progressSuppressed :: IO Bool
-  }
-
-data LiveControls = LiveControls
-  { playAnnouncement :: LiveConfig -> Text -> Int -> Bool -> IO (Result Bool)
-  , hasPendingTools :: Text -> IO Bool
-  , stopSession :: IO ()
-  }
 
 data Runtime = Runtime
   { connection :: WS.Connection, config :: LiveConfig, media :: Media
