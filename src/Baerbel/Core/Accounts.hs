@@ -3,10 +3,10 @@ module Baerbel.Core.Accounts where
 import Baerbel.Core.Asterisk (accountEntryContext)
 import Baerbel.Core.Config (Global(..), Settings(..), User(..), booleanSetting, resolveSettings, rule, setting)
 import Baerbel.Core.Error (Result, failure)
-import Baerbel.Core.Pin (parsePinHash)
+import Baerbel.Core.Pin (PinHash, parsePinHash)
 import Baerbel.Core.PhoneNumber (callingCode)
 import Baerbel.Core.Routing (RouteSettings(..), isE164, parseRoutes)
-import Control.Monad (unless, void)
+import Control.Monad (unless)
 import Data.Aeson (Value(..))
 import qualified Data.Aeson.KeyMap as KeyMap
 import Data.List (nub)
@@ -16,6 +16,8 @@ import Data.Text (Text)
 import qualified Data.Text as T
 
 data Plan = Standard | Pro deriving (Eq)
+
+data TaskCalls = NoTaskCalls | SignupCalls | WorldwideCalls deriving (Eq)
 
 data Account = Account
   { accountPlan :: Plan, accountName :: Text, accountPhone :: Text, accountEnvironment :: Map Text Text
@@ -27,59 +29,59 @@ data Account = Account
 -- The account's own settings from the database, with its plan's switches.
 data AccountConfig = AccountConfig
   { liveVoice :: Text, assistant :: Text, language :: Text, ownerName :: Text, mobile :: Text
-  , greetingText :: Text, instructionsText :: Text, pinHash :: Text, putThrough :: Text, eventsFile :: Text
-  , useWindguru :: Bool, ownerNotes :: Bool, noteTaker :: Bool, taskCalls :: Bool, screening :: Bool
+  , greetingText :: Text, instructionsText :: Text, pinHash :: Maybe PinHash, putThrough :: Text, eventsFile :: Text
+  , useWindguru :: Bool, ownerNotes :: Bool, noteTaker :: Bool, taskCalls :: TaskCalls, screening :: Bool
   , messages :: Bool, incomingSms :: Bool, directCalls :: Bool, routes :: RouteSettings }
 
 -- An account with its settings and the call configuration parsed from them.
 data Subscriber = Subscriber { subscriberAccount :: Account, subscriberSettings :: Settings, subscriberConfig :: AccountConfig }
 
 subscriber :: Account -> Settings -> Result Subscriber
-subscriber account settings = do
-  codes <- rule settings "phone_numbers" "metadata"
-  code <- callingCode codes (accountLine account)
-  Subscriber account settings <$> accountConfig code settings
+subscriber account settings = rule settings "phone_numbers" "metadata" >>= country >>= configure
+  where
+    country codes = callingCode codes (accountLine account)
+    configure code = Subscriber account settings <$> accountConfig code settings
 
 accountSettings :: Global -> Map Text Text -> Map Text Account -> Result (Map Text Subscriber)
-accountSettings global shared accounts = do
-  unless separatePhones invalid
-  checkKeys "shared" infrastructure shared
-  subscribers <- Map.traverseWithKey prepare accounts
-  let active switch = filter (switch . subscriberConfig) (Map.elems subscribers)
-      sharedResource key = length (active key) <= 1
-  unless (all sharedResource [homeEnabled . routes, incomingSms]) overlap
-  Right subscribers
+accountSettings global shared accounts = unless separatePhones invalid *> checkKeys "shared" infrastructure shared
+  *> Map.traverseWithKey prepare accounts >>= checkResources
   where
     entries = Map.elems accounts
-    separatePhones = not (null entries) && unique (map accountPhone entries)
-    prepare name account = do
-      unless (validId name && isE164 (accountPhone account)) invalid
-      let plan = accountPlan account
-          private = accountEnvironment account
-      checkKeys name (personalKeys plan) private
-      base <- planFeatures global plan
-      extra <- if accountEnterprise account then namedFeatures global "Enterprise" else Right Map.empty
-      let features = Map.union extra base
-      let values = Map.union shared private
-          identity = Map.fromList [("OWNER_MOBILE_E164", accountPhone account), ("INCOMING_OWNER_NAME", accountName account)]
-          scoped = Map.union identity values
-          settings = resolveSettings global (User (Map.union features scoped))
-      let pin = setting settings "PHONE_ASSISTANT_PRIVATE_PIN_HASH"
-      unless (T.null pin) (void (parsePinHash pin))
-      subscriber account settings
+    separatePhones = unique (map accountPhone entries)
+    checkResources subscribers = subscribers <$ unless (all available [homeEnabled . routes, incomingSms]) overlap
+      where available switch = length (filter (switch . subscriberConfig) (Map.elems subscribers)) <= 1
+    prepare name account = unless (validId name && isE164 (accountPhone account)) invalid
+      *> checkKeys name (personalKeys plan) private *> (features >>= subscriber account . resolveSettings global . User . (`Map.union` scoped))
+      where
+        plan = accountPlan account
+        private = accountEnvironment account
+        features = flip Map.union <$> planFeatures global plan <*> extra
+        extra | accountEnterprise account = namedFeatures global "Enterprise"
+              | otherwise = Right Map.empty
+        identity = Map.fromList [("OWNER_MOBILE_E164", accountPhone account), ("INCOMING_OWNER_NAME", accountName account)]
+        scoped = Map.unions [identity, shared, private]
     overlap = Left (failure "account_resources_overlap")
     invalid = Left (failure "invalid_accounts")
 
 -- The calling code is the account's own number's.
 accountConfig :: Text -> Settings -> Result AccountConfig
-accountConfig code settings = AccountConfig (value "OPENAI_LIVE_VOICE") (settingsAssistantName settings)
-    (settingsDefaultLanguage settings) (value "INCOMING_OWNER_NAME") (value "OWNER_MOBILE_E164")
-    (value "PHONE_ASSISTANT_GREETING") (value "PHONE_ASSISTANT_LIVE_INSTRUCTIONS") (value "PHONE_ASSISTANT_PRIVATE_PIN_HASH")
-    (value "PHONE_ASSISTANT_PUT_THROUGH") (value "INCOMING_EVENTS_FILE")
-  <$> switch "PHONE_ASSISTANT_WINDGURU" <*> switch "PHONE_ASSISTANT_OWNER_NOTES" <*> switch "PHONE_ASSISTANT_NOTE_TAKER"
-  <*> switch "PHONE_ASSISTANT_TASK_CALLS" <*> switch "INCOMING_SCREENING_ENABLED" <*> switch "INCOMING_MESSAGES_ENABLED"
+accountConfig code settings = build <$> parsedPin
+  <*> switch "PHONE_ASSISTANT_WINDGURU" <*> switch "PHONE_ASSISTANT_OWNER_NOTES" <*> switch "PHONE_ASSISTANT_NOTE_TAKER"
+  <*> tasks <*> switch "INCOMING_SCREENING_ENABLED" <*> switch "INCOMING_MESSAGES_ENABLED"
   <*> switch "INCOMING_SMS_ENABLED" <*> switch "PHONE_ASSISTANT_DIRECT_CALLS" <*> parseRoutes code settings
   where
+    tasks = case value "PHONE_ASSISTANT_TASK_CALLS" of
+      "none" -> Right NoTaskCalls
+      "signup" -> Right SignupCalls
+      "any" -> Right WorldwideCalls
+      _ -> Left (failure "invalid_setting:PHONE_ASSISTANT_TASK_CALLS")
+    encoded = value "PHONE_ASSISTANT_PRIVATE_PIN_HASH"
+    parsedPin | T.null encoded = Right Nothing
+              | otherwise = Just <$> parsePinHash encoded
+    build hash = AccountConfig (value "OPENAI_LIVE_VOICE") (settingsAssistantName settings)
+      (settingsDefaultLanguage settings) (value "INCOMING_OWNER_NAME") (value "OWNER_MOBILE_E164")
+      (value "PHONE_ASSISTANT_GREETING") (value "PHONE_ASSISTANT_LIVE_INSTRUCTIONS") hash
+      (value "PHONE_ASSISTANT_PUT_THROUGH") (value "INCOMING_EVENTS_FILE")
     value = setting settings
     switch = booleanSetting settings
 

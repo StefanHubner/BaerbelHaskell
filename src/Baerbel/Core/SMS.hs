@@ -51,6 +51,10 @@ data Receipt = Receipt
   deriving (Eq, Show, Generic)
 instance ToJSON Delivery where toJSON = String . deliveryText
 instance ToJSON Receipt where toJSON = genericToJSON ((jsonOptions 7) {omitNothingFields = True})
+
+skippedReceipt :: Receipt
+skippedReceipt = Receipt Skipped Nothing Nothing
+
 deliveryText :: Delivery -> Text
 deliveryText Sent = "sent"
 deliveryText Failed = "failed"

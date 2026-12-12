@@ -6,6 +6,7 @@ module Baerbel.Core.Incoming
 
 import qualified Baerbel.Core.JSON as JSON
 import Baerbel.Core.AMI (Channel(..), incomingEndpoint)
+import Control.Monad (join)
 import Baerbel.Core.Error (failure, orFailure, Result)
 import Data.Aeson (Value(..), FromJSON(..), genericParseJSON)
 import Baerbel.Core.JSON (camelOptions)
@@ -51,13 +52,11 @@ reasons = ["personal", "business", "delivery", "urgent", "uncertain", "marketing
 screenDecision :: Bool -> KM.KeyMap Value -> Result Decision
 screenDecision messageOnly fields
   | keys fields `notElem` allowed = Left (failure "invalid_screening_decision")
-  | otherwise = do
-      choice <- textField "decision" fields
-      reason <- textField "reason" fields
-      name <- optionalText "caller_name" 40 fields
-      summary <- optionalText "summary" 160 fields
-      choose messageOnly choice reason name summary
-  where allowed = [sort ["decision", "reason"], sort ["decision", "reason", "caller_name", "summary"]]
+  | otherwise = join decision
+  where
+    allowed = [sort ["decision", "reason"], sort ["decision", "reason", "caller_name", "summary"]]
+    decision = choose messageOnly <$> textField "decision" fields <*> textField "reason" fields
+      <*> optionalText "caller_name" 40 fields <*> optionalText "summary" 160 fields
 
 choose :: Bool -> Text -> Text -> Text -> Text -> Result Decision
 choose messageOnly choice reason name summary

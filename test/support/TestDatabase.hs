@@ -18,35 +18,37 @@ import System.Process (readProcess, readProcessWithExitCode)
 
 -- A throwaway cluster from the installed server binaries, reached through the libpq environment while the action runs.
 withCluster :: IO a -> IO a
-withCluster action = withSystemTempDirectory "baerbel-pg" $ \directory -> do
-  binaries <- takeWhile (/= '\n') <$> readProcess "pg_config" ["--bindir"] ""
-  let tool name arguments = readProcessWithExitCode (binaries </> name) arguments "" >>= checked name
-      cluster = directory </> "data"
-      control command = tool "pg_ctl" ["-D", cluster, "-w", "-m", "immediate", "-l", directory </> "log", "-o", options, command]
-      options = "-k " <> directory <> " -c listen_addresses='' -F"
-  tool "initdb" ["-D", cluster, "-A", "trust", "-U", "postgres", "-E", "UTF8", "--locale=C", "--no-sync"]
-  setEnv "PGHOST" directory
-  setEnv "PGUSER" "postgres"
-  bracket_ (control "start") (control "stop") action
+withCluster action = withSystemTempDirectory "baerbel-pg" $ \directory ->
+  readProcess "pg_config" ["--bindir"] "" >>= \output ->
+    let binaries = takeWhile (/= '\n') output
+        tool name arguments = readProcessWithExitCode (binaries </> name) arguments "" >>= checked name
+        cluster = directory </> "data"
+        control command = tool "pg_ctl" ["-D", cluster, "-w", "-m", "immediate", "-l", directory </> "log", "-o", options, command]
+        options = "-k " <> directory <> " -c listen_addresses='' -F"
+    in sequence_
+      [ tool "initdb" ["-D", cluster, "-A", "trust", "-U", "postgres", "-E", "UTF8", "--locale=C", "--no-sync"]
+      , setEnv "PGHOST" directory
+      , setEnv "PGUSER" "postgres"
+      ] *> bracket_ (control "start") (control "stop") action
   where
     checked _ (ExitSuccess, _, _) = pure ()
     checked name (_, _, err) = fail (name <> " failed: " <> err)
 
 -- A fresh database with the current schema, and a plain connection to it for fixtures; dropped afterwards.
 withTestDatabase :: (Database -> Connection -> IO a) -> IO a
-withTestDatabase action = do
-  name <- ("t" <>) . filter isAlphaNum . toString <$> nextRandom
-  let info = "dbname=" <> name
-  bracket_ (admin ("CREATE DATABASE " <> name)) (admin ("DROP DATABASE " <> name <> " WITH (FORCE)")) $
-    bracket (connectPostgreSQL (pack info)) close $ \connection -> do
-      opened <- withDatabase (Text.pack info) "config/schema.sql" (\database -> Right <$> action database connection)
-      either (fail . show) pure opened
+withTestDatabase action =
+  nextRandom >>= \uuid ->
+    let name = "t" <> filter isAlphaNum (toString uuid)
+        info = "dbname=" <> name
+    in bracket_ (admin ("CREATE DATABASE " <> name)) (admin ("DROP DATABASE " <> name <> " WITH (FORCE)")) $
+      bracket (connectPostgreSQL (pack info)) close $ \connection ->
+        withDatabase (Text.pack info) "config/schema.sql" (\database -> Right <$> action database connection) >>= either (fail . show) pure
 
 -- A fresh database with one Standard account, "test".
 withTestAccount :: (AccountStore -> Connection -> IO a) -> IO a
-withTestAccount action = withTestDatabase $ \database connection -> do
+withTestAccount action = withTestDatabase $ \database connection ->
   void (execute_ connection "INSERT INTO users (id,user_type,name,phone,pin_hash) VALUES ('test','Standard','Test','+447700900123','')")
-  action (AccountStore database "test") connection
+    *> action (AccountStore database "test") connection
 
 admin :: String -> IO ()
 admin statement = bracket (connectPostgreSQL "dbname=postgres") close (\connection -> void (execute_ connection (Query (pack statement))))

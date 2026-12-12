@@ -53,7 +53,10 @@ instance FromJSON ToolSettings where
 withToolSettings :: Global -> [ToolSettings] -> Global
 withToolSettings global configs = global {globalRules = rules, globalTools = tools}
   where
-    tools = Map.unions (map toolSettingsTools configs)
+    tools = Map.adjust (map (mapStrings expand)) "MAIL_TASK_TOOLS" catalogue
+    catalogue = Map.unions (map toolSettingsTools configs)
+    expand "{{call_languages}}" = toJSON (Null : map String (languageIds global))
+    expand text = String text
     providers = Map.unions (map toolSettingsProviders configs)
     rules = Map.insert "providers" (toJSON <$> providers) (globalRules global)
 
@@ -120,13 +123,16 @@ liveCatalogue :: Text -> Global -> [Map Text Text]
 liveCatalogue key global = fromRight [] (maybe (Right []) (decodeValue "live_catalogue") entry)
   where entry = Map.lookup key =<< Map.lookup "live" (globalRules global)
 
--- Fill the assistant-name placeholder in every string of a configured value.
-fillAssistantName :: Text -> Value -> Value
-fillAssistantName name value = case value of
-  String text -> String (Text.replace "{{assistant_name}}" name text)
-  Array items -> Array (fmap (fillAssistantName name) items)
-  Object fields -> Object (fmap (fillAssistantName name) fields)
+-- Expand placeholders in configured strings, leaving object keys untouched.
+mapStrings :: (Text -> Value) -> Value -> Value
+mapStrings expand value = case value of
+  String text -> expand text
+  Array items -> Array (fmap (mapStrings expand) items)
+  Object fields -> Object (fmap (mapStrings expand) fields)
   other -> other
+
+fillAssistantName :: Text -> Value -> Value
+fillAssistantName name = mapStrings (String . Text.replace "{{assistant_name}}" name)
 
 -- The language whose instruction file is complete (rules.live.base_language);
 -- every other language overlays it key by key.

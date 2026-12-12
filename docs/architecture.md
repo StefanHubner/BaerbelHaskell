@@ -1,117 +1,144 @@
-# Functional core and imperative shell
+# How Bärbel works
 
-Production modules live under two feature-oriented namespaces: `Baerbel.Core.*` in `src/Baerbel/Core/`, and `Baerbel.Runtime.*` in `src/Baerbel/Runtime/`. Runtime imports Core. Core imports only other Core modules and reviewed external APIs. There is no shared monad or universal command interpreter hiding effects.
+[System diagram](../architecture/BAERBEL_SYSTEM_ARCHITECTURE.svg) · [Diagram source and rendering](../architecture/README.md) · [Interfaces](interfaces.md) · [Configuration](configuration.md)
 
-The core receives immutable values: decoded events, state snapshots, settings, timestamps and provider results. It returns new values, failures or decisions. The shell reads external data, owns mutable state and resources, invokes the core, and performs the selected operations. Runtime may re-export a feature's pure symbols for callers; no compatibility modules remain at the old paths.
+[`app/Main.hs`](../app/Main.hs) starts the same executable in two modes.
+`phone-assistant.service` runs `phone-assistant-server CONFIG` for calls,
+mail and tasks. `baerbel-portal.service` runs `phone-assistant-server --portal CONFIG FRONTEND`
+for the website, account API, subscription checks and signup emails. Both
+processes use PostgreSQL. Asterisk owns SIP, RTP, dialling and bridging.
+[`asteriskconfig`](../app/AsteriskMain.hs) renders the PBX configuration.
+[`phone-assistant-gmail-auth`](../app/AuthMain.hs) handles desktop Google
+consent for Gmail, Calendar and Contacts.
 
-| Feature | Core responsibility | Runtime responsibility |
-|---|---|---|
-| Configuration and startup | Settings, rules, validation and service descriptions. | Read shared application/reference and private user files, open resources and construct enabled capabilities. |
-| Live speech | Protocol envelopes, tool batches, transcript reduction and turn decisions. | Live WebSocket streams, queues, native audio processing and paced playback. |
-| Telephony and public screening | AudioSocket/AMI values, canonical number validation, routing, ownership decisions, call transitions and restricted session configuration. | Listeners, native channel checks, dialing, media pause/reattachment and restricted session execution. |
-| Personal integrations | Typed requests, provider result parsing, pagination, reference selection and profile transitions. | Authenticated requests, call-local caches and durable side effects. |
-| Notes, messages and call completion | Transcript selection, delivery/result interpretation, note/PIN/end-call decisions and event cursors. | Email delivery, notification workers, PIN input, farewell playback and hangup. |
-| Persistence, authorization and shared support | Failure values, JSON codecs, request/receipt types, timestamps and metrics calculations. | Private files, PostgreSQL transactions, token refresh, consent, logging, deadlines and cleanup. |
+## Functional core and imperative shell
 
-These are feature modules, not one large core module. For example, `Core.Live` owns `ToolState` and `stepTools`; `Runtime.Live` owns `Media`, connections and queues. `Core.Profile` owns `ProfileState` and `transition`; `Runtime.Profile` owns the `ProfileStore` capability and invokes it. `Core.HTTP` defines request/response values, while `Runtime.HTTP` sends requests. `Core.AMI` defines messages and channels, allowing pure call-state logic to avoid importing the AMI connection implementation.
+[`Baerbel.Core`](../src/Baerbel/Core/) receives immutable settings, events,
+timestamps and state. It returns decisions, new values or a failure.
+[`Baerbel.Runtime`](../src/Baerbel/Runtime/) obtains those observations,
+opens resources and executes the decisions. Dependencies run from Runtime
+to Core. A state transition stays inside the transaction or lock that owns
+its inputs.
 
-`Core.PhoneNumber` validates numbers using typed libphonenumber 9.0.42 reference metadata in the `metadata` field of `config/phone-numbers.json`. The runtime loads this shared reference file beside the supplied global configuration, keeping the server's `GLOBAL USER` arguments unchanged. Application startup compiles its regex rules once and passes the resulting pure `NumberValidator` to owner dialing and home routing; regex matching automata are built lazily on first use. Calling-code selection, shared-country regions, restricted number types and rejection of canonical-prefix repairs remain data-driven. No phone-number FFI or native resource is involved. The deterministic refresh utility records upstream provenance. See the [phone-number compatibility notes](../native/README.md).
+| Area | Core | Runtime |
+| --- | --- | --- |
+| Account and call policy | `Accounts.accountSettings`, `Call.parseCallRules`, `Routing.selectRoute` | `Accounts.loadInstallation`, `Application.runAccounts` |
+| Live conversation | `Session` builds prompts and tool lists. `Live.stepTools` reduces tool events. | `Live.runLiveSession` runs the bridge. `Port.Media` defines the audio and control operations. |
+| Provider requests | `HTTP` and the provider modules construct requests and interpret responses. | `Port.HTTP` owns TLS, request limits and authentication. `Services` builds the tools available to this caller. |
+| Account state | `Profile.transition`, `Ledger` and `SMS` compute changes and delivery decisions. | `Store.Database.transact` runs serializable transactions. `Store.Tables` maps Beam records to [the schema](../config/schema.sql). |
+| Website and billing | `Portal`, `Portal.Config` and `Portal.Revolut` interpret registration, configuration and payment data. | `Portal` serves requests. `Portal.Payments` talks to Revolut. `Store.Portal` persists changes. |
 
-## Configuration and scope
+[ArchitectureSpec](../test/ArchitectureSpec.hs) checks module placement,
+the [Core import list](../architecture/core-imports.txt), effectful types and
+operations, configuration access and database imports. Database access belongs
+to `Runtime.Store.*`. `make check` runs HLint, Stack tests and Haskell Language
+Server typechecking in that order. The compiler treats missing signatures and
+other enabled warnings as errors.
 
-`config/global.yaml` holds application defaults, prompts, tool schemas and policy. `config/phone-numbers.json` holds reference numbering data shared by all calls. One private user file supplies the current user's credentials, integration settings and state paths. Unused imported rule snapshots and voice lists have been removed. Production releases contain the two shared configuration files and exclude development-only assets.
+## From a call to a session
 
-Production speech uses Live only. The runtime resamples audio for the live connection.
+1. [`Runtime.Application.runAccounts`](../src/Baerbel/Runtime/Application.hs)
+   opens the listeners, trace writer and mail workers. `accountIngress` looks up
+   current accounts for FastAGI. Standard owners enter through the shared
+   number. Pro owners use their dedicated line. `Core.Accounts.callerAccount`
+   checks both the presented phone number and the entry. For public calls,
+   the [dialplan](../config/asterisk/extensions.conf.in) sets `PA_ACCOUNT`
+   from the dedicated line before forwarding to screening.
+2. Asterisk passes an AudioSocket UUID. The runtime checks AMI channel
+   identity and permissions before opening the account's services. Owner
+   access relies on the trusted PBX and presented caller number. Protected
+   Gmail tools additionally require the local keypad PIN.
+3. [`Runtime.Session.ownerSession`](../src/Baerbel/Runtime/Session.hs) and
+   [`Runtime.IncomingSession.incomingSession`](../src/Baerbel/Runtime/IncomingSession.hs)
+   use separate media registries. The public session can use a fixed caller
+   lookup and restricted screening decisions. It has no owner tools. The
+   configured local Pro line handles public forwarding and the handset.
+4. `Runtime.Speech` uses the system's libsoxr to resample PCM between
+   Asterisk and the Live WebSocket. `Core.Concurrent.frameSchedule`
+   keeps a continuous playback deadline and rebases after a stall. The
+   runtime suppresses stale audio across pauses and handoffs. At shutdown,
+   `closeSession` waits a bounded time for the provider's acknowledgement
+   and reports final usage when available.
 
-The deployed configuration selects backend `gpt-6.2-sol`, reasoning effort `low` and service tier `priority` (Fast) in `session.delegation.responses`; the Live speech model remains unchanged. Restricted sessions use the same backend settings with their existing restricted tools. Announcements retain client delegation. A focused target Live check verified two completed backend responses and an exact synthetic tool round trip; the provider reported `fast` for the requested `priority` tier. This is functionality evidence, not a latency benchmark.
+[`Runtime.Services.withServices`](../src/Baerbel/Runtime/Services.hs) opens
+services with the current account settings and grants. Both startup accounts
+and later signups use `accountCallHandler` for owner calls. Enterprise enables
+connected Google services. Each call owns its provider references and tool
+state. Gmail and Calendar mutations reserve a receipt before submission so
+an unknown outcome cannot cause an automatic resend.
+`Store.Accounts.accountMemory` commits profile changes atomically.
+Windguru reads saved spot IDs
+from the account's profile and returns results per spot and forecast model,
+so a failed request leaves the other forecasts available.
 
-Account routing resolves a registered phone to one user and its Standard or Pro type. The production configuration puts shared policy and credentials in `/etc/phone-assistant/global.yaml`. One PostgreSQL database holds users, preferences and PIN hashes, normalized OAuth clients and account grants, individual memory entries, delivery receipts and event cursors. User-scoped keys and foreign keys separate these resources. Google tools are instantiated only for services the selected user has connected; each connection owns its in-memory refresh cache.
+## Email, delegated work and notes
 
-The shared telephone number serves Standard accounts after matching the registered caller number. Asterisk asks Bärbel to look up the phone through local FastAGI and marks the accepted channel with its account ID. The existing per-call PIN gate still applies to protected Gmail tools. A dedicated number routes its Pro owner through the same check and other calls into restricted screening. Asterisk authenticates the shared number and Bristol on separate SIP endpoints. Bristol is selected by the called To number and restricted to A&A source addresses. Asterisk supplies an account ID for screening, handoff announcements and the optional trusted handset. The runtime verifies the account against the matched AMI channel before picking the account's services, storage or managed audio registry. Telematica remains an Asterisk carrier binding. The running dialplan supports one dedicated number and the existing optional handset. See [configuration reference](configuration.md) for file locations and ownership.
+[`Runtime.Mail.withMail`](../src/Baerbel/Runtime/Mail.hs) polls SQS for SES
+notifications, reads message bodies from S3 and runs the in-memory queue
+for work delegated by phone. `Runtime.InboundMime` loads the system's GMime
+library to extract message text. Email tasks require an authenticated sender
+matching the account's verified address. A spoken `task_delegate` becomes
+a `PhoneTask` for execution after the call.
 
-The operator provisions database accounts privately and can issue a random four-digit PIN using `phone-assistant-server --issue-pin CONFIG ACCOUNT`. This saves a salted hash and sends the PIN to the registered UK mobile through the existing SMS provider. The service reads account settings and connections at startup. The database can import an existing Google authorization export using `--connect-google`; each import targets an account and one service.
+Both [`emailCommand` and `phoneCommand`](../src/Baerbel/Runtime/MailTasks.hs)
+construct the same inputs for `runTask`. `runMailTurn` reserves the action
+before an external call or report. For an errand, `destination` resolves a
+number or contact, [`Core.Call.forErrand`](../src/Baerbel/Core/Call.hs)
+applies the plan and `forParty` chooses the language. A requested language
+wins over a number prefix, then the owner's default. The report uses the
+owner's language. See the [task matrix](task-matrix.md) for destinations,
+timings and report channels.
 
-## Values, capabilities and mutable state
+[`Runtime.OutboundCall.placeOutboundCall`](../src/Baerbel/Runtime/OutboundCall.hs)
+registers a one-use UUID and originates the call through AMI. `claimOutbound`
+routes the returning socket to the task conversation. The task can end the
+call but cannot invoke the owner's tools. `Core.CallTranscript` collects
+speaker turns for the report. The owner receives a reply by email or phone
+according to the request and plan.
 
-An `IO` field is appropriate in a runtime capability record. The `ProfileStore` field `profileRead :: IO (Result ProfileState)` and the `Media` field `sendAudio :: ByteString -> IO (Result AudioDelivery)` explicitly describe external operations. Constructing those records is pure; executing their fields performs effects. The core receives the resulting profile or audio-delivery values, rather than the capability record.
+Dictated notes use `Runtime.Mail.sendNote`. Meeting notes enter the same
+task worker after the spoken notice. Both send a summary and a UTF-8 text
+attachment from the account's Bärbel mailbox through SES. The application
+streams voice without saving new WAV or MP3 recordings.
 
-The distinction also applies to records without an `IO` field. `Runtime.Notes.Cell` contains an `Async` handle, and runtime message jobs contain `TMVar`/`TVar` handles. Those are runtime resource/state holders. `NoteState`, `Transcript`, `ScreeningContext` and `ToolState` are immutable core values. Pure helper functions that assemble capabilities or update resource wrappers remain alongside their runtime owners.
+## Accounts and subscriptions
 
-The shell supplies clocks, random identifiers and external results explicitly. Core transitions are applied inside the existing atomic boundaries: a pure transition does not justify moving its state read or write outside an STM transaction or MVar lock. Accepted-note registration remains masked, delivery workers still drain, and unrelated transcript events still request no state write.
+[`Runtime.Portal.route`](../src/Baerbel/Runtime/Portal.hs) handles browser
+requests, verified sessions, admin access and signed Revolut notifications.
+Phone and email verification precede [checkout](registration-backend.md#revolut-card-payments).
+Payment activates Standard service. A paid Pro registration waits for an
+operator to stage the line,
+apply the Asterisk configuration and activate the account.
 
-## Enforcing the boundary
+[`Runtime.Portal.Payments`](../src/Baerbel/Runtime/Portal/Payments.hs)
+reads the subscription and its billing cycle. `cancelSubscription` resolves
+the paid period before stopping renewal. Webhooks and daily reconciliation
+read Revolut's state through `settleSubscription`. All three paths call
+[`Store.Portal.confirmSubscription`](../src/Baerbel/Runtime/Store/Portal.hs).
+`web_subscriptions` tracks billing state separately from registration status.
+`web_service_ends` stores the cutoff and, at suspension, the status to resume
+if an overdue payment succeeds.
 
-`test/ArchitectureSpec.hs` checks that production modules are placed in Core or Runtime. For Core it rejects Runtime imports, external imports absent from [the reviewed import list](../architecture/core-imports.txt), effect types and capabilities, mutable/native handles, unsafe effect execution and effect-generating extensions. It also rejects common clock/file/output operations even when their module supplies permitted pure functions. Comments and quoted text are excluded from these source checks.
+`billingWorker` checks saved deadlines locally every five seconds, including
+when Revolut is unreachable. `expireServices` marks due registrations
+`expired`. `Store.Tables.serviceActive` excludes inactive registrations
+from new calls, tasks and mail. The customer keeps the account and can
+sign in to delete it. Explicit account deletion stops billing and removes
+the account immediately. Portal email queues track welcome messages,
+operator notices and subscription notices separately.
 
-The import list is an explicit review boundary, not a claim that every export of an allowed package is pure. The source checks complement Haskell's types and code review. `package.yaml` enables `-Werror=missing-signatures`, so a missing top-level signature fails compilation. `make test` runs the architecture checks with the behavioral tests. `make check` also runs HLint and language-server diagnostics. These checks do not establish production or real-call behavior.
+## Traces and administration
 
-## Permissions and lifetimes
+[`Runtime.Trace.observeCall`](../src/Baerbel/Runtime/Trace.hs) sends owner,
+screening and task dialogue to one asynchronous writer.
+[`Store.Trace.saveTrace`](../src/Baerbel/Runtime/Store/Trace.hs) appends
+events to `call_trace` and prunes older rows on writes. Only owner dialogue
+also goes to the phone service log. `transcriptCalls` lists retained calls,
+including those with no speech. `callTranscript` reads one account and call
+in timestamp and row order. `Core.Logging.transcriptLines` combines speech
+fragments into speaker turns for the admin dialog.
 
-Owner and public listeners use separate managed-media registries. An incoming socket cannot reuse an owner's paused entry. AMI binding checks native channel ownership before exposing native dialing. Public sessions receive only their restricted schemas and prompts. The runtime may perform a fixed Contacts directory lookup for public screening; this does not expose owner tools to the caller. A model, transcript, contact, email or provider response cannot choose a recipient for SMS or voice notes, a filesystem path, or a dialplan destination.
-
-Owner ingress retains the original loopback/Asterisk trust boundary. It is not new independent caller authentication. The existing keypad PIN applies to the configured protected email tools. Successful local keypad verification updates Live before releasing the waiting protected tool, so an earlier retry prompt does not hide its returned result. Keep this limitation explicit when describing deployments.
-
-Each call owns provider reference caches and conversation state. Account credentials, refresh caches and one prepared profile store are shared within the service scope. Pure shared service descriptions are distinct from factories that allocate call-local resources. Accepted profile operations drain their scoped worker. Accepted note/message sends have independent bounded lifetimes and drain before their underlying sender and ledger close. Async cancellation is never translated into a retry. Unknown provider outcomes remain durable and non-retryable.
-
-Live cleanup stops and joins the bridge workers before provider finalization. If `session.start` was sent, an established session sends `session.close` and waits for `session.closed` within `rules.runtime.close_micros`; a session still starting only attempts the send within `startup_close_micros`. An already acknowledged closure needs no second request. The final `phone.session_closed` log follows this bounded exchange and records the actual acknowledgement and final usage when supplied. A timeout or transport failure does not fabricate acknowledgement, retry a call or replace the original session outcome.
-
-Continuous Live input and playback use an absolute frame deadline. `Core.Concurrent.frameSchedule` computes the next deadline from supplied timestamps: ordinary scheduler lateness does not shift the stream clock, while a stall longer than one frame rebases it to avoid a burst of overdue frames. `Runtime.Concurrent.paceStream` owns the clock read and interruptible wait. Live resets input epochs after that wait and checks output generation/pause state both before and after it; obsolete audio stays suppressed. The first delivered output establishes its subsequent deadline from actual delivery time. Worker cancellation and resource ownership are unchanged.
-
-The shared `phone.tool` log projection includes the tool failure code alongside existing status, identifier and elapsed-time fields. It does not add tool arguments, returned content or credentials. These pacing and diagnostic corrections passed local and focused target-provider checks and remain included in the active release started at 2026-11-25T19:48:47Z.
-
-## Persistence
-
-The production PostgreSQL database holds each account's Google connections,
-memory entries, Gmail and Calendar receipts, SMS receipts and PBX event
-cursor. Every row for these resources is scoped by account ID. A
-reservation is written before a side effect. A duplicate returns the
-existing receipt without repeating the side effect. Calendar checks the
-receipt before scanning conflicts.
-
-Profile reads see a coherent transaction and updates persist atomically.
-Context and Windguru consume typed profile state directly. Saved values
-are reference facts. During an owner call, notes select the caller’s words from bounded transcript history in memory. Bärbel sends the summary in the body and the selected words as a UTF-8 text attachment through SES. Dictated and meeting notes both go from the account’s baerbel.io mailbox to its verified destination.
-
-Windguru forecast parsing uses timestamps to address readings. A forecast array must cover every timestamp; trailing readings with no timestamp are ignored, while short arrays remain invalid. Saved-set results retain each member's independent provider failure, so one failed member does not hide available forecasts. The target checks and corrective release activation are recorded in [the migration record](migration.md#corrective-release-activated).
-
-The `asteriskconfig` installer joins SIP accounts in PostgreSQL with the
-private site YAML and reusable PBX templates to render the files in
-`/etc/asterisk/phone-assistant/`. It attaches the relevant stock module
-includes, preserving existing administrator settings. Each Pro account
-uses the same SIP template and a distinct endpoint. The site YAML ties
-the existing handset and provider routes to the selected Pro account. The
-UK handset route requests that account’s DID as caller ID on the A&A
-outbound trunk. The Austrian route uses the Telematica caller ID.
-
-## Deployment boundary
-
-Haskell is active in the existing `phone-assistant.service`. Post-activation checks verified the installed executable, a stable process with zero restarts, owner/public/FastAGI loopback listeners and active Asterisk. That cutover left the Asterisk dialplan in place. Independent loaded-dialplan inspection was denied by the available SSH/AMI permissions. A subsequent real owner Gmail call was attributed entirely to the deployed Haskell process; two searches succeeded and provider finalization was acknowledged. A known incoming caller also exercised forwarding/ringing, ended before answer, and generated an accepted outcome SMS. Answered bridging, unknown-caller screening, home-phone behavior and in-call voice notes remain unverified in real calls. See [the migration record](migration.md) for the deployment checks, provider probes and verified calls.
-
-Release `559d2cdf111aa2fddc3d8d1ceb6c29b0918838567a25f2a1ebf20b236ab371c1` from source `95bae18204b5da142c0f00e4f6166790d9b65a40` is active as of 2026-11-25T19:48:47Z. Verification found PID 221942 running that exact staged executable with zero restarts; it owned loopback listeners 9092, 9093 and 4573, and Asterisk was active. The private configuration remains mode 0600, contains the effective backend settings and has no obsolete TTS/STT/voice-mode keys. The separate phone reference file is installed; its contents and number policy are unchanged. Earlier real-call evidence belongs to earlier releases; this release has passed a focused target-provider check but no real Asterisk call or latency benchmark.
-
-GHCup supplies GHC and Stack; Stack drives the build. Cabal is Stack's internal build backend.
-
-The release contains the production commands, shared global configuration, `phone-numbers.json` and native license notices; the combined private global configuration and user database are provisioned on the miniserver. Asterisk remains an external service. Phone validation is pure Haskell with separate shared reference data; libphonenumber, protobuf and Abseil are no longer native dependencies. Standard Haskell libraries decode email text. The system supplies the standard C/C++ libraries, zlib, GMP and libsoxr. Verify the final executable with `ldd` on the target. Matching architecture alone is insufficient to prove compatibility.
-
-The shared HTTP manager disables automatic request replay and environment proxies. Configured mutation outcomes distinguish authentication failure, definite rejection and an unknown accepted-send outcome. Typed request bodies and derived JSON codecs keep serialization at shared boundaries.
-
-## Shared functionality
-
-- `Core.HTTP` holds typed bodies, requests and responses. `Core.Provider.get` and `post` build requests; Core provider modules parse results. `Runtime.HTTP` owns TLS managers, authentication headers, response bounds and mutation uncertainty. Its `requestJSON` runner accepts a pure response parser. `Runtime.Provider.boundedMap` runs bounded concurrent effects.
-- `Runtime.Effects` centralizes failure dispatch, pure result mapping, short-circuit action folds, operational exception boundaries, resource cleanup and deadline failures. Its execution functions retain explicit `IO` types. `Core.Concurrent` supplies pure elapsed-time/frame-delay calculations; `Runtime.Concurrent` owns waits and commits pure MVar transitions.
-- `Core.JSON` centralizes typed codecs, strict argument parsing and optional event-field extraction. `Core.Protocol` builds protocol envelopes. Runtime transport modules serialize and send those values.
-- Core cache rules and projections are distinct from `Runtime.Cache` memoization. Credentials are cached at account scope; provider references and owner addresses are cached at call scope. Contacts warm-up retains serialized initialization and retry-after-failure behavior.
-- Core profile, ledger and SMS functions compute values and reservation decisions. `Runtime.Storage` owns private-file and atomic-write mechanics. Only `Runtime.Store.*` touches the database: one pool, one serializable transaction helper and Beam queries per area.
-- Core MIME and mail-content functions handle message text and attachments. Runtime submits the email.
-
-Tool payloads are decoded at their input boundary into typed commands and prepared requests. Calendar dates, Maps requests and Windguru windows are prepared once and reused by the effectful steps. Help is a pure value computed when the call's available tools are assembled; it has no internal tool-name or unused-argument checks. Internal direct-call modes, hangup reasons and end-call reasons are algebraic data types.
-
-Pure functions handle audio framing, stream preparation, transcript reduction, PIN state transitions, message admission, cursor positions and reconnect outcomes. HTTP URL preparation and response projection are pure too. OAuth refresh and consent responses are validated and projected using explicitly supplied timestamps; their coordinators retain the original request/clock order. Provider results, Calendar pagination cursors, conversation history and note rejection replies are computed from explicit values. AudioSocket identity extraction and managed-media packet decisions consume already read packets. SMS retry decisions consume database rows inside the existing transaction; profile projections consume typed snapshots.
-
-Dial variables and dialing transitions, session-start classification, announcement readiness, Gmail search preparation/results, Maps reference lookup and SMS request/receipt construction have pure interfaces.
-
-The surrounding I/O coordinators fetch data, read clocks/state and commit the selected changes. Transcript transformations indicate when no update is needed, so unrelated events do not write shared state or wake waiters. Generic codecs and shared result constructors handle routine JSON envelopes.
-
-Functional state transitions return new values and decisions. Their small I/O callers commit the state or execute the selected operation. Shared deadline helpers take the complete failure value so uncertainty is preserved. Provider-specific mutation receipts, timestamped forecast caches and timeout recovery retain their own pure interpretation. Library exceptions are converted to typed failures at operational boundaries; asynchronous cancellation retains its resource-cleanup meaning.
-
-The fixed-host deployment pipeline installs a checksum release under `/home/stefan/apps/baerbel`, prepares private configuration in the existing SSH user’s cache, and runs target library and offline executable checks without sudo. A separate privileged step checks that Asterisk has no active calls, installs the combined private global configuration in `/etc/phone-assistant` and activates the release through a removable override on the existing service. During activation, `asteriskconfig` applies any changes to the site’s PBX configuration before Bärbel restarts. See [the deployment pipeline](deployment.md).
+The admin console reads separate account logs, tool counts, usage and API
+metrics through `Runtime.Store.Usage`. The portal's request log records the
+operation, request ID, HTTP status and outcome. See [deployment](deployment.md)
+for installation and [migration history](migration.md) for dated checks.

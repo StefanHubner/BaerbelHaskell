@@ -13,7 +13,7 @@ import Baerbel.Core.SMS
       boundedSMS,
       classify,
       smsRequest,
-      savedReceipt )
+      savedReceipt, skippedReceipt )
 import Baerbel.Runtime.Error ( Result )
 import Baerbel.Runtime.Port.HTTP ( RawSend )
 import Baerbel.Runtime.Store.Database ( AccountStore )
@@ -37,19 +37,17 @@ type Remember = Text -> Delivery -> IO (Result ())
 
 deliver :: SMSRules -> SMSCredentials -> RawSend -> Reserve -> Remember -> SMS
 deliver rules credentials sender reserve remember ident text kind =
-  either (const (pure (Receipt Failed Nothing (Just True)))) accepted (boundedSMS rules text)
+  either failed accepted (boundedSMS rules text)
   where
-  accepted body = do
-    reservation <- reserve ident body kind
-    case reservation of
-      Left _ -> pure (Receipt Failed Nothing (Just True))
-      Right (Just status) -> pure (Receipt status (Just True) Nothing)
-      Right Nothing -> sendReserved rules credentials sender remember ident body
+    failed _ = pure (Receipt Failed Nothing (Just True))
+    accepted body = reserve ident body kind >>= either failed (maybe (submit body) replay)
+    submit = sendReserved rules credentials sender remember ident
+    replay Skipped = pure skippedReceipt
+    replay status = pure (Receipt status (Just True) Nothing)
 
 sendReserved :: SMSRules -> SMSCredentials -> RawSend -> Remember -> Text -> Text -> IO Receipt
-sendReserved rules credentials sender remember ident body = do
-  status <- sendSms sender rules credentials body
-  savedReceipt status <$> remember ident status
+sendReserved rules credentials sender remember ident body = sendSms sender rules credentials body >>= save
+  where save status = savedReceipt status <$> remember ident status
 
 -- One text through the gateway, and what the gateway said about it.
 sendSms :: RawSend -> SMSRules -> SMSCredentials -> Text -> IO Delivery

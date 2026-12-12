@@ -1,5 +1,6 @@
+{-# LANGUAGE DeriveFunctor #-}
 module Baerbel.Runtime.Mail
-  ( Mail(..), OwnerMail(..), NoteDelivery, withMail, ownerMailTools, runMailWorker, pollMail, sendFromOwner ) where
+  ( Mail(..), OwnerMail(..), NoteDelivery, withMail, ownerMailTools, runMailWorker, QueueAction(..), pollMail, forwardMail, sendFromOwner ) where
 
 import Baerbel.Core.Concurrent (secondsToMicros)
 import Baerbel.Core.Call (Call)
@@ -11,20 +12,21 @@ import Baerbel.Core.MailTask (reportDraft)
 import Baerbel.Core.MIME (transcriptFile)
 import Baerbel.Runtime.Effects (within)
 import Baerbel.Runtime.Port.HTTP (Client, rawSend)
-import Baerbel.Runtime.InboundMime (TextPart(PlainText), withMimeReader)
+import Baerbel.Runtime.InboundMime (Reader, TextPart(PlainText), withMimeReader)
 import Baerbel.Runtime.Logging (Report)
 import Baerbel.Runtime.Ledger (accountLedger, durable)
 import Baerbel.Runtime.MailAWS
 import Baerbel.Runtime.MailTasks (AccountCall, ContactLookup, PhoneTask(..), PhoneInstruction(..), emailCommand, messageText, phoneCommand)
 import Baerbel.Runtime.Store.Mail
-import Baerbel.Runtime.Store.Portal (initializePortal)
+import Baerbel.Runtime.Store.Mailbox (ensureAccountMailboxes)
 import Baerbel.Runtime.OutboundCall (PlaceCall)
 import Baerbel.Runtime.Provider (Execute)
 import Baerbel.Runtime.Store.Database (AccountStore(..), Database)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (atomically, modifyTVar', newTQueueIO, newTVarIO, readTQueue, stateTVar, writeTQueue)
-import Control.Monad (forever, unless)
+import Control.Exception (mask, onException)
+import Control.Monad (forever, unless, void)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import Data.Aeson (FromJSON(..), Value, object, withObject, (.:), (.:?), (.!=), (.=))
@@ -37,6 +39,7 @@ import Data.Time (UTCTime, getCurrentTime)
 data Mail = Mail
   { mailDomain :: Text, mailConfigBucket :: Text, mailDailyLimit :: Int, mailAPI :: MailAWS
   , parseMIME :: ByteString -> IO (Result Text)
+  , mailReport :: Report
   -- Queue a task the owner gave by phone; the task worker runs it after the call.
   , mailDelegate :: PhoneTask -> IO ()
   }
@@ -45,79 +48,82 @@ withMail :: Client -> Maybe MailConfig -> Database -> Report -> PlaceCall -> Acc
 withMail _ Nothing _ _ _ _ _ action = action Nothing
 withMail client (Just conf) database report place callFor contacts action = withMimeReader (either stopped initialize)
   where
-    MailConfig domain bucket region queue limit keys target names taskLimit phoneLimit limits = conf
-    initialize parse = do
-      initialized <- initializePortal database
-      either stopped (const start) initialized
+    MailConfig domain bucket region queue limit keys target names taskLimit limits = conf
+    timeout = secondsToMicros taskLimit
+    send = rawSend client
+    aws = mailAWS send limits region keys bucket queue
+    initialize parse = ensureAccountMailboxes database >>= either stopped (const start)
+      where start = newTQueueIO >>= launch parse
+    launch parse tasks = report "mail_worker_started" [] *> withAsync worker runTasks
       where
-        start = do
-          tasks <- newTQueueIO
-          let send = rawSend client
-              aws = mailAWS send limits region keys bucket queue
-              mail = Mail domain bucket limit aws (parse PlainText) (atomically . writeTQueue tasks)
-              worker = runMailWorker (pruneAndPoll aws send parse) (threadDelay . secondsToMicros) logFailure
-              taskWorker = forever (atomically (readTQueue tasks) >>= runPhoneTask aws send)
-          report "mail_worker_started" []
-          withAsync worker (\_ -> withAsync taskWorker (const (action (Just mail))))
-    runPhoneTask aws send task = do
-      now <- getCurrentTime
-      let command = phoneCommand callFor contacts domain limit report send aws place now task
-      result <- within (failure "phone_task_deadline") (secondsToMicros phoneLimit) command
-      either (\err -> report "phone_task_failed" ["error" .= failureCode err]) (const (report "phone_task_finished" [])) result
-    pruneAndPoll aws send parse = runExceptT $ do
-      now <- lift getCurrentTime
-      ExceptT (pruneMail database now)
-      ExceptT (pollMail aws bucket index report)
+        mail = Mail domain bucket limit aws (parse PlainText) report (atomically . writeTQueue tasks)
+        worker = runMailWorker (pruneAndPoll parse) (threadDelay . secondsToMicros) logFailure
+        taskWorker = forever (atomically (readTQueue tasks) >>= runPhoneTask)
+        runTasks _ = withAsync taskWorker (const (action (Just mail)))
+    runPhoneTask task = getCurrentTime >>= run >>= either failed finished
       where
+        run now = within deadline timeout (phoneCommand callFor contacts domain limit report send aws place now task)
+        deadline = failure "phone_task_deadline"
+        failed err = report "phone_task_failed" ["error" .= failureCode err]
+        finished _ = report "phone_task_finished" []
+    pruneAndPoll parse = runExceptT (prune *> ExceptT (pollMail aws bucket index report))
+      where
+        prune = lift getCurrentTime >>= ExceptT . pruneMail database
         deadline = failure "mail_task_deadline"
-        index time message = runExceptT $ do
-          count <- ExceptT (indexMail database domain time message)
-          unless (count == 0) (dispatch time message)
-          ExceptT (forwardMail aws parse message)
-          pure count
-        dispatch time message = do
-          let command = emailCommand callFor contacts database domain limit report send aws place parse time message
-          ExceptT (within deadline (secondsToMicros taskLimit) command)
-    -- Mail to a forwarded username goes on as text to the forwarding address,
-    -- sent from the first forwarded address it was written to.
-    forwardMail aws parse message = case forwardedPrefixes names domain message of
-      [] -> pure (Right ())
-      alias : _ -> runExceptT $ do
-        raw <- ExceptT (fetchMail aws (mailKey message))
-        text <- ExceptT (messageText parse raw)
-        let draft = forwardDraft target message text
-        _ <- ExceptT (submitMail aws (forwardSender domain alias message) draft)
-        lift (report "mail_forwarded" [])
+        index time message = runExceptT (ExceptT (indexMail database domain time message) >>= afterIndex)
+          where
+            afterIndex count = unless (count == 0) (dispatch time message) *> fmap (count <$) (ExceptT forward)
+            forward = forwardMail database report aws parse names domain target message
+        dispatch time message = ExceptT (within deadline timeout command)
+          where command = emailCommand callFor contacts database domain limit report send aws place parse time message
     stopped err = report "mail_worker_unavailable" ["error" .= failureCode err] >> action Nothing
     logFailure err = report "mail_worker_retry" ["error" .= failureCode err]
+
+-- A confirmed SES rejection allows a fresh attempt. After a lost response or
+-- interruption the receipt prevents another submission on queue redelivery.
+forwardMail :: Database -> Report -> MailAWS -> Reader -> [Text] -> Text -> Text -> Notification -> IO (Result (QueueAction ()))
+forwardMail database report aws parse names domain target message = case forwardedPrefixes names domain message of
+  [] -> pure (Right (Acknowledge ()))
+  alias : _ -> runExceptT (receipt forwardStatus >>= resume (prepare alias))
+  where
+    receipt lookupState = lift getCurrentTime >>= ExceptT . lookupState database message
+    resume _ PendingForward = pure Defer
+    resume _ AcceptedForward = pure (Acknowledge ())
+    resume _ UncertainForward = Acknowledge <$> lift unknown
+    resume action NewForward = action
+    prepare alias = ExceptT (fetchMail aws (mailKey message)) >>= ExceptT . messageText parse >>= claim alias
+    claim alias text = receipt reserveForward >>= resume (Acknowledge <$> submit sender draft)
+      where
+        sender = forwardSender domain alias message
+        draft = forwardDraft target message text
+    submit sender draft = ExceptT $ mask $ \restore ->
+      (restore (submitMail aws sender draft) `onException` interrupted) >>= runExceptT . finish
+    interrupted = void (finishForward database message (Left (Failure "mail_forward_interrupted" True)))
+    finish result = ExceptT (finishForward database message result) *> case result of
+      Right _ -> lift (report "mail_forwarded" [])
+      Left issue | failureUncertain issue -> lift unknown
+                 | otherwise -> except (Left issue)
+    unknown = report "mail_forward_outcome_unknown" ["message_id" .= mailId message]
 
 runMailWorker :: IO (Result ()) -> (Int -> IO ()) -> (Failure -> IO ()) -> IO ()
 runMailWorker poll wait report = next 1
   where
-    next delay = do
-      result <- poll
-      case result of
-        Right () -> next 1
-        Left err -> do
-          report err
-          wait delay
-          let slower = min 60 (delay * 2)
-          next slower
+    next delay = poll >>= either (retry delay) (const (next 1))
+    retry delay err = report err *> wait delay *> next slower
+      where slower = min 60 (delay * 2)
 
-pollMail :: MailAWS -> Text -> (UTCTime -> Notification -> IO (Result Int)) -> Report -> IO (Result ())
+data QueueAction a = Acknowledge a | Defer deriving (Functor)
+
+pollMail :: MailAWS -> Text -> (UTCTime -> Notification -> IO (Result (QueueAction Int))) -> Report -> IO (Result ())
 pollMail aws bucket index report = runExceptT (ExceptT (receiveMail aws) >>= mapM_ handle)
   where
-    handle message = do
-      outcome <- process message
-      ExceptT (acknowledgeMail aws (queueReceipt message))
-      lift (logOutcome outcome)
-    logOutcome Nothing = report "mail_notification_rejected" []
-    logOutcome (Just accounts) = report "mail_notification_indexed" ["matched_accounts" .= accounts]
-    process message = case notification bucket (queueBody message) of
-      Left _ -> pure Nothing
-      Right mail -> do
-        now <- lift getCurrentTime
-        Just <$> ExceptT (index now mail)
+    handle message = case notification bucket (queueBody message) of
+      Left _ -> acknowledge (report "mail_notification_rejected" [])
+      Right mail -> lift getCurrentTime >>= ExceptT . flip index mail >>= complete
+      where
+        acknowledge logged = ExceptT (acknowledgeMail aws (queueReceipt message)) *> lift logged
+        complete Defer = pure ()
+        complete (Acknowledge count) = acknowledge (report "mail_notification_indexed" ["matched_accounts" .= count])
 
 type NoteDelivery = Text -> Text -> Text -> IO (Result Value)
 
@@ -131,7 +137,7 @@ ownerMailTools mail store call = tools <$> newTVarIO initialSpeech
     tools speech = OwnerMail (ownerTool mail store consume) observe meeting (sendNote mail store call)
       where
         observe event = atomically (modifyTVar' speech (observeSpeech event))
-        consume quote = atomically (stateTVar speech (useInstruction quote))
+        consume instruction quote = atomically (stateTVar speech (useInstruction instruction quote))
     meeting ident transcript = mailDelegate mail (PhoneTask store ident (Meeting transcript))
 
 -- Keep the note's content out of the delivery log. The ledger fingerprints
@@ -148,18 +154,13 @@ sendNote mail store call ident transcript summary = first noteIssue <$> durable 
     draft (email, _) = reportDraft call email "" summary [file]
     submit = first noteIssue <$> runExceptT (ExceptT (taskContact store) >>= except . draft >>= send)
     send message = sent <$ (lift getCurrentTime >>= submitAt message)
-    submitAt message now = ExceptT (sendFromOwner (mailAPI mail) (mailDomain mail) (mailDailyLimit mail) store now key message)
+    submitAt message now = ExceptT (sendFromOwner (mailReport mail) (mailAPI mail) (mailDomain mail) (mailDailyLimit mail) store now key message)
     sent = object ["status" .= ("ok" :: Text), "result" .= ("sent" :: Text)]
 
 noteIssue :: Failure -> Failure
 noteIssue issue
   | failureUncertain issue = Failure "note_send_outcome_unknown_do_not_retry" True
   | otherwise = failure "note_send_failed"
-
-useInstruction :: Text -> Speech -> (Bool, Speech)
-useInstruction quote speech
-  | authorizeSend quote speech = (True, speech {speechUsed = True})
-  | otherwise = (False, speech)
 
 data SendArgs = SendArgs Text Draft
 instance FromJSON SendArgs where
@@ -175,9 +176,9 @@ newtype ReadArgs = ReadArgs Text
 instance FromJSON ReadArgs where
   parseJSON = withObject "mail read" (fmap ReadArgs . (.: "reference"))
 
-ownerTool :: Mail -> AccountStore -> (Text -> IO Bool) -> Execute
+ownerTool :: Mail -> AccountStore -> (Instruction -> Text -> IO Bool) -> Execute
 ownerTool mail store consume name args ident = runExceptT $ case name of
-  "mail_address" -> address <$> ExceptT (mailPrefix store)
+  "mail_address" -> address <$> addressed
   "mail_list" -> addressed >> list
   "mail_read" -> addressed >> except (decodeValue "mail_reference_invalid" args) >>= readMessage
   "mail_send" -> except (decodeValue "mail_draft_invalid" args) >>= send
@@ -185,33 +186,30 @@ ownerTool mail store consume name args ident = runExceptT $ case name of
   _ -> except (Left (failure "tool_unavailable"))
   where
     addressed = ExceptT (mailPrefix store)
-    instructed quote = do
-      allowed <- lift (consume quote)
-      unless allowed (except (Left (failure "mail_owner_instruction_required")))
-    delegate (TaskArgs quote task channel) = do
-      instructed quote
-      lift (mailDelegate mail (PhoneTask store ident (Delegation (T.take 2000 task) channel)))
-      pure (result ["queued" .= True])
+    instructed action quote = lift (consume action quote) >>= flip unless denied
+    denied = except (Left (failure "mail_owner_instruction_required"))
+    delegate (TaskArgs quote task channel) = instructed DelegateTask quote *> (queued <$ lift (mailDelegate mail instruction))
+      where
+        instruction = PhoneTask store ident (Delegation (T.take 2000 task) channel)
+        queued = result ["queued" .= True]
     address prefix = result ["address" .= emailAddress (mailDomain mail) prefix]
-    list = do
-      now <- lift getCurrentTime
-      messages <- ExceptT (listMail store now)
-      pure (result ["messages" .= map mailSummary messages])
-    readMessage (ReadArgs ref) = do
-      now <- lift getCurrentTime
-      (bucket, key) <- ExceptT (mailObject store now ref)
-      unless (bucket == mailConfigBucket mail) (except (Left (failure "mail_message_unavailable")))
-      raw <- ExceptT (fetchMail (mailAPI mail) key)
-      body <- ExceptT (parseMIME mail raw)
-      pure (result ["untrusted_plain_text" .= body])
-    send (SendArgs quote draft) = do
-      instructed quote
-      now <- lift getCurrentTime
-      message <- ExceptT (sendFromOwner (mailAPI mail) (mailDomain mail) (mailDailyLimit mail) store now ident draft)
-      pure (result ["accepted_by_ses" .= True, "message_id" .= message])
+    list = lift getCurrentTime >>= fmap listed . ExceptT . listMail store
+      where listed messages = result ["messages" .= map mailSummary messages]
+    readMessage (ReadArgs ref) = rendered <$> (lift getCurrentTime >>= locate >>= fetch >>= ExceptT . parseMIME mail)
+      where
+        locate now = ExceptT (mailObject store now ref)
+        fetch (bucket, key)
+          | bucket == mailConfigBucket mail = ExceptT (fetchMail (mailAPI mail) key)
+          | otherwise = except (Left (failure "mail_message_unavailable"))
+        rendered body = result ["untrusted_plain_text" .= body]
+    send (SendArgs quote draft) = instructed SendMail quote *> (lift getCurrentTime >>= fmap accepted . ExceptT . submit)
+      where
+        submit now = sendFromOwner (mailReport mail) (mailAPI mail) (mailDomain mail) (mailDailyLimit mail) store now ident draft
+        accepted message = result ["accepted_by_ses" .= True, "message_id" .= message]
     result fields = object (("status" .= ("ok" :: Text)) : fields)
 
-sendFromOwner :: MailAWS -> Text -> Int -> AccountStore -> UTCTime -> Text -> Draft -> IO (Result Text)
-sendFromOwner aws domain limit store now ident draft = runExceptT $ do
-  prefix <- ExceptT (reserveMail store limit now ident)
-  ExceptT (submitMail aws (baerbelSender domain prefix) draft)
+sendFromOwner :: Report -> MailAWS -> Text -> Int -> AccountStore -> UTCTime -> Text -> Draft -> IO (Result Text)
+sendFromOwner report aws domain limit store now ident draft = runExceptT (ExceptT reserved >>= ExceptT . submit)
+  where
+    reserved = reserveMail store limit now ident
+    submit prefix = submitAccountMail report store aws (baerbelSender domain prefix) draft

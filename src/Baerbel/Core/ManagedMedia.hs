@@ -6,16 +6,18 @@ import Baerbel.Core.Error (Result, failure)
 import Data.ByteString (ByteString)
 
 data PacketAction = ReceiveNext | AwaitResume Int | DeliverAudio (Maybe ByteString) | DeliverDigit ByteString
-disconnected :: Result Packet -> Bool
+  deriving (Eq, Show)
+
+disconnected :: Result (Maybe Packet) -> Bool
 disconnected (Left _) = True
-disconnected (Right (Packet Hangup _)) = True
+disconnected (Right Nothing) = True
+disconnected (Right (Just (Packet Hangup _))) = True
 disconnected _ = False
 
-handlePacket :: Result Packet -> Result PacketAction
-handlePacket (Left problem)
-  | problem == failure "audiosocket_incomplete_read" = Right (DeliverAudio Nothing)
-  | otherwise = Left problem
-handlePacket (Right (Packet Hangup _)) = Right (DeliverAudio Nothing)
-handlePacket (Right (Packet Audio pcm)) = Right (DeliverAudio (Just pcm))
-handlePacket (Right (Packet Dtmf digit)) = Right (DeliverDigit digit)
+handlePacket :: Result (Maybe Packet) -> Result PacketAction
+handlePacket (Left problem) = Left problem
+handlePacket (Right Nothing) = Right (DeliverAudio Nothing)
+handlePacket (Right (Just (Packet Hangup _))) = Right (DeliverAudio Nothing)
+handlePacket (Right (Just (Packet Audio pcm))) = Right (DeliverAudio (Just pcm))
+handlePacket (Right (Just (Packet Dtmf digit))) = Right (DeliverDigit digit)
 handlePacket (Right _) = Left (failure "audiosocket_unexpected_packet")

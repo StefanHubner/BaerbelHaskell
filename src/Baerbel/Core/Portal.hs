@@ -7,16 +7,16 @@ import Baerbel.Core.Mail (Draft(..))
 import Baerbel.Core.Routing (NumberValidator)
 import Baerbel.Core.Authorize (pkceChallenge)
 import Baerbel.Core.Config (fillTemplate)
-import Control.Monad (guard)
 import Data.Aeson (FromJSON(..), Options(..), ToJSON(..), genericParseJSON, genericToJSON, withObject, (.:))
 import Data.Int (Int64)
-import Data.Char (isAlphaNum, isAscii, isControl, isDigit, isMark)
+import Data.Char (isControl, isDigit)
 import Data.Text (Text)
+import Data.Time (defaultTimeLocale, formatTime)
+import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Data.Maybe (fromMaybe)
 import GHC.Generics (Generic)
 import qualified Baerbel.Core.GoogleValidation as Mail
 import qualified Data.Text as T
-import Data.Text.Normalize (NormalizationMode(NFD), normalize)
 
 -- Signup countries come from rules.portal.countries, each with the currency it pays in.
 data Country = Country {countryCode :: Text, countryName :: Text, countryCallingCode :: Text, countryCurrency :: Text}
@@ -43,17 +43,40 @@ instance FromJSON Code where parseJSON = genericParseJSON (camelOptions 12)
 
 data Registration = Registration
   { registrationId :: Text, registrationName :: Text, registrationPhone :: Text
-  , registrationPlan :: Text, registrationEmail :: Maybe Text, registrationStatus :: Text
+  , registrationPlan :: Plan, registrationEmail :: Maybe Text, registrationStatus :: Text
   , registrationUser :: Maybe Text, registrationPrefix :: Maybe Text }
 
 -- The subscription paying for a registration, as last checked with Revolut.
-data Payment = Payment {paymentSubscription :: Text, paymentOrder :: Text, paymentChecked :: Int}
+data Payment = Payment
+  { paymentSubscription :: Text, paymentOrder :: Text, paymentChecked :: Int, paymentBilling :: Billing }
+
+-- A future end stops renewal while access continues. An overdue payment can recover.
+data Billing = Billing {billingState :: Text, serviceEnd :: Maybe Int} deriving (Eq, Show)
+
+serviceEndText :: Int -> Text
+serviceEndText = T.pack . formatTime defaultTimeLocale "%d %B %Y at %H:%M UTC" . posixSecondsToUTCTime . fromIntegral
+
+canCancel :: Billing -> Bool
+canCancel (Billing "active" Nothing) = True
+canCancel (Billing "overdue" _) = True
+canCancel _ = False
+
+-- A delayed active webhook must never undo a completed cancellation.
+billingUpdate :: Billing -> Billing -> Billing
+billingUpdate previous current
+  | billingState previous `elem` ["cancelled", "finished"], Just _ <- serviceEnd previous = previous
+  | otherwise = current
+
+-- First payment can be confirmed after a cancellation. A future paid boundary still grants access.
+paidAccess :: Int -> Billing -> Bool
+paidAccess now bill = billingState bill == "active" || any (> now) (serviceEnd bill)
 
 data AccountView = AccountView
   { viewName :: Text, viewPhone :: Text, viewPlan :: Text, viewEmail :: Maybe Text
   , viewStatus :: Text, viewAccessNumber :: Maybe Text, viewEmailVerified :: Bool
   , viewBaerbelEmail :: Maybe Text, viewBaerbelEmailUsernameSet :: Bool, viewVoice :: Text, viewDefaultLanguage :: Text
-  , viewNumberPrefix :: Maybe Text }
+  , viewNumberPrefix :: Maybe Text, viewCanDeleteAccount :: Bool, viewCanCancelSubscription :: Bool
+  , viewSubscriptionState :: Maybe Text, viewServiceEndsAt :: Maybe Int }
   deriving (Generic)
 instance ToJSON AccountView where toJSON = genericToJSON (camelOptions 4)
 
@@ -77,11 +100,10 @@ validateSignup :: [Country] -> NumberValidator -> Text -> Signup -> Result Regis
 validateSignup countries validate ident input
   | T.null name || T.length name > 80 || T.any isControl name = Left (failure "invalid_name")
   | not (maybe True validEmail email) = Left (failure "invalid_email")
-  | otherwise = do
-      phone <- validateMobile countries validate (Mobile (signupMobileCountry input) (signupMobile input))
-      plan <- planName (signupPlan input)
-      pure (Registration ident name phone plan email "awaiting_verification" Nothing Nothing)
+  | otherwise = registration <$> validateMobile countries validate mobile <*> signupTier (signupPlan input)
   where
+    registration phone plan = Registration ident name phone plan email "awaiting_verification" Nothing Nothing
+    mobile = Mobile (signupMobileCountry input) (signupMobile input)
     name = T.strip (signupName input)
     email = signupEmail input >>= nonempty . T.strip
     validEmail address = case T.splitOn "@" address of
@@ -93,26 +115,10 @@ validatePersonalEmail :: Text -> Result Text
 validatePersonalEmail = either (const invalid) Right . Mail.address . T.strip
   where invalid = Left (failure "invalid_personal_email")
 
--- Reserved usernames match regardless of case, dots, hyphens and underscores.
-validateEmailUsername :: [Text] -> Text -> Result Text
-validateEmailUsername reserved input
-  | not (T.length username <= 64 && T.all allowed username && edge first && edge lastChar
-      && not (".." `T.isInfixOf` username)) = Left (failure "invalid_email_username")
-  | squash username `elem` map squash reserved = Left (failure "reserved_email_username")
-  | otherwise = Right (T.toLower username)
-  where
-    username = T.strip input
-    squash = T.filter alphanumeric . T.toLower
-    first = fst <$> T.uncons username
-    lastChar = snd <$> T.unsnoc username
-    edge = maybe False alphanumeric
-    allowed char = alphanumeric char || char `elem` (".-_" :: String)
-    alphanumeric char = isAscii char && isAlphaNum char
-
 -- A Pro signup chooses its number: a country that offers Pro numbers and, in the UK, a geographic area code if it has a preference.
-proPrefix :: [Country] -> [Text] -> Text -> Signup -> Result (Maybe Text)
+proPrefix :: [Country] -> [Text] -> Plan -> Signup -> Result (Maybe Text)
 proPrefix countries offered plan input
-  | plan /= "Pro" = Right Nothing
+  | plan /= Pro = Right Nothing
   | otherwise = case [country | country <- countries, countryCode country `elem` offered, Just (countryCode country) == signupProCountry input] of
       [country] -> Just <$> numberPrefix country
       _ -> Left (failure "invalid_pro_country")
@@ -126,19 +132,10 @@ proPrefix countries offered plan input
           Just digits | geographic digits -> Right (countryCallingCode country <> " " <> digits)
           _ -> Left (failure "invalid_pro_area")
 
--- A Bärbel address from the name: its ASCII letters and digits, words joined by dots, then the given digits.
-nameUsername :: Text -> Text -> Maybe Text
-nameUsername name digits
-  | null parts = Nothing
-  | otherwise = either (const Nothing) Just (validateEmailUsername [] (T.take 40 (T.intercalate "." parts) <> digits))
-  where
-    plain = T.filter (not . isMark) (normalize NFD (T.replace "ß" "ss" (T.toLower name)))
-    parts = filter (not . T.null) (T.split (\char -> not (isAscii char && isAlphaNum char)) plain)
-
-planName :: Text -> Result Text
-planName "standard" = Right "Standard"
-planName "pro" = Right "Pro"
-planName _ = Left (failure "invalid_plan")
+signupTier :: Text -> Result Plan
+signupTier "standard" = Right Standard
+signupTier "pro" = Right Pro
+signupTier _ = Left (failure "invalid_plan")
 
 nonempty :: Text -> Maybe Text
 nonempty value
@@ -152,22 +149,34 @@ visitorCurrency countries fallback region = case [countryCurrency country | coun
   _ -> fallback
 
 validateMobile :: [Country] -> NumberValidator -> Mobile -> Result Text
-validateMobile countries validate (Mobile region input) = do
-  prefix <- case [countryCallingCode country | country <- countries, countryCode country == region] of
-    [code] -> Right code
-    _ -> Left (failure "invalid_country")
-  phone <- either (const invalid) Right (validate (international prefix))
-  if prefix `T.isPrefixOf` phone then Right phone else invalid
+validateMobile countries validate (Mobile region input) = case prefixes of
+  [prefix] -> case validate (international prefix) of
+    Right phone | prefix `T.isPrefixOf` phone -> Right phone
+    _ -> invalid
+  _ -> Left (failure "invalid_country")
   where
+    prefixes = [countryCallingCode country | country <- countries, countryCode country == region]
     value = T.strip input
     international prefix
       | "+" `T.isPrefixOf` value || "00" `T.isPrefixOf` value = value
       | otherwise = prefix <> fromMaybe value (T.stripPrefix "0" value)
     invalid = Left (failure "invalid_mobile")
 
+data Channel = ByText | ByCall deriving (Eq, Show)
+
+-- Canonical UK landlines receive a spoken code. A mobile can request one explicitly.
+verificationChannel :: Channel -> Text -> Channel
+verificationChannel requested phone
+  | "+44" `T.isPrefixOf` phone && not ("+447" `T.isPrefixOf` phone) = ByCall
+  | otherwise = requested
+
+channelName :: Channel -> Text
+channelName ByCall = "call"
+channelName ByText = "text"
+
 registrationOutcome :: Registration -> Text
 registrationOutcome registration
-  | registrationPlan registration == "Pro" = "pending_provisioning"
+  | registrationPlan registration == Pro = "pending_provisioning"
   | otherwise = "active"
 
 -- A registration is settled once it leaves the signup steps; the operator email comes then.
@@ -218,10 +227,9 @@ portalUser = ("web-" <>)
 
 -- Revolut confirms by webhook; a registration still waiting after twenty quiet seconds asks Revolut itself.
 quietSubscription :: Int -> Registration -> Maybe Payment -> Maybe Text
-quietSubscription now reg payment = do
-  stored <- payment
-  guard (registrationStatus reg == "awaiting_payment" && now - paymentChecked stored >= 20)
-  pure (paymentSubscription stored)
+quietSubscription now reg (Just stored)
+  | registrationStatus reg == "awaiting_payment" && now - paymentChecked stored >= 20 = Just (paymentSubscription stored)
+quietSubscription _ _ _ = Nothing
 
 validCode :: Int -> Text -> Bool
 validCode size value = T.length value == size && T.all isDigit value
@@ -239,12 +247,6 @@ sipLogin (SipCredentials username password)
   | all singleLine [username, password] = Right (username, password)
   | otherwise = Left (failure "invalid_sip_assignment")
   where singleLine value = not (T.null value || T.any (`elem` ("\n\r" :: String)) value)
-
--- The plan a settled registration opens: a verified signup is Standard, a paid one waiting for its number is Pro.
-activatedPlan :: Text -> Maybe Plan
-activatedPlan "active" = Just Standard
-activatedPlan "pending_provisioning" = Just Pro
-activatedPlan _ = Nothing
 
 -- A requester may have a code sent while it is under its limit for the window.
 underSendLimit :: Limits -> Maybe Int64 -> Bool
@@ -265,6 +267,6 @@ failureStatus code
   | code `elem` [
       "email_username_taken", "reserved_email_username", "email_username_already_set", "phone_in_use",
       "phone_change_unavailable", "account_not_active", "gmail_not_connected", "sip_number_in_use",
-      "payment_not_required", "email_not_required", "account_closure_unavailable"] = 409
+      "payment_not_required", "subscription_unavailable", "email_not_required", "account_closure_unavailable"] = 409
   | code == "verification_rate_limited" = 429
   | otherwise = 503

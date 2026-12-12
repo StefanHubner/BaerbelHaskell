@@ -5,7 +5,8 @@ module Baerbel.Runtime.Speech
 
 import Baerbel.Core.Error ( Result, failure )
 import Baerbel.Runtime.Effects (attempt, withResult)
-import Control.Exception ( onException )
+import Control.Exception ( bracketOnError )
+import Control.Monad ( join )
 import Data.IORef ( IORef, newIORef, readIORef, writeIORef )
 import Data.Int ( Int16 )
 import Foreign
@@ -30,8 +31,6 @@ import Baerbel.Core.Speech as Core
       encodePCM,
       splitFrames,
       audiblePCM )
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import qualified Data.ByteString as BS ( ByteString, empty )
 
 type Create = CDouble -> CDouble -> CUInt -> Ptr CString -> Ptr () -> Ptr () -> Ptr () -> IO (Ptr ())
@@ -58,49 +57,44 @@ withResampler inputRate outputRate action
     run = withResult acquire closeResampler action
 
 openResampler :: Int -> Int -> IO (Result Resampler)
-openResampler inputRate outputRate = do
-  lib <- dlopen "libsoxr.so.0" [RTLD_NOW]
-  onException (loadResampler lib inputRate outputRate) (dlclose lib)
+openResampler inputRate outputRate = bracketOnError open dlclose load
+  where
+    open = dlopen "libsoxr.so.0" [RTLD_NOW]
+    load lib = loadResampler lib inputRate outputRate
 
 loadResampler :: DL -> Int -> Int -> IO (Result Resampler)
-loadResampler lib inputRate outputRate = do
-  createPtr <- dlsym lib "soxr_create"
-  processPtr <- dlsym lib "soxr_process"
-  deletePtr <- dlsym lib "soxr_delete"
-  clearPtr <- dlsym lib "soxr_clear"
-  let input = fromIntegral inputRate
-      output = fromIntegral outputRate
-      rate = fromIntegral outputRate / fromIntegral inputRate
-  pending <- newIORef BS.empty
-  done <- newIORef False
-  ptr <- makeCreate createPtr input output 1 nullPtr nullPtr nullPtr nullPtr
-  let loaded
-        | ptr == nullPtr = dlclose lib >> pure (Left (failure "audio_resampler_failed"))
-        | otherwise = pure (Right (Resampler lib ptr (makeProcess processPtr) (makeDelete deletePtr) (makeClear clearPtr) rate pending done))
-  loaded
+loadResampler lib inputRate outputRate = join setup
+  where
+    input = fromIntegral inputRate
+    output = fromIntegral outputRate
+    rate = fromIntegral outputRate / fromIntegral inputRate
+    setup = create <$> dlsym lib "soxr_create" <*> dlsym lib "soxr_process"
+      <*> dlsym lib "soxr_delete" <*> dlsym lib "soxr_clear" <*> newIORef BS.empty <*> newIORef False
+    create new run free reset pending done =
+      makeCreate new input output 1 nullPtr nullPtr nullPtr nullPtr >>= loaded
+      where
+        loaded ptr
+          | ptr == nullPtr = Left (failure "audio_resampler_failed") <$ dlclose lib
+          | otherwise = pure (Right (Resampler lib ptr (makeProcess run) (makeDelete free) (makeClear reset) rate pending done))
 
 closeResampler :: Resampler -> IO ()
 closeResampler converter = destroy converter (handle converter) >> dlclose (library converter)
 
 resample :: Resampler -> BS.ByteString -> Bool -> IO (Result BS.ByteString)
-resample converter bytes final = runExceptT $ do
-  done <- lift (readIORef (finished converter))
-  pending <- lift (readIORef (remainder converter))
-  (samples, rest) <- except (preparePCM done final pending bytes)
-  ExceptT (processChunk converter final samples rest)
+resample converter bytes final = prepared >>= either (pure . Left) (uncurry (processChunk converter final))
+  where
+    prepared = prepare <$> readIORef (finished converter) <*> readIORef (remainder converter)
+    prepare done pending = preparePCM done final pending bytes
 
 processChunk :: Resampler -> Bool -> [Int16] -> BS.ByteString -> IO (Result BS.ByteString)
-processChunk converter final samples rest = do
-  writeIORef (remainder converter) rest
-  first <- case samples of
-    [] -> pure (Right BS.empty)
-    _ -> processBuffer converter samples False
-  lastPCM <- flush
-  writeIORef (finished converter) final
-  pure ((<>) <$> first <*> lastPCM)
+processChunk converter final samples rest =
+  writeIORef (remainder converter) rest *> (combine <$> first <*> flush) <* writeIORef (finished converter) final
   where
+    first | null samples = pure (Right BS.empty)
+          | otherwise = processBuffer converter samples False
     flush | final = processBuffer converter [] True
           | otherwise = pure (Right BS.empty)
+    combine = liftA2 (<>)
 
 processBuffer :: Resampler -> [Int16] -> Bool -> IO (Result BS.ByteString)
 processBuffer converter samples final = withArray floats processInput
@@ -111,14 +105,13 @@ processBuffer converter samples final = withArray floats processInput
     processInput input = allocaArray capacity (\output -> processSamples converter input output count capacity final)
 
 processSamples :: Resampler -> Ptr CFloat -> Ptr CFloat -> Int -> Int -> Bool -> IO (Result BS.ByteString)
-processSamples converter input output count capacity final = alloca $ \used -> alloca $ \written -> do
-  err <- process converter (handle converter) source inputCount used output outputCount written
-  consumed <- peek used
-  produced <- peek written
-  let producedCount = fromIntegral produced
-  samples <- peekArray producedCount output
-  pure (processAllocated inputCount err consumed samples)
+processSamples converter input output count capacity final = alloca (alloca . convert)
   where
+    convert used written = processAllocated inputCount <$> run <*> peek used <*> samples
+      where
+        run = process converter (handle converter) source inputCount used output outputCount written
+        samples = peek written >>= (`peekArray` output) . fromIntegral
+
     source | final && count == 0 = nullPtr
            | otherwise = input
     inputCount = fromIntegral count
@@ -131,10 +124,9 @@ processAllocated inputCount err consumed samples
   where pcm = encodePCM (map clipSample samples)
 
 resetResampler :: Resampler -> IO (Result ())
-resetResampler converter = do
-  err <- clear converter (handle converter)
-  writeIORef (remainder converter) BS.empty
-  writeIORef (finished converter) False
-  let result | err == nullPtr = Right ()
-             | otherwise = Left (failure "audio_resampler_failed")
-  pure result
+resetResampler converter = result <$> clear converter (handle converter) <* reset
+  where
+    reset = writeIORef (remainder converter) BS.empty *> writeIORef (finished converter) False
+    result err
+      | err == nullPtr = Right ()
+      | otherwise = Left (failure "audio_resampler_failed")

@@ -15,7 +15,7 @@ import GHC.Generics ( Generic )
 import Text.Read ( readMaybe )
 import qualified Data.ByteString as BS ( ByteString )
 import qualified Data.Aeson.KeyMap as KM ( lookup, KeyMap )
-import qualified Data.Set as Set ( fromList, isSubsetOf, null )
+import qualified Data.Set as Set ( fromList, isSubsetOf )
 import qualified Data.Text as Text
     ( any, length, null, strip, stripPrefix, words, unpack )
 import qualified Data.Text.Encoding as Text ( encodeUtf8 )
@@ -44,14 +44,12 @@ instance FromJSON Credentials where
   parseJSON = withObject "authorized credentials" credentialFields
 
 credentialFields :: KM.KeyMap Value -> Parser Credentials
-credentialFields document = do
-  ident <- document .: "client_id"
-  secret <- document .: "client_secret"
-  refreshValue <- document .: "refresh_token"
-  Scopes scopes <- document .: "scopes"
-  endpoint <- traverse parseJSON (KM.lookup "token_uri" document)
-  kind <- maybe (pure "authorized_user") parseJSON (KM.lookup "type" document)
-  pure (Credentials ident secret refreshValue scopes endpoint kind)
+credentialFields document = Credentials <$> document .: "client_id" <*> document .: "client_secret"
+  <*> document .: "refresh_token" <*> (unpack <$> document .: "scopes") <*> endpoint <*> kind
+  where
+    unpack (Scopes scopes) = scopes
+    endpoint = traverse parseJSON (KM.lookup "token_uri" document)
+    kind = maybe (pure "authorized_user") parseJSON (KM.lookup "type" document)
 
 type Cached = Maybe (Text, Double)
 
@@ -65,7 +63,6 @@ validateCredentials rules required allowed value = decodeValue "invalid_credenti
 
 checkCredentials :: OAuthRules -> Set Text -> Set Text -> Credentials -> Result Credentials
 checkCredentials rules required allowed credentials
-  | Set.null required || not (required `Set.isSubsetOf` allowed) = Left (failure "invalid_required_scopes")
   | not (required `Set.isSubsetOf` grantedScopes credentials && grantedScopes credentials `Set.isSubsetOf` allowed) = Left (failure "invalid_scopes")
   | credentialType credentials /= "authorized_user" = Left (failure "invalid_credentials")
   | maybe False (/= oauthEndpoint rules) (credentialEndpoint credentials) = Left (failure "invalid_credentials")
@@ -97,12 +94,14 @@ refreshRequest rules credentials = httpRequest (oauthHttp rules) "POST" (oauthEn
       ("refresh_token", bytes (refreshToken credentials)), ("grant_type", "refresh_token")]
 
 validateTokenValue :: OAuthRules -> Set Text -> Set Text -> Value -> Result (Text, Int)
-validateTokenValue rules required allowed (Object fields) = do
-  checkScopes required allowed (KM.lookup "scope" fields)
-  value <- checkAccess rules (KM.lookup "access_token" fields)
-  expiry <- tokenLifetime (oauthCacheSeconds rules) (KM.lookup "expires_in" fields)
-  let seconds = fromInteger (min (toInteger (oauthCacheSeconds rules)) (max 0 (toInteger expiry - toInteger (oauthRefreshSkewSeconds rules))))
-  pure (value, seconds)
+validateTokenValue rules required allowed (Object fields) = validScopes *> ((,) <$> access <*> lifetime)
+  where
+    validScopes = checkScopes required allowed (KM.lookup "scope" fields)
+    access = checkAccess rules (KM.lookup "access_token" fields)
+    lifetime = seconds <$> tokenLifetime limit (KM.lookup "expires_in" fields)
+    limit = oauthCacheSeconds rules
+    skew = toInteger (oauthRefreshSkewSeconds rules)
+    seconds expiry = fromInteger (min (toInteger limit) (max 0 (toInteger expiry - skew)))
 validateTokenValue _ _ _ _ = Left (failure "invalid_response")
 
 checkScopes :: Set Text -> Set Text -> Maybe Value -> Result ()

@@ -31,17 +31,18 @@ data Dependency = Dependency
 instance FromJSON Dependency where parseJSON = genericParseJSON (jsonOptions 10)
 
 validateSettings :: Settings -> Result Settings
-validateSettings settings = do
-  rules <- ruleSection settings "validation"
-  traverse_ (booleanSetting settings) (validationBooleans rules)
-  traverse_ (integer settings) (Map.toList (validationIntegers rules))
-  traverse_ (number settings) (Map.toList (validationNumbers rules))
-  traverse_ (enumeration settings) (Map.toList (validationEnums rules))
-  traverse_ (required settings) (validationRequired rules)
-  traverse_ (rejected settings) (Map.toList (validationRejected rules))
-  traverse_ (textValue settings) (validationText rules)
-  traverse_ (dependency settings) (validationDependencies rules)
-  pure settings
+validateSettings settings = ruleSection settings "validation" >>= validate
+  where
+    validate rules = settings <$ sequence_
+      [ traverse_ (booleanSetting settings) (validationBooleans rules)
+      , traverse_ (integer settings) (Map.toList (validationIntegers rules))
+      , traverse_ (number settings) (Map.toList (validationNumbers rules))
+      , traverse_ (enumeration settings) (Map.toList (validationEnums rules))
+      , traverse_ (required settings) (validationRequired rules)
+      , traverse_ (rejected settings) (Map.toList (validationRejected rules))
+      , traverse_ (textValue settings) (validationText rules)
+      , traverse_ (dependency settings) (validationDependencies rules)
+      ]
 
 invalid :: Text -> Result a
 invalid key = Left (failure ("invalid_setting:" <> key))
@@ -55,10 +56,10 @@ within :: Bounds -> Double -> Bool
 within bounds value = not (isNaN value || isInfinite value) && value >= boundsMinimum bounds && maybe True (value <=) (boundsMaximum bounds)
 
 integer :: Settings -> (Text, Bounds) -> Result ()
-integer settings (key, bounds) = do
-  value <- integerSetting settings key
-  let multiple = maybe True (\step -> value `mod` step == 0) (boundsMultiple bounds)
-  require key (multiple && within bounds (fromIntegral value))
+integer settings (key, bounds) = integerSetting settings key >>= check
+  where
+    check value = require key (multiple && within bounds (fromIntegral value))
+      where multiple = maybe True (\step -> value `mod` step == 0) (boundsMultiple bounds)
 
 number :: Settings -> (Text, Bounds) -> Result ()
 number settings (key, bounds) = numericSetting settings key >>= require key . within bounds

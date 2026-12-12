@@ -19,6 +19,7 @@ import Baerbel.Core.OAuth as Core
       Credentials(..),
       credentialFields,
       credentialSize,
+      checkCredentials,
       validateCredentials,
       cachedToken,
       refresh,
@@ -30,35 +31,30 @@ import Baerbel.Core.OAuth as Core
       tokenLifetime,
       fromMaybePlus,
       boundedInteger )
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (except, runExceptT)
 import qualified Data.ByteString as BS ( ByteString, hGet, length )
 
 loadCredentials :: OAuthRules -> Set Text -> Set Text -> FilePath -> IO (Result Credentials)
 loadCredentials rules required allowed path = (>>= decode) <$> readCredentials
   where
-    decode = decodeBytes "invalid_credentials" >=> validateCredentials rules required allowed
+    decode = decodeBytes "invalid_credentials" >=> checkCredentials rules required allowed
     readCredentials = attempt "credentials_unavailable" (withBinaryFile path ReadMode readBounded)
     readBounded :: Handle -> IO (Result BS.ByteString)
-    readBounded handle = runExceptT $ do
-      size <- lift (hFileSize handle)
-      except (credentialSize rules size)
-      let limit = oauthCredentialBytes rules + 1
-      bytes <- lift (BS.hGet handle limit)
-      let count = fromIntegral (BS.length bytes)
-      except (bytes <$ credentialSize rules count)
+    readBounded handle = hFileSize handle >>= either (pure . Left) readBytes . credentialSize rules
+      where
+        limit = oauthCredentialBytes rules + 1
+        readBytes _ = checked <$> BS.hGet handle limit
+        checked bytes = bytes <$ credentialSize rules (fromIntegral (BS.length bytes))
 
 tokenSource :: Send -> OAuthRules -> Set Text -> Set Text -> Credentials -> IO (IO (Result Text))
 tokenSource sender rules required allowed credentials = tokenSourceWithClock sender rules required allowed credentials monotonicSeconds
 
 tokenSourceWithClock :: Send -> OAuthRules -> Set Text -> Set Text -> Credentials -> IO Double -> IO (IO (Result Text))
-tokenSourceWithClock sender rules required allowed credentials clock = do
-  cache <- newMVar Nothing
-  pure (modifyMVar cache refreshCached)
+tokenSourceWithClock sender rules required allowed credentials clock = (`modifyMVar` refreshCached) <$> newMVar Nothing
   where
     refreshCached :: Cached -> IO (Cached, Result Text)
-    refreshCached cached = do
-      now <- clock
-      let refreshed = refresh rules required allowed cached <$> sender request <*> clock
-      maybe refreshed (\value -> pure (cached, Right value)) (cachedToken now cached)
+    refreshCached cached = clock >>= choose
+      where
+        choose now = maybe refreshed reuse (cachedToken now cached)
+        reuse value = pure (cached, Right value)
+        refreshed = refresh rules required allowed cached <$> sender request <*> clock
     request = refreshRequest rules credentials

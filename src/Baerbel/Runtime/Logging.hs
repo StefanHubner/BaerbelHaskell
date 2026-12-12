@@ -36,11 +36,8 @@ type Identity = (DeviceID, FileID)
 data Watched = Watched {watchedHandle :: Handle, watchedIdentity :: Identity}
 
 withLogging :: Maybe FilePath -> (Report -> IO (Result a)) -> IO (Result a)
-withLogging path action = do
-  opened <- traverse openLog path
-  case sequence opened of
-    Left problem -> pure (Left problem)
-    Right watched -> bracket (newMVar watched) closeLog (action . report path)
+withLogging path action = traverse openLog path >>= either (pure . Left) run . sequenceA
+  where run watched = bracket (newMVar watched) closeLog (action . report path)
 
 openLog :: FilePath -> IO (Result Watched)
 openLog path = ioResult "log_file_unavailable" (openWatched path)
@@ -51,16 +48,14 @@ openWatched path = bracketOnError (openFd path WriteOnly flags) closeFd convert
     flags :: OpenFileFlags
     flags = defaultFileFlags {append = True, creat = Just 0o666, cloexec = True}
     convert :: Fd -> IO Watched
-    convert descriptor = do
-      metadata <- getFdStatus descriptor
-      handle <- fdToHandle descriptor
-      pure (Watched handle (identity metadata))
+    convert descriptor = watch <$> getFdStatus descriptor <*> fdToHandle descriptor
+    watch metadata handle = Watched handle (identity metadata)
 
 identity :: FileStatus -> Identity
 identity metadata = (deviceID metadata, fileID metadata)
 
 closeLog :: MVar (Maybe Watched) -> IO ()
-closeLog state = readMVar state >>= maybe (pure ()) closeWatched
+closeLog state = readMVar state >>= mapM_ closeWatched
 
 closeWatched :: Watched -> IO ()
 closeWatched watched = void (ioResult "log_close_failed" (hClose (watchedHandle watched)))
@@ -69,42 +64,31 @@ report :: Maybe FilePath -> MVar (Maybe Watched) -> Report
 report path state name fields = modifyMVar_ state emit
   where
     emit :: Maybe Watched -> IO (Maybe Watched)
-    emit watched = do
-      now <- getCurrentTime
-      let bytes = encodeBytes (eventRecord now name fields) <> "\n"
-      writeLog stdout bytes
-      writeWatched path watched bytes
+    emit watched = getCurrentTime >>= write watched
+    write watched now = writeLog stdout bytes *> writeWatched path watched bytes
+      where bytes = encodeBytes (eventRecord now name fields) <> "\n"
 
 writeLog :: Handle -> BS.ByteString -> IO ()
-writeLog handle bytes = do
-  result <- ioResult "log_write_failed" (BS.hPut handle bytes >> hFlush handle)
-  either reportFailure (const (pure ())) result
+writeLog handle bytes = ioResult "log_write_failed" flush >>= either reportFailure pure
+  where flush = BS.hPut handle bytes *> hFlush handle
 
 reportFailure :: Failure -> IO ()
 reportFailure problem = void (ioResult "log_diagnostic_failed" (Text.hPutStrLn stderr (failureCode problem)))
 
 writeWatched :: Maybe FilePath -> Maybe Watched -> BS.ByteString -> IO (Maybe Watched)
 writeWatched Nothing watched _ = pure watched
-writeWatched (Just path) watched bytes = do
-  refreshed <- refreshFile path watched
-  case refreshed of
-    Left problem -> reportFailure problem >> pure watched
-    Right current -> writeLog (watchedHandle current) bytes >> pure (Just current)
+writeWatched (Just path) watched bytes = refreshFile path watched >>= either failed write
+  where
+    failed problem = watched <$ reportFailure problem
+    write current = Just current <$ writeLog (watchedHandle current) bytes
 
 refreshFile :: FilePath -> Maybe Watched -> IO (Result Watched)
 refreshFile path Nothing = openLog path
-refreshFile path (Just watched) = do
-  current <- try (getFileStatus path)
-  case observedIdentity current of
-    Left problem -> pure (Left problem)
-    Right (Just same) | same == watchedIdentity watched -> pure (Right watched)
-    Right _ -> replace
+refreshFile path (Just watched) = try (getFileStatus path) >>= either (pure . Left) refresh . observedIdentity
   where
-    replace :: IO (Result Watched)
-    replace = do
-      opened <- openLog path
-      either (const (pure ())) (const (closeWatched watched)) opened
-      pure opened
+    refresh (Just same) | same == watchedIdentity watched = pure (Right watched)
+    refresh _ = openLog path >>= traverse replace
+    replace current = current <$ closeWatched watched
 
 observedIdentity :: Either IOException FileStatus -> Result (Maybe Identity)
 observedIdentity (Right metadata) = Right (Just (identity metadata))

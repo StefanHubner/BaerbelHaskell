@@ -1,9 +1,9 @@
 module Baerbel.Runtime.Effects
-  ( Run, attempt, within, foldResults, runAll, withResult, monotonicSeconds ) where
+  ( Run, attempt, within, runAll, withResult, monotonicSeconds ) where
 
 import Baerbel.Runtime.Error ( Failure, Result, ioResult )
 import Control.Exception ( bracket )
-import Control.Monad ( foldM, join )
+import Control.Monad ( join )
 import Control.Monad.Trans.Except ( ExceptT(..), runExceptT )
 import Data.Maybe ( fromMaybe )
 import Data.Text ( Text )
@@ -18,10 +18,6 @@ attempt code action = join <$> ioResult code action
 
 within :: Failure -> Int -> IO (Result a) -> IO (Result a)
 within issue duration action = fromMaybe (Left issue) <$> timeout duration action
-
-foldResults :: (s -> a -> IO (Result s)) -> s -> [a] -> IO (Result s)
-foldResults step state = runExceptT . foldM advance state
-  where advance current = ExceptT . step current
 
 runAll :: (a -> IO (Result ())) -> [a] -> IO (Result ())
 runAll action = runExceptT . mapM_ (ExceptT . action)

@@ -46,21 +46,23 @@ withMimeReader action = bracket open close use
     use = either (action . Left) (\lib -> ioResult "mail_mime_library_unavailable" (mimeReader lib) >>= action)
 
 mimeReader :: DL -> IO Reader
-mimeReader lib = do
-  dlsym lib "g_mime_init" >>= initMime
-  stream <- newStream <$> dlsym lib "g_mime_stream_mem_new_with_buffer"
-  parser <- newParser <$> dlsym lib "g_mime_parser_new_with_stream"
-  message <- readMessage <$> dlsym lib "g_mime_parser_construct_message"
-  unref <- release <$> dlsym lib "g_object_unref"
-  mime <- Mime <$> symbol pointer "g_mime_message_get_mime_part" <*> symbol pointer "g_mime_object_get_content_type"
-    <*> symbol disposition "g_mime_object_get_disposition" <*> symbol isType "g_mime_content_type_is_type"
-    <*> symbol parts "g_mime_multipart_get_count" <*> symbol partAt "g_mime_multipart_get_part"
-    <*> symbol disposition "g_mime_text_part_get_text" <*> symbol release "g_free"
-  pure $ \kind bytes -> B.useAsCStringLen bytes $ \(address, len) -> do
-    let size = fromIntegral len
-    owned unref (stream address size) $ \source -> owned unref (parser source) $ \p ->
-      owned unref (message p nullPtr) (bodyPart mime >=> readText mime kind)
-  where symbol wrap name = wrap <$> dlsym lib name
+mimeReader lib = initialize *> (reader <$> stream <*> parser <*> message <*> unref <*> mime)
+  where
+    initialize = dlsym lib "g_mime_init" >>= initMime
+    symbol wrap name = wrap <$> dlsym lib name
+    stream = symbol newStream "g_mime_stream_mem_new_with_buffer"
+    parser = symbol newParser "g_mime_parser_new_with_stream"
+    message = symbol readMessage "g_mime_parser_construct_message"
+    unref = symbol release "g_object_unref"
+    mime = Mime <$> symbol pointer "g_mime_message_get_mime_part" <*> symbol pointer "g_mime_object_get_content_type"
+      <*> symbol disposition "g_mime_object_get_disposition" <*> symbol isType "g_mime_content_type_is_type"
+      <*> symbol parts "g_mime_multipart_get_count" <*> symbol partAt "g_mime_multipart_get_part"
+      <*> symbol disposition "g_mime_text_part_get_text" <*> symbol release "g_free"
+    reader openStream openParser construct free api kind bytes = B.useAsCStringLen bytes readBytes
+      where
+        readBytes (address, len) = owned free (openStream address (fromIntegral len)) parse
+        parse source = owned free (openParser source) extract
+        extract p = owned free (construct p nullPtr) (bodyPart api >=> readText api kind)
 
 owned :: (Ptr a -> IO ()) -> IO (Ptr a) -> (Ptr a -> IO (Result Text)) -> IO (Result Text)
 owned free open use = bracket open close readValue
@@ -73,33 +75,27 @@ owned free open use = bracket open close readValue
 readText :: Mime -> TextPart -> Object -> IO (Result Text)
 readText mime kind part
   | part == nullPtr = unsupported
-  | otherwise = do
-      ptr <- partDisposition mime part
-      name <- if ptr == nullPtr then pure "" else peekCString ptr
-      if T.toLower (T.pack name) == "attachment" then unsupported else contentType mime part >>= select
+  | otherwise = partDisposition mime part >>= dispositionName >>= inspect
   where
-    select ct = do
-      wanted <- is ct "text" subtype
-      multipart <- is ct "multipart" "*"
-      case (wanted, multipart) of
-        (True, _) -> owned (freeText mime) (textPart mime part) decoded
-        (_, True) -> partCount mime part >>= firstText 0
-        _ -> unsupported
+    dispositionName ptr | ptr == nullPtr = pure ""
+                        | otherwise = peekCString ptr
+    inspect name | T.toLower (T.pack name) == "attachment" = unsupported
+                 | otherwise = contentType mime part >>= select
+    select ct = ((,) <$> is ct "text" subtype <*> is ct "multipart" "*") >>= readPart
+    readPart (True, _) = owned (freeText mime) (textPart mime part) decoded
+    readPart (_, True) = partCount mime part >>= firstText 0
+    readPart _ = unsupported
     subtype = case kind of
       PlainText -> "plain"
       HTMLText -> "html"
     is ct major minor = withCString major $ \m -> withCString minor (fmap (/= 0) . matches mime ct m)
     firstText i count
       | i >= count = unsupported
-      | otherwise = do
-          found <- getPart mime part i >>= readText mime kind
-          case found of
-            Right text -> pure (Right text)
-            Left _ -> firstText (i + 1) count
-    decoded ptr = do
-      bytes <- B.packCString ptr
-      let text = T.take 8000 (T.strip (T.decodeUtf8With lenientDecode bytes))
-      if T.null text then unsupported else pure (Right text)
+      | otherwise = getPart mime part i >>= readText mime kind >>= either next (pure . Right)
+      where next _ = firstText (i + 1) count
+    decoded ptr = B.packCString ptr >>= nonempty . T.take 8000 . T.strip . T.decodeUtf8With lenientDecode
+    nonempty text | T.null text = unsupported
+                  | otherwise = pure (Right text)
 
 unsupported :: IO (Result a)
 unsupported = pure (Left (failure "mail_plain_text_unavailable"))

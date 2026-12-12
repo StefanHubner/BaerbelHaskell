@@ -14,6 +14,7 @@ import Baerbel.Core.ProviderConfig
 import Baerbel.Core.Store ( StoreRules )
 import Data.Aeson
     ( toJSON, FromJSON(..), ToJSON, Value, genericParseJSON, genericToJSON )
+import Data.Bifunctor (first)
 import Data.List ( find )
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -45,9 +46,15 @@ data Google = Google
   , googleAuthorization :: AuthorizationRules }
 
 google :: Settings -> Result Google
-google settings = Google <$> rule settings "oauth" "refresh" <*> (Map.fromList <$> traverse needed accounts)
-  <*> (Set.fromList <$> rule settings "oauth" "allowed") <*> rule settings "oauth" "authorization"
-  where needed (AccountSpec name _ key) = (,) name . Set.fromList <$> rule settings "oauth" key
+google settings = rule settings "oauth" "allowed" >>= configure . Set.fromList
+  where
+    configure allowed = build <$> rule settings "oauth" "refresh" <*> traverse (needed allowed) accounts <*> rule settings "oauth" "authorization"
+      where build refresh scopes = Google refresh (Map.fromList scopes) allowed
+    needed allowed (AccountSpec name _ key) = rule settings "oauth" key >>= validate . Set.fromList
+      where
+        validate required
+          | not (Set.null required) && required `Set.isSubsetOf` allowed = Right (name, required)
+          | otherwise = Left (failure ("invalid_required_scopes_" <> name))
 
 googleRequirements :: Google -> AccountSpec -> (OAuthRules, Set Text, Set Text)
 googleRequirements oauth (AccountSpec name _ _) =
@@ -66,17 +73,19 @@ data ServiceRules = ServiceRules
   , memoryRules :: StoreRules, profilePrefix :: Text, mapsKey :: Text, mapsElevation :: Bool }
 
 serviceRules :: Settings -> Result ServiceRules
-serviceRules settings = do
-  gmail <- provider "gmail" ["GMAIL_TOOLS"]
-  calendar <- provider "calendar" ["CALENDAR_TOOLS"]
-  configured <- rule settings "http" "mutations"
-  mutations <- traverse (mutationTarget (toolsetRules gmail) (toolsetRules calendar)) configured
-  ServiceRules mutations <$> google settings <*> pure gmail <*> pure calendar <*> provider "profile" ["PROFILE_TOOLS"]
-  <*> provider "contacts" ["CONTACTS_TOOLS"] <*> provider "maps" ["MAPS_TOOLS"] <*> rule settings "providers" "route"
-  <*> provider "windguru" ["WINDGURU_TOOLS", "WINDGURU_SET_TOOL"]
-  <*> rule settings "incoming_contacts" "directory" <*> rule settings "profile" "store" <*> rule settings "profile" "contextPrefix"
-  <*> pure (setting settings "GOOGLE_MAPS_API_KEY") <*> booleanSetting settings "PHONE_ASSISTANT_MAPS_ELEVATION"
+serviceRules settings = tools >>= assemble
   where
+    tools = (,) <$> provider "gmail" ["GMAIL_TOOLS"] <*> provider "calendar" ["CALENDAR_TOOLS"]
+    assemble (gmail, calendar) =
+      build <$> mutations <*> google settings <*> provider "profile" ["PROFILE_TOOLS"]
+        <*> provider "contacts" ["CONTACTS_TOOLS"] <*> provider "maps" ["MAPS_TOOLS"] <*> rule settings "providers" "route"
+        <*> provider "windguru" ["WINDGURU_TOOLS", "WINDGURU_SET_TOOL"]
+        <*> rule settings "incoming_contacts" "directory" <*> rule settings "profile" "store" <*> rule settings "profile" "contextPrefix"
+        <*> pure (setting settings "GOOGLE_MAPS_API_KEY") <*> booleanSetting settings "PHONE_ASSISTANT_MAPS_ELEVATION"
+      where
+        target = mutationTarget (toolsetRules gmail) (toolsetRules calendar)
+        mutations = rule settings "http" "mutations" >>= traverse target
+        build policies oauth = ServiceRules policies oauth gmail calendar
     provider :: FromJSON r => Text -> [Text] -> Result (Toolset r)
     provider key groups = (`Toolset` concatMap (toolDefinitions settings) groups) <$> rule settings "providers" key
 
@@ -100,7 +109,7 @@ mutationPolicy mutations request = uncertainStatus . snd <$> find matches mutati
   matches (url, mutation) = Text.encodeUtf8 (mutationMethod mutation) == requestMethod request && url == requestUrl request
 
 prefixErrors :: Text -> Result a -> Result a
-prefixErrors prefix = either (Left . addPrefix) Right
+prefixErrors prefix = first addPrefix
   where
   addPrefix err = err {failureCode = prefix <> "_" <> failureCode err}
 

@@ -26,26 +26,27 @@ import Test.Hspec (hspec)
 import TestDatabase (withCluster)
 
 main :: IO ()
-main = withCluster $ hspec $ do
-  ArchitectureSpec.spec
-  EffectsSpec.spec
-  NotesSpec.spec
-  PortalSpec.spec
-  RevolutSpec.spec
-  MetricsSpec.spec
-  MessagesSpec.spec
-  MailContentSpec.spec
-  MailSpec.spec
-  EventsSpec.spec
-  HTTPSpec.spec
-  LoggingSpec.spec
-  AuthSpec.spec
-  CoreSpec.spec
-  StoreSpec.spec
-  BoundarySpec.spec
-  ConfigPathsSpec.spec
-  ContactsSpec.spec
-  ToolsSpec.spec
-  LiveSpec.spec
-  TelephonySpec.spec
-  TraceSpec.spec
+main = withCluster $ hspec $ sequence_
+  [ ArchitectureSpec.spec
+  , EffectsSpec.spec
+  , NotesSpec.spec
+  , PortalSpec.spec
+  , RevolutSpec.spec
+  , MetricsSpec.spec
+  , MessagesSpec.spec
+  , MailContentSpec.spec
+  , MailSpec.spec
+  , EventsSpec.spec
+  , HTTPSpec.spec
+  , LoggingSpec.spec
+  , AuthSpec.spec
+  , CoreSpec.spec
+  , StoreSpec.spec
+  , BoundarySpec.spec
+  , ConfigPathsSpec.spec
+  , ContactsSpec.spec
+  , ToolsSpec.spec
+  , LiveSpec.spec
+  , TelephonySpec.spec
+  , TraceSpec.spec
+  ]

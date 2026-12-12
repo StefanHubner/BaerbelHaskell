@@ -5,8 +5,9 @@ import Baerbel.Core.Logging (Traced(..), TranscriptCall(..), TranscriptLine(..),
 import Baerbel.Runtime.Store.Database (AccountStore(..))
 import Baerbel.Runtime.Store.Trace (callTranscript, saveTrace, transcriptCalls)
 import Baerbel.Runtime.Trace (CallRole(..), observeCall, reportEvent, withTrace)
-import Baerbel.Runtime.Usage (meterReport)
-import Control.Monad (when)
+import Baerbel.Core.Error (Failure, failure)
+import Baerbel.Runtime.Usage (meteredCall, meterReport)
+import Control.Monad (void, when)
 import Data.Aeson (Value, object, toJSON, (.=))
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Text (Text)
@@ -17,20 +18,22 @@ import Test.Hspec
 import TestSupport (withSection)
 
 spec :: Spec
-spec = describe "call trace" (retention *> turns *> adminCalls *> liveCalls)
+spec = describe "call trace" (retention *> turns *> adminCalls *> liveCalls *> failedCall)
 
 retention :: Spec
 retention =
-  it "keeps an account's events in order, drops old ones and leaves out the service's own" $ withTestAccount $ \store connection -> do
-    _ <- execute_ connection "INSERT INTO call_trace (user_id,at,event,fields) VALUES ('test',now()-interval '15 days','old','{}'),('test',now()-interval '13 days','recent','{}')"
+  it "keeps an account's events in order, drops old ones and leaves out the service's own" $ withTestAccount $ \store connection ->
     let spoken report = mapM_ (\word -> report "live_transcript" ["account" .= test, "call_id" .= call, "delta" .= word]) (["Grüß", " dich"] :: [Text])
         test = "test" :: Text
         call = "call-1" :: Text
-    withTrace (saveTrace (accountDatabase store) 14) (\_ _ -> pure ()) (\reports -> reportEvent reports "server_started" [] >> spoken (reportEvent reports))
-    rows <- query_ connection "SELECT event, call_id, fields::text FROM call_trace ORDER BY id"
-    rows `shouldBe`
-      ([ ("recent", Nothing, "{}"), ("live_transcript", Just call, "{\"delta\": \"Grüß\"}")
-       , ("live_transcript", Just call, "{\"delta\": \" dich\"}") ] :: [(Text, Maybe Text, Text)])
+    in sequence_
+      [ void (execute_ connection "INSERT INTO call_trace (user_id,at,event,fields) VALUES ('test',now()-interval '15 days','old','{}'),('test',now()-interval '13 days','recent','{}')")
+      , withTrace (saveTrace (accountDatabase store) 14) (\_ _ -> pure ()) (\reports -> reportEvent reports "server_started" [] >> spoken (reportEvent reports))
+      , query_ connection "SELECT event, call_id, fields::text FROM call_trace ORDER BY id" >>= \rows ->
+          rows `shouldBe`
+            ([ ("recent", Nothing, "{}"), ("live_transcript", Just call, "{\"delta\": \"Grüß\"}")
+             , ("live_transcript", Just call, "{\"delta\": \" dich\"}") ] :: [(Text, Maybe Text, Text)])
+      ]
 
 chunk :: Text -> Text -> Value
 chunk speaker delta = object ["speaker" .= speaker, "delta" .= delta]
@@ -94,3 +97,17 @@ liveCalls = it "reads both speakers from owner, screened and task calls without 
         readCall (_, call) = callTranscript db account call `shouldReturn`
           Right [TranscriptLine "caller" call, TranscriptLine "assistant" "Hallo"]
     event kind delta = object ["type" .= (kind :: Text), "delta" .= (delta :: Text)]
+
+failedCall :: Spec
+failedCall = it "keeps the same account and call ID on the raw failure and the account log" $
+  withSection "account_log" (withTestAccount . check)
+  where
+    check says store conn =
+      let db = accountDatabase store
+          issue = failure "handler_failed"
+          handler _ () = pure (Left issue)
+          run reports = meteredCall says store "owner" (reportEvent reports) handler "call-a" () `shouldReturn` (Left issue :: Either Failure ())
+          identity = [(accountStoreId store, "call-a")] :: [(Text, Text)]
+      in withTrace (saveTrace db 14) (\_ _ -> pure ()) run
+         *> (query_ conn "SELECT user_id, call_id FROM call_trace WHERE event = 'call_failed'" `shouldReturn` identity)
+         *> (query_ conn "SELECT user_id, call_id FROM account_log WHERE event = 'call_failed'" `shouldReturn` identity)

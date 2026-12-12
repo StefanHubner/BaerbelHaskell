@@ -1,11 +1,12 @@
 module ToolsSpec (spec) where
 
+import Control.Monad (void)
 import Baerbel.Runtime.Cache (memoize)
 import Baerbel.Runtime.Contacts (candidate)
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Runtime.Gmail (bodyText, gmail, summary, decodeSummaryHeaders)
 import Baerbel.Core.HTTP (Request(..))
-import Baerbel.Core.JSON (decodeBytes, decodeValue, jsonOptions)
+import Baerbel.Core.JSON (decodeValue, jsonOptions)
 import Baerbel.Core.MapTypes (Point(..))
 import Baerbel.Runtime.MapsRoute (heading, gainLoss, samplePath)
 import Baerbel.Runtime.Notes
@@ -16,7 +17,6 @@ import qualified Control.Concurrent.Async as Async
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Data.Aeson hiding (Result)
-import qualified Data.ByteString as Bytes
 import Data.IORef (newIORef, modifyIORef', readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
@@ -26,7 +26,7 @@ import qualified GmailSpec
 import qualified MapsSpec
 import qualified CalendarSpec
 import qualified WindguruSpec
-import TestSupport (withRule, withRules)
+import TestSupport (examplesFrom, withRule, withRules)
 import Test.Hspec
 
 data Fixture = Fixture {fixtureInput :: Value, fixtureExpected :: Value} deriving (Generic)
@@ -48,11 +48,10 @@ golden :: FilePath -> (Value -> Result Value) -> Expectation
 golden name operation = goldenIO name (pure . operation)
 
 goldenIO :: FilePath -> (Value -> IO (Result Value)) -> Expectation
-goldenIO name operation = do
-  bytes <- Bytes.readFile ("test/fixtures/" <> name <> ".json")
-  let fixtures = decodeBytes "fixture" bytes :: Result [Fixture]
-      compareFixture value = operation (fixtureInput value) `shouldReturn` Right (fixtureExpected value)
-  either (expectationFailure . show) (mapM_ compareFixture) fixtures
+goldenIO name operation = examplesFrom path check
+  where
+    path = "test/fixtures/" <> name <> ".json"
+    check value = operation (fixtureInput value) `shouldReturn` Right (fixtureExpected value)
 
 contactsGolden :: ContactsRules -> Expectation
 contactsGolden rules = golden "contacts-candidates" operation
@@ -99,10 +98,10 @@ quoteGolden = golden "note-quotes" operation
 unchangedProfile :: ProfileRules -> Expectation
 unchangedProfile rules = case initial of
   Left issue -> expectationFailure (show issue)
-  Right (state, _) -> do
+  Right (Nothing, _) -> expectationFailure "initial set must change the profile"
+  Right (Just state, _) ->
     let updated = prepared >>= \command -> transition rules later command state
-    fmap (profileUpdatedAt . fst) updated `shouldBe` Right (profileUpdatedAt state)
-    fmap (profileValues . fst) updated `shouldBe` Right (Map.singleton "project_2" "value")
+    in (fst <$> updated) `shouldBe` Right Nothing
   where
     arguments = object ["key" .= ("project_2" :: Text), "value" .= (" value " :: Text)]
     prepared = parseCommand rules "profile_set" arguments
@@ -110,74 +109,81 @@ unchangedProfile rules = case initial of
     later = UTCTime (fromGregorian 2026 11 20) 0
 
 readOnlyProfile :: ProfileRules -> Expectation
-readOnlyProfile rules = do
-  clocks <- newIORef (0 :: Int)
-  writes <- newIORef (0 :: Int)
-  let state = emptyProfile {profileValues = Map.singleton "home" "Vienna"}
-      store = ProfileStore (pure (Right state)) (\_ -> modifyIORef' writes (+ 1) >> pure (Left (failure "unexpected_write")))
-      clock = modifyIORef' clocks (+ 1) >> pure now
-      arguments = object ["key" .= ("home" :: Text)]
-      expected = Profile.snapshot rules state (Just "home")
-  profile rules store clock "profile_get" arguments "read" `shouldReturn` Right expected
-  readIORef clocks `shouldReturn` 0
-  readIORef writes `shouldReturn` 0
+readOnlyProfile rules =
+  ((,) <$> newIORef (0 :: Int) <*> newIORef (0 :: Int)) >>= \(clocks, writes) ->
+    let state = emptyProfile {profileValues = Map.singleton "home" "Vienna"}
+        store = ProfileStore (pure (Right state)) (\_ -> modifyIORef' writes (+ 1) >> pure (Left (failure "unexpected_write")))
+        clock = modifyIORef' clocks (+ 1) >> pure now
+        arguments = object ["key" .= ("home" :: Text)]
+        expected = Profile.snapshot rules state (Just "home")
+    in sequence_
+      [ profile rules store clock "profile_get" arguments "read" `shouldReturn` Right expected
+      , readIORef clocks `shouldReturn` 0
+      , readIORef writes `shouldReturn` 0
+      ]
 
 invalidSend :: GmailRules -> Expectation
-invalidSend rules = do
-  reserved <- newIORef (0 :: Int)
-  requests <- newIORef ([] :: [Request])
-  let durable _ _ _ effect = modifyIORef' reserved (+ 1) >> effect
-      send request = modifyIORef' requests (request :) >> pure (Left (failure "unexpected_request"))
-      operation = gmail rules send durable (pure now)
-      arguments = object ["to" .= ([] :: [Text]), "subject" .= ("x" :: Text), "body" .= ("body" :: Text)]
-  result <- operation "gmail_send" arguments "invalid-id"
-  result `shouldBe` Left (failure "invalid_recipients")
-  readIORef reserved `shouldReturn` 0
-  fmap length (readIORef requests) `shouldReturn` 0
+invalidSend rules =
+  ((,) <$> newIORef (0 :: Int) <*> newIORef ([] :: [Request])) >>= \(reserved, requests) ->
+    let durable _ _ _ effect = modifyIORef' reserved (+ 1) >> effect
+        send request = modifyIORef' requests (request :) >> pure (Left (failure "unexpected_request"))
+        operation = gmail rules send durable (pure now)
+        arguments = object ["to" .= ([] :: [Text]), "subject" .= ("x" :: Text), "body" .= ("body" :: Text)]
+    in sequence_
+      [ operation "gmail_send" arguments "invalid-id" `shouldReturn` Left (failure "invalid_recipients")
+      , readIORef reserved `shouldReturn` 0
+      , fmap length (readIORef requests) `shouldReturn` 0
+      ]
 
 cachedRequests :: Expectation
-cachedRequests = do
-  calls <- newIORef (0 :: Int)
-  let operation key = modifyIORef' calls (+ 1) >> pure (Right (key :: Int))
-  cached <- memoize 2 300 id operation
-  mapM cached [1, 2, 1, 3, 1, 2] `shouldReturn` map Right [1, 2, 1, 3, 1, 2]
-  readIORef calls `shouldReturn` 4
+cachedRequests = newIORef (0 :: Int) >>= run
+  where
+    keys = [1, 2, 1, 3, 1, 2] :: [Int]
+    run calls = memoize 2 300 id operation >>= verify
+      where
+        operation key = Right key <$ modifyIORef' calls (+ 1)
+        verify cached = (traverse cached keys `shouldReturn` map Right keys) *> (readIORef calls `shouldReturn` 4)
 
 cancelledDelivery :: NoteRules -> Expectation
-cancelledDelivery rules = do
-  snapshot <- newIORef (Transcript [] 0 10 0 0)
-  accepted <- newEmptyMVar
-  delivered <- newIORef (0 :: Int)
-  let deliver _ _ _ = putMVar accepted () >> threadDelay 10000 >> modifyIORef' delivered (+ 1) >> pure (Right (object []))
-      effects = NoteEffects (readIORef snapshot) deliver (pure "note-id") (\_ _ _ -> pure ())
-  (execute, _, close) <- notes rules effects
-  _ <- execute "owner_note_start" (object ["start_quote" .= ("" :: Text)]) "note-id"
-  writeIORef snapshot (Transcript [Fragment 1 "Remember this, send it"] 5 10 1 0)
-  delivery <- Async.async (execute "owner_note_send" (object ["completion_phrase" .= ("send it" :: Text), "summary" .= ("Remember this." :: Text)]) "send-id")
-  takeMVar accepted
-  Async.cancel delivery
-  close
-  readIORef delivered `shouldReturn` 1
+cancelledDelivery rules = setup >>= run
+  where
+    setup = (,,) <$> newIORef (Transcript [] 0 10 0 0) <*> newEmptyMVar <*> newIORef (0 :: Int)
+    start = object ["start_quote" .= ("" :: Text)]
+    send = object ["completion_phrase" .= ("send it" :: Text), "summary" .= ("Remember this." :: Text)]
+    spoken = Transcript [Fragment 1 "Remember this, send it"] 5 10 1 0
+    run (snapshot, accepted, delivered) = notes rules effects >>= exercise
+      where
+        deliver _ _ _ = Right (object []) <$ (putMVar accepted () *> threadDelay 10000 *> modifyIORef' delivered (+ 1))
+        effects = NoteEffects (readIORef snapshot) deliver (pure "note-id") (\_ _ _ -> pure ())
+        interrupt task = takeMVar accepted *> Async.cancel task
+        exercise (execute, _, close) = sequence_
+          [ void (execute "owner_note_start" start "note-id")
+          , writeIORef snapshot spoken
+          , Async.withAsync (execute "owner_note_send" send "send-id") interrupt
+          , close
+          , readIORef delivered `shouldReturn` 1
+          ]
 
 spec :: Spec
-spec = describe "Provider behavior against the unchanged Python implementation" $ do
-  GmailSpec.spec
-  MapsSpec.spec
-  CalendarSpec.spec
-  WindguruSpec.spec
-  it "preserves contact labels, limits, and extension suppression" (withRules "contacts" contactsGolden)
-  it "preserves Gmail text alternatives and attachment metadata" (withRules "gmail" bodyGolden)
-  it "preserves decoded headers and single reply recipients" (withRules "gmail" summaryGolden)
-  it "preserves compass headings including the antimeridian" (withRules "route" headingGolden)
-  it "preserves elevation deadband estimates" (withRules "route" gainGolden)
-  it "matches observed completion phrases" completionGolden
-  it "finds unique quotes across transcription fragments" quoteGolden
-  it "preserves profile no-op timestamps and numeric key components" (withRules "profile" unchangedProfile)
-  it "reads profile values without reading the clock or invoking writes" (withRules "profile" readOnlyProfile)
-  it "rejects invalid send recipients before reserving or requesting" (withRules "gmail" invalidSend)
-  it "uses a bounded call-local LRU cache" cachedRequests
-  it "completes accepted delivery after the tool caller is cancelled" (withRule "notes" "selection" cancelledDelivery)
-  it "samples the shortest antimeridian path" $ do
-    let (points, _) = samplePath 3 [Point 0 179, Point 0 (-179)]
-        longitudes = map longitude points
-    longitudes `shouldBe` [179, 180, -179]
+spec = describe "Provider behavior against the unchanged Python implementation" $ sequence_
+  [ GmailSpec.spec
+  , MapsSpec.spec
+  , CalendarSpec.spec
+  , WindguruSpec.spec
+  , it "preserves contact labels, limits, and extension suppression" (withRules "contacts" contactsGolden)
+  , it "preserves Gmail text alternatives and attachment metadata" (withRules "gmail" bodyGolden)
+  , it "preserves decoded headers and single reply recipients" (withRules "gmail" summaryGolden)
+  , it "preserves compass headings including the antimeridian" (withRules "route" headingGolden)
+  , it "preserves elevation deadband estimates" (withRules "route" gainGolden)
+  , it "matches observed completion phrases" completionGolden
+  , it "finds unique quotes across transcription fragments" quoteGolden
+  , it "preserves profile no-op timestamps and numeric key components" (withRules "profile" unchangedProfile)
+  , it "reads profile values without reading the clock or invoking writes" (withRules "profile" readOnlyProfile)
+  , it "rejects invalid send recipients before reserving or requesting" (withRules "gmail" invalidSend)
+  , it "uses a bounded call-local LRU cache" cachedRequests
+  , it "completes accepted delivery after the tool caller is cancelled" (withRule "notes" "selection" cancelledDelivery)
+  , it "samples the shortest antimeridian path" $
+      let (points, _) = samplePath 3 [Point 0 179, Point 0 (-179)]
+          longitudes = map longitude points
+      in longitudes `shouldBe` [179, 180, -179]
+  ]

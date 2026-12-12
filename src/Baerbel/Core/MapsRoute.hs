@@ -14,7 +14,8 @@ import Baerbel.Core.MapTypes
       placeWaypoint )
 import Baerbel.Core.Provider (combine, firstOr, get, post, referenceByteSize, textParam)
 import Baerbel.Core.ProviderConfig ( RouteRules(..) )
-import Control.Monad ( foldM )
+import Data.Foldable (traverse_)
+import Control.Monad ( foldM, join )
 import Data.Aeson hiding (Result, pairs)
 import Data.Char ( isDigit, isAsciiUpper )
 import Data.Maybe ( fromMaybe, isNothing )
@@ -178,21 +179,22 @@ validPoint value
   | otherwise = Right value
 
 normalizeStep :: RouteRules -> (Int, RawStep) -> Result (Step, [Point])
-normalizeStep rules (index, value) = do
-  points <- geometry rules value
-  seconds <- traverse (duration rules) (stepStaticDuration value)
-  metres <- traverse (number 0 (routeDistanceLimitM rules)) (stepDistanceMeters value)
-  start <- validPoint (locationLatLng (stepStartLocation value))
-  end <- validPoint (locationLatLng (stepEndLocation value))
-  let nav = stepNavigationInstruction value
-  instruction <- routeText (routeInstructionChars rules) (navInstructions nav)
-  let first = firstOr start points
-      final = lastOr end points
-      direction = initialHeading rules points
-      maneuver = fromMaybe "MANEUVER_UNSPECIFIED" (navManeuver nav)
-      step = Step index instruction maneuver (round <$> metres) seconds (headCompassDirection direction) (headBearingDegrees direction) (headDirectionBasis direction)
-  validateStep rules instruction maneuver start end first final
-  Right (step, points)
+normalizeStep rules (index, value) = join (build <$> geometry rules value <*> seconds <*> metres <*> start <*> end <*> instruction)
+  where
+    seconds = traverse (duration rules) (stepStaticDuration value)
+    metres = traverse (number 0 (routeDistanceLimitM rules)) (stepDistanceMeters value)
+    start = validPoint (locationLatLng (stepStartLocation value))
+    end = validPoint (locationLatLng (stepEndLocation value))
+    nav = stepNavigationInstruction value
+    instruction = routeText (routeInstructionChars rules) (navInstructions nav)
+    maneuver = fromMaybe "MANEUVER_UNSPECIFIED" (navManeuver nav)
+    build points elapsed distanceM origin destination text = (step, points) <$ valid
+      where
+        first = firstOr origin points
+        final = lastOr destination points
+        valid = validateStep rules text maneuver origin destination first final
+        direction = initialHeading rules points
+        step = Step index text maneuver (round <$> distanceM) elapsed (headCompassDirection direction) (headBearingDegrees direction) (headDirectionBasis direction)
 
 validateStep :: RouteRules -> Text -> Text -> Point -> Point -> Point -> Point -> Result ()
 validateStep rules instruction maneuver start end first final
@@ -227,27 +229,31 @@ normalizeLeg :: RouteRules -> Place -> Place -> RawRoute -> Leg -> Result (Route
 normalizeLeg rules origin destination value leg
   | null (legSteps leg) = Left (failure "maps_incomplete_directions")
   | length (legSteps leg) > routeStepLimit rules || length warnings > routeWarningLimit rules = Left (failure "maps_route_too_large")
-  | otherwise = do
-      parts <- traverse (normalizeStep rules) (zip [1..] (legSteps leg))
-      path <- foldM (appendStep rules) (Path [] [] [] 0) parts
-      summarizeRoute rules origin destination value leg path
-  where warnings = fromMaybe [] (rawWarnings value)
+  | otherwise = parts >>= foldM (appendStep rules) (Path [] [] [] 0) >>= summarizeRoute rules origin destination value leg
+  where
+    parts = traverse (normalizeStep rules) (zip [1..] (legSteps leg))
+    warnings = fromMaybe [] (rawWarnings value)
 
 summarizeRoute :: RouteRules -> Place -> Place -> RawRoute -> Leg -> Path -> Result (RouteResult, Path)
-summarizeRoute rules origin destination value leg path = do
-  first <- validPoint (locationLatLng (legStartLocation leg))
-  final <- validPoint (locationLatLng (legEndLocation leg))
-  validateRoutePath rules value path first final
-  seconds <- duration rules (fromMaybe "0s" (rawDuration value))
-  metres <- number 0 (routeDistanceLimitM rules) (fromMaybe 0 (rawDistanceMeters value))
-  warnings <- traverse (routeText (routeInstructionChars rules)) (fromMaybe [] (rawWarnings value))
-  originName <- routeText (routeLabelChars rules) (placeName (routeOriginLabel rules) origin)
-  destinationName <- routeText (routeLabelChars rules) (placeName (routeDestinationLabel rules) destination)
-  let direction = heading rules "route_start_to_destination_not_initial_heading" first final
-      result = RouteResult "ok" "WALK" "Google Maps Routes API" "Google Maps" originName destinationName (round metres) seconds direction
-        (routeCompassNote rules) (pathSteps path) (length (pathSteps path)) True warnings True Nothing
-  bounded <- routeBudget rules result
-  Right (bounded, path)
+summarizeRoute rules origin destination value leg path = endpoints >>= summarize
+  where
+    endpoint = validPoint . locationLatLng
+    endpoints = (,) <$> endpoint (legStartLocation leg) <*> endpoint (legEndLocation leg)
+    seconds = duration rules (fromMaybe "0s" (rawDuration value))
+    metres = number 0 (routeDistanceLimitM rules) (fromMaybe 0 (rawDistanceMeters value))
+    warnings = traverse (routeText (routeInstructionChars rules)) (fromMaybe [] (rawWarnings value))
+    label fallback = routeText (routeLabelChars rules) . placeName fallback
+    fromName = label (routeOriginLabel rules) origin
+    toName = label (routeDestinationLabel rules) destination
+    summarize (first, final) = validateRoutePath rules value path first final *> (summary >>= limit)
+      where
+        direction = heading rules "route_start_to_destination_not_initial_heading" first final
+        summary = build direction <$> seconds <*> metres <*> warnings <*> fromName <*> toName
+    build direction elapsed distanceM notices fromLabel toLabel =
+      RouteResult "ok" "WALK" "Google Maps Routes API" "Google Maps" fromLabel toLabel (round distanceM) elapsed direction
+        (routeCompassNote rules) (pathSteps path) (length (pathSteps path)) True notices True Nothing
+    limit result = attach <$> routeBudget rules result
+    attach bounded = (bounded, path)
 
 validateRoutePath :: RouteRules -> RawRoute -> Path -> Point -> Point -> Result ()
 validateRoutePath rules value path first final
@@ -403,12 +409,11 @@ stepGround rules positions elevations (begin, end) step = step {detailTerrain = 
       | otherwise = StepTerrain "estimated" Nothing (Just (length values)) (Just (round covered)) (Just (round gain)) (Just (round loss)) (Just (round net))
 
 routeRequest :: RouteRules -> Place -> Place -> Result Request
-routeRequest rules origin destination = do
-  validateWaypoint rules origin
-  validateWaypoint rules destination
-  let resource = RouteRequest (placeWaypoint origin) (placeWaypoint destination) "WALK" (routeLanguage rules) "METRIC" False "HIGH_QUALITY" "GEO_JSON_LINESTRING"
-      fields = Text.encodeUtf8 (routeRouteFields rules)
-  Right (withHeader "X-Goog-FieldMask" fields (post (routeHttp rules) (routeRouteUrl rules) [] resource))
+routeRequest rules origin destination = request <$ traverse_ (validateWaypoint rules) [origin, destination]
+  where
+    resource = RouteRequest (placeWaypoint origin) (placeWaypoint destination) "WALK" (routeLanguage rules) "METRIC" False "HIGH_QUALITY" "GEO_JSON_LINESTRING"
+    fields = Text.encodeUtf8 (routeRouteFields rules)
+    request = withHeader "X-Goog-FieldMask" fields (post (routeHttp rules) (routeRouteUrl rules) [] resource)
 
 finishRoute :: RouteRules -> RouteResult -> (Terrain, [DetailedStep]) -> Result Value
 finishRoute rules value (ground, steps) = toJSON <$> routeBudget rules result

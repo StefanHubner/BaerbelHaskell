@@ -1,6 +1,7 @@
 module Baerbel.Core.JSON
   ( field, textField, numberField, eventDelta, jsonOptions, camelOptions, argumentOptions, resultValue, decodeValue, decodeBytes, encodeBytes, encodeReference, decodeUnique ) where
 
+import Data.Bifunctor (first)
 import Baerbel.Core.Error ( Result, failure )
 import Data.Aeson
     ( FromJSON,
@@ -53,10 +54,10 @@ lowerFirst [] = []
 lowerFirst (char : rest) = toLower char : rest
 
 decodeValue :: FromJSON a => Text -> Value -> Result a
-decodeValue code = either (const (Left (failure code))) Right . parseEither parseJSON
+decodeValue code = first (const (failure code)) . parseEither parseJSON
 
 decodeBytes :: FromJSON a => Text -> ByteString -> Result a
-decodeBytes code = either (const (Left (failure code))) Right . eitherDecodeStrict'
+decodeBytes code = first (const (failure code)) . eitherDecodeStrict'
 
 encodeBytes :: ToJSON a => a -> ByteString
 encodeBytes = Lazy.toStrict . encode

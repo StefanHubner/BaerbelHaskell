@@ -36,10 +36,12 @@ import System.FilePath (replaceFileName)
 type Installed = (Settings, Database, Map Text Subscriber)
 
 loadInstallation :: FilePath -> (Installed -> IO (Result a)) -> IO (Result a)
-loadInstallation path action = runExceptT $ do
-  global <- ExceptT (loadGlobal path)
-  installation <- except (orFailure "installation_required" (globalInstallation global))
-  ExceptT (installedAccounts path (global {globalInstallation = Nothing}) installation action)
+loadInstallation path action = runExceptT (ExceptT (loadGlobal path) >>= open)
+  where
+    open global = except required >>= ExceptT . install
+      where
+        required = orFailure "installation_required" (globalInstallation global)
+        install settings = installedAccounts path global {globalInstallation = Nothing} settings action
 
 -- The shared settings, the user database and every account's validated settings. The schema ships next to the
 -- configuration.
@@ -47,38 +49,35 @@ installedAccounts :: FilePath -> Global -> Installation -> (Installed -> IO (Res
 installedAccounts path global installation action = withDatabase (installationDatabase installation) schema load
   where
     schema = replaceFileName path "schema.sql"
-    load database = runExceptT $ do
-      accounts <- ExceptT (readAccounts database)
-      subscribers <- except (accountSettings global values accounts)
-      ready <- traverse prepare subscribers
-      ExceptT (action (resolveSettings global (User values), database, ready))
+    load database = runExceptT (subscribers >>= traverse prepare >>= ExceptT . start)
+      where
+        subscribers = ExceptT (readAccounts database) >>= except . accountSettings global values
+        start ready = action (shared, database, ready)
     values = installationEnvironment installation
-    prepare sub = do
-      settings <- except (validateSettings (subscriberSettings sub))
-      validated <- ExceptT (validatePaths path path settings)
-      except (subscriber (subscriberAccount sub) validated)
+    shared = resolveSettings global (User values)
+    prepare sub = except settings >>= ExceptT . validatePaths path path >>= except . subscriber (subscriberAccount sub)
+      where settings = validateSettings (subscriberSettings sub)
 
 data AccountIngress = AccountIngress
   { identifyAccount :: Bool -> Text -> IO (Result Text)
   , accountAGI :: Socket -> IO (Result ())
   }
 
-accountIngress :: CallRules -> Map Text Subscriber -> IO (Result (Map Text Subscriber)) -> AccountIngress
-accountIngress calls accounts current = prepare (telephonyTemplate calls) (Map.map (callTelephony . accountCall calls . subscriberConfig) accounts)
+-- Both the handset and the account entry must use current service access.
+accountIngress :: CallRules -> IO (Result (Map Text Subscriber)) -> AccountIngress
+accountIngress calls current = AccountIngress (findAccount native) route
   where
-    validate = validator calls
-    prepare native natives = AccountIngress (findAccount native) route
-      where
-      rules = telephonyRules native
-      route socket = agiSession rules (nativeAGIMicros rules) socket (dispatch natives rules socket)
-    dispatch natives rules socket headers = case Map.lookup "agi_network_script" headers of
-      Just "account" -> do
-        latest <- ExceptT current
-        identifyCaller latest rules socket headers
-      Just "home-dial" | [cfg] <- filter (homeEnabled . routeSettings) (Map.elems natives) ->
-        routeHome cfg validate socket headers
-      Just "home-dial" -> except (Left (failure "home_channel_required"))
+    native = telephonyTemplate calls
+    rules = telephonyRules native
+    route socket = agiSession rules (nativeAGIMicros rules) socket (dispatch socket)
+    dispatch socket headers = case Map.lookup "agi_network_script" headers of
+      Just "account" -> ExceptT current >>= identifyCaller rules socket headers
+      Just "home-dial" -> ExceptT current >>= home socket headers . handsets
       _ -> except (Left (failure "unknown_agi_route"))
+    handsets = filter (homeEnabled . routes) . map subscriberConfig . Map.elems
+    home socket headers [account] = routeHome config (validator calls) socket headers
+      where config = callTelephony (accountCall calls account)
+    home _ _ _ = except (Left (failure "home_channel_required"))
 
 findAccount :: TelephonyConfig -> Bool -> Text -> IO (Result Text)
 findAccount native owner ident = withResult connect amiClose lookupCall
@@ -87,11 +86,11 @@ findAccount native owner ident = withResult connect amiClose lookupCall
     fields = "PA_CALL_ID,PA_OWNER_AUTHORIZED,PA_PERMISSION,PA_INCOMING_MODE,PA_ACCOUNT"
     lookupCall ami = (>>= callAccount owner ident) <$> amiAction ami "Status" [("Variables", fields)] (Just "StatusComplete")
 
-identifyCaller :: Map Text Subscriber -> TelephonyRules -> Socket -> Map Text Text -> Run ()
-identifyCaller accounts rules socket headers = do
-  ident <- except (callerAccount accounts headers)
-  let command = "SET VARIABLE PA_ACCOUNT " <> ident
-  ExceptT (agiCommand rules socket command "200 result=1")
+identifyCaller :: TelephonyRules -> Socket -> Map Text Text -> Map Text Subscriber -> Run ()
+identifyCaller rules socket headers accounts = except (callerAccount accounts headers) >>= setAccount
+  where
+    setAccount ident = ExceptT (agiCommand rules socket command "200 result=1")
+      where command = "SET VARIABLE PA_ACCOUNT " <> ident
 
 withAccount :: FilePath -> Text -> (AccountStore -> Subscriber -> IO (Result ())) -> IO (Result ())
 withAccount globalPath ident action = loadInstallation globalPath select
@@ -100,28 +99,26 @@ withAccount globalPath ident action = loadInstallation globalPath select
     unknown = pure (Left (failure "unknown_account"))
 
 issuePin :: FilePath -> Text -> IO (Result ())
-issuePin globalPath ident = do
-  client <- newClient
-  let issue store sub = runExceptT $ do
-        sms <- except (pinSms (subscriberSettings sub))
-        ExceptT (issueAccountPin (rawSend client) store sms (accountPhone (subscriberAccount sub)))
-  withAccount globalPath ident issue
+issuePin globalPath ident = newClient >>= withAccount globalPath ident . issue
+  where
+    issue client store sub = runExceptT (except sms >>= ExceptT . deliver)
+      where
+        sms = pinSms (subscriberSettings sub)
+        phone = accountPhone (subscriberAccount sub)
+        deliver config = issueAccountPin (rawSend client) store config phone
 
 issueAccountPin :: RawSend -> AccountStore -> PinSms -> Text -> IO (Result ())
-issueAccountPin deliver store sms phone = do
-  digits <- randomDigits 4
-  salt <- randomBytes 16
-  let encoded = encodePinHash salt digits
-      save = updatePin store encoded
-  sendPin deliver save sms phone digits
+issueAccountPin deliver store sms phone = ((,) <$> randomDigits 4 <*> randomBytes 16) >>= send
+  where
+    send (digits, salt) = sendPin deliver save sms phone digits
+      where save = updatePin store (encodePinHash salt digits)
 
 connectGoogle :: FilePath -> Text -> Text -> FilePath -> IO (Result ())
 connectGoogle globalPath ident service token = withAccount globalPath ident connect
   where
-    connect store sub = runExceptT $ do
-      (rules, required, allowed) <- except (googleRequirements <$> google (subscriberSettings sub) <*> googleAccount service)
-      credentials <- ExceptT (loadCredentials rules required allowed token)
-      ExceptT (saveGoogleCredentials store service credentials)
+    connect store sub = runExceptT (except requirements >>= ExceptT . load >>= ExceptT . saveGoogleCredentials store service)
+      where requirements = googleRequirements <$> google (subscriberSettings sub) <*> googleAccount service
+    load (rules, required, allowed) = loadCredentials rules required allowed token
 
 sendPin :: RawSend -> IO (Result ()) -> PinSms -> Text -> Bytes.ByteString -> IO (Result ())
 sendPin sender save (PinSms sms wording) phone digits = deliver (gatewayRules sms)

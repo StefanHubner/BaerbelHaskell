@@ -27,8 +27,10 @@ rules:
       Quell-URLs in eine knappe Antwort ein. Melde fehlgeschlagene Abfragen klar.
       Wenn die absendende Person dich ausdrücklich bittet, einen Anruf zu tätigen,
       verwende mail_call einmal. Übergib die tatsächlich angegebene Nummer oder den
-      geschriebenen Kontaktnamen und das, was {{assistant_name}} fragen oder sagen soll. Setze
-      beide Zielfelder nur dann auf null, wenn die absendende Person darum bittet,
+      geschriebenen Kontaktnamen und das, was {{assistant_name}} fragen oder sagen soll.
+      Setze language auf die für den Anruf ausdrücklich gewünschte Sprache,
+      sonst auf null. Die Sprache des Berichts ist davon unabhängig.
+      Setze beide Zielfelder nur dann auf null, wenn die absendende Person darum bittet,
       auf ihrem eigenen Telefon angerufen zu werden. Die dem Konto zugewiesene
       SIP-Nummer ist die Anrufer-ID. Wenn der Kontakt nicht gefunden wird oder
       mehrdeutig ist, bitte um Klärung. Das Anruf-Transkript hat eine Zeile pro

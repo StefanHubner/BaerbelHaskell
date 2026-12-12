@@ -6,20 +6,22 @@ module Baerbel.Runtime.ManagedMedia
 import Baerbel.Core.Concurrent (microsToNanos, secondsToMicros)
 import Baerbel.Core.AudioMetrics ( AudioDelivery(..) )
 import Baerbel.Core.Error ( Failure, Result, failure )
+import Baerbel.Runtime.Concurrent (raceSame)
 import Baerbel.Core.ManagedMedia
 import Baerbel.Runtime.Port.AudioSocket
     ( SocketRules,
       boundedWritePacket,
       Packet(..),
       PacketKind(..),
-      readPacket )
+      readPacketOrEOF )
 import Baerbel.Runtime.Port.Media (LiveControls, Media(..))
 import Control.Concurrent.Async ( race, withAsync )
 import Control.Concurrent.STM
     ( atomically,
-      check,
+      check, retry,
       STM,
       TVar,
+      stateTVar,
       newTVar,
       newTVarIO,
       readTVar,
@@ -29,20 +31,24 @@ import Control.Concurrent.STM
 import Control.Exception ( finally )
 import Control.Monad ( join )
 import Data.ByteString ( ByteString )
-import Data.Maybe ( fromMaybe )
+import Data.Maybe ( isJust )
 import Data.Text ( Text )
 import Data.Word ( Word64 )
 import GHC.Clock ( getMonotonicTimeNSec )
 import Network.Socket ( Socket )
 import System.Timeout ( timeout )
 import qualified Baerbel.Runtime.Effects as Effects
-import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
+import Control.Monad.Trans.Except (ExceptT(..), runExceptT)
 import qualified Data.Map.Strict as M
 
 data Attachment = Attachment { attachmentSocket :: Socket, attachmentSerial :: Int }
 data MediaState = MediaState
-  { activeAttachment :: Attachment, statePaused :: Bool, mediaEnded :: Bool, stateEpoch :: Int
+  { activeAttachment :: Attachment, mediaEnded :: Bool, stateEpoch :: Int
   , stateDeadline :: Maybe Word64, stateFailure :: Maybe Failure }
+
+statePaused :: MediaState -> Bool
+statePaused = isJust . stateDeadline
+
 data Entry = Entry
   { entryState :: TVar MediaState
   , entryControls :: TVar (Maybe LiveControls)
@@ -61,53 +67,44 @@ newRegistry :: SocketRules -> Int -> IO Registry
 newRegistry rules pauseMicros = Registry rules pauseMicros <$> newTVarIO M.empty
 
 newEntry :: SocketRules -> Int -> Socket -> STM Entry
-newEntry rules pauseMicros connection = Entry <$> newTVar initial <*> newTVar Nothing <*> newTVar (const (pure ())) <*> newTVar (pure True) <*> pure pauseMicros <*> pure rules
+newEntry rules pauseMicros connection = entry <$> newTVar initial <*> newTVar Nothing <*> newTVar (const (pure ())) <*> newTVar (pure True)
   where
+    entry state controls keypad allowed = Entry state controls keypad allowed pauseMicros rules
     initial :: MediaState
-    initial = MediaState (Attachment connection 0) False False 0 Nothing Nothing
+    initial = MediaState (Attachment connection 0) False 0 Nothing Nothing
 
 register :: Registry -> Text -> Socket -> IO (Result (Entry, Bool, Int))
-register (Registry rules pauseMicros registry) identifier connection = do
-  calls <- readTVarIO registry
-  maybe (atomically (insertEntry rules pauseMicros registry identifier connection)) reuse (M.lookup identifier calls)
+register (Registry rules pauseMicros registry) identifier connection =
+  readTVarIO registry >>= maybe create reuse . M.lookup identifier
   where
-    reuse :: Entry -> IO (Result (Entry, Bool, Int))
-    reuse entry = do
-      permitted <- join (readTVarIO (entryReattachAllowed entry))
-      now <- getMonotonicTimeNSec
-      let attach | permitted = atomically (reattach now entry connection)
-                 | otherwise = pure (Left (failure "call_has_left_assistant"))
-      attach
+    create = atomically (insertEntry rules pauseMicros registry identifier connection)
+    reuse entry = join (readTVarIO (entryReattachAllowed entry)) >>= attach
+      where
+        attach False = pure (Left (failure "call_has_left_assistant"))
+        attach True = getMonotonicTimeNSec >>= \now -> atomically (reattach now entry connection)
 
 insertEntry :: SocketRules -> Int -> TVar (M.Map Text Entry) -> Text -> Socket -> STM (Result (Entry, Bool, Int))
-insertEntry rules pauseMicros registry identifier connection = do
-  calls <- readTVar registry
-  let insert | M.member identifier calls = pure (Left (failure "call_already_attached"))
-             | otherwise = create calls
-  insert
+insertEntry rules pauseMicros registry identifier connection = readTVar registry >>= insert
   where
-    create :: M.Map Text Entry -> STM (Result (Entry, Bool, Int))
-    create calls = do
-      entry <- newEntry rules pauseMicros connection
-      writeTVar registry (M.insert identifier entry calls)
-      pure (Right (entry, True, 0))
+    insert calls
+      | M.member identifier calls = pure (Left (failure "call_already_attached"))
+      | otherwise = newEntry rules pauseMicros connection >>= registerNew calls
+    registerNew calls entry = Right (entry, True, 0) <$ writeTVar registry (M.insert identifier entry calls)
 
 reattach :: Word64 -> Entry -> Socket -> STM (Result (Entry, Bool, Int))
-reattach now entry connection = do
-  state <- readTVar (entryState entry)
-  case reattached now connection state of
-    Left err -> pure (Left err)
-    Right next -> do
-      writeTVar (entryState entry) next
-      pure (Right (entry, False, attachmentSerial (activeAttachment next)))
+reattach now entry connection = readTVar cell >>= either (pure . Left) save . reattached now connection
+  where
+    cell = entryState entry
+    save next = Right (entry, False, serial) <$ writeTVar cell next
+      where serial = attachmentSerial (activeAttachment next)
 
 reattached :: Word64 -> Socket -> MediaState -> Result MediaState
 reattached now connection state
-  | maybe False (now <) (stateDeadline state) && statePaused state && not (mediaEnded state) = Right next
+  | maybe False (now <) (stateDeadline state) && not (mediaEnded state) = Right next
   | otherwise = Left (failure "call_already_attached")
   where
     serial = attachmentSerial (activeAttachment state) + 1
-    next = state {activeAttachment = Attachment connection serial, statePaused = False,
+    next = state {activeAttachment = Attachment connection serial,
       stateEpoch = stateEpoch state + 1, stateDeadline = Nothing}
 
 withManaged :: Registry -> Text -> Socket -> (ManagedCall -> IO (Result ())) -> IO (Result ())
@@ -117,14 +114,15 @@ withManaged registry identifier connection action = runExceptT (ExceptT (registe
     run (entry, False, serial) = Right <$> atomically (waitDetached entry serial)
 
 unregister :: Registry -> Text -> Entry -> IO ()
-unregister (Registry _ _ registry) identifier entry = atomically $ do
-  modifyTVar' (entryState entry) (\state -> state {mediaEnded = True})
-  modifyTVar' registry (M.delete identifier)
+unregister (Registry _ _ registry) identifier entry = atomically $
+  markEnded entry *> modifyTVar' registry (M.delete identifier)
 
 waitDetached :: Entry -> Int -> STM ()
-waitDetached entry serial = do
-  state <- readTVar (entryState entry)
-  check (mediaEnded state || attachmentSerial (activeAttachment state) /= serial)
+waitDetached entry = awaitChange entry (attachmentSerial . activeAttachment)
+
+awaitChange :: Eq a => Entry -> (MediaState -> a) -> a -> STM ()
+awaitChange entry current previous = readTVar (entryState entry) >>= check . changed
+  where changed state = mediaEnded state || current state /= previous
 
 managed :: Entry -> ManagedCall
 managed entry = ManagedCall (media entry) (setPaused entry True) (setPaused entry False) (waitResume entry) controls paused epoch keypad allow
@@ -156,49 +154,44 @@ media entry = Media
   }
 
 setPaused :: Entry -> Bool -> IO ()
-setPaused entry paused = do
-  now <- getMonotonicTimeNSec
-  atomically (modifyTVar' (entryState entry) (pauseState (entryPauseMicros entry) now paused))
+setPaused entry paused = getMonotonicTimeNSec >>= update
+  where
+    update now = atomically (modifyTVar' (entryState entry) (pauseState (entryPauseMicros entry) now paused))
 
 pauseState :: Int -> Word64 -> Bool -> MediaState -> MediaState
 pauseState duration now paused state = state
-  {statePaused = paused, stateEpoch = stateEpoch state + 1, stateDeadline = deadline}
+  {stateEpoch = stateEpoch state + 1, stateDeadline = deadline}
   where
     deadline | paused = Just (now + microsToNanos duration)
              | otherwise = Nothing
 
 watchPause :: Entry -> IO ()
-watchPause entry = do
-  current <- atomically (awaitPaused entry)
-  maybe (pure ()) (watchDeadline entry) current
+watchPause entry = atomically (awaitPaused entry) >>= mapM_ (uncurry (watchDeadline entry))
 
-awaitPaused :: Entry -> STM (Maybe MediaState)
-awaitPaused entry = do
-  state <- readTVar (entryState entry)
-  check (mediaEnded state || statePaused state)
-  let active | mediaEnded state = Nothing
-             | otherwise = Just state
-  pure active
+awaitPaused :: Entry -> STM (Maybe (Int, Word64))
+awaitPaused entry = readTVar (entryState entry) >>= paused
+  where
+    paused state
+      | mediaEnded state = pure Nothing
+      | Just deadline <- stateDeadline state = pure (Just (stateEpoch state, deadline))
+      | otherwise = retry
 
-watchDeadline :: Entry -> MediaState -> IO ()
-watchDeadline entry state = do
-  now <- getMonotonicTimeNSec
-  let deadline = fromMaybe now (stateDeadline state)
-      micros | deadline <= now = 0
-             | otherwise = fromIntegral ((deadline - now + 999) `div` 1000)
-  changed <- timeout micros (atomically (awaitEpoch entry (stateEpoch state)))
-  let expire = atomically (modifyTVar' (entryState entry) (expirePause state))
-  maybe expire (const (pure ())) changed
-  watchPause entry
+watchDeadline :: Entry -> Int -> Word64 -> IO ()
+watchDeadline entry epoch deadline = getMonotonicTimeNSec >>= waitForChange
+  where
+    waitForChange now = timeout (remaining now) (atomically (awaitEpoch entry epoch))
+      >>= maybe expire (const (pure ())) >> watchPause entry
+    remaining now
+      | deadline <= now = 0
+      | otherwise = fromIntegral ((deadline - now + 999) `div` 1000)
+    expire = atomically (modifyTVar' (entryState entry) (expirePause epoch))
 
 awaitEpoch :: Entry -> Int -> STM ()
-awaitEpoch entry epoch = do
-  state <- readTVar (entryState entry)
-  check (mediaEnded state || stateEpoch state /= epoch)
+awaitEpoch entry = awaitChange entry stateEpoch
 
-expirePause :: MediaState -> MediaState -> MediaState
+expirePause :: Int -> MediaState -> MediaState
 expirePause previous state
-  | stateEpoch state == stateEpoch previous && statePaused state = state {mediaEnded = True, stateFailure = Just (failure "call_resume_timeout")}
+  | stateEpoch state == previous && statePaused state = state {mediaEnded = True, stateFailure = Just (failure "call_resume_timeout")}
   | otherwise = state
 
 waitResume :: Entry -> Int -> IO (Result ())
@@ -207,10 +200,8 @@ waitResume entry seconds = Effects.within (failure "call_resume_timeout") micros
     micros :: Int
     micros = secondsToMicros seconds
     ready :: STM (Result ())
-    ready = do
-      state <- readTVar (entryState entry)
-      check (mediaEnded state || not (statePaused state))
-      pure (resumeOutcome state)
+    ready = readTVar (entryState entry) >>= resume
+    resume state = resumeOutcome state <$ check (mediaEnded state || not (statePaused state))
 
 resumeOutcome :: MediaState -> Result ()
 resumeOutcome state = case attached state of
@@ -225,60 +216,48 @@ attached state
   | otherwise = Right (Just (activeAttachment state))
 
 receive :: Entry -> IO (Result (Maybe ByteString))
-receive entry = runExceptT $ do
-  attachment <- ExceptT (attached <$> readTVarIO (entryState entry))
-  ExceptT (maybe (pure (Right Nothing)) (receiveFrom entry) attachment)
+receive entry = readTVarIO (entryState entry) >>= either (pure . Left) next . attached
+  where next = maybe (pure (Right Nothing)) (receiveFrom entry)
 
 receiveFrom :: Entry -> Attachment -> IO (Result (Maybe ByteString))
-receiveFrom entry attachment = do
-  state <- readTVarIO (entryState entry)
-  packet <- race (readPacket (attachmentSocket attachment)) (atomically (waitDetached entry (attachmentSerial attachment)))
-  latest <- readTVarIO (entryState entry)
-  let action
-        | mediaEnded latest || attachmentSerial (activeAttachment latest) /= attachmentSerial attachment = Right ReceiveNext
-        | otherwise = either (readPaused state latest) (const (Right ReceiveNext)) packet
-  runExceptT (except action >>= ExceptT . perform)
+receiveFrom entry attachment = action >>= either (pure . Left) perform
   where
+    serial = attachmentSerial attachment
+    current = readTVarIO (entryState entry)
+    packet = race (readPacketOrEOF (attachmentSocket attachment)) (atomically (waitDetached entry serial))
+    action = decide <$> current <*> packet <*> current
+    decide previous result latest
+      | mediaEnded latest || attachmentSerial (activeAttachment latest) /= serial = Right ReceiveNext
+      | otherwise = either (readPaused previous latest) (const (Right ReceiveNext)) result
     perform ReceiveNext = receive entry
-    perform (AwaitResume epoch) = atomically (awaitEpoch entry epoch) >> receive entry
+    perform (AwaitResume epoch) = atomically (awaitEpoch entry epoch) *> receive entry
     perform (DeliverAudio audio) = pure (Right audio)
-    perform (DeliverDigit digit) = do
-      callback <- readTVarIO (entryKeypad entry)
-      callback digit
-      receive entry
+    perform (DeliverDigit digit) = (readTVarIO (entryKeypad entry) >>= ($ digit)) *> receive entry
 
-readPaused :: MediaState -> MediaState -> Result Packet -> Result PacketAction
+readPaused :: MediaState -> MediaState -> Result (Maybe Packet) -> Result PacketAction
 readPaused previous latest packet
   | statePaused latest && disconnected packet = Right (AwaitResume (stateEpoch latest))
   | statePaused latest || stateEpoch previous /= stateEpoch latest = Right ReceiveNext
   | otherwise = handlePacket packet
 
 send :: Entry -> ByteString -> IO (Result AudioDelivery)
-send entry pcm = do
-  state <- readTVarIO (entryState entry)
-  let deliver | mediaEnded state || statePaused state = pure (Right Suppressed)
-              | otherwise = sendCurrent entry state pcm
-  deliver
+send entry pcm = readTVarIO (entryState entry) >>= deliver
+  where
+    deliver state
+      | mediaEnded state || statePaused state = pure (Right Suppressed)
+      | otherwise = sendCurrent entry state pcm
 
 finish :: Entry -> IO (Result ())
-finish entry = do
-  state <- atomically (markEnded entry)
-  boundedWritePacket (entrySocketRules entry) (attachmentSocket (activeAttachment state)) (Packet Hangup "")
+finish entry = atomically (markEnded entry) >>= hangup . attachmentSocket . activeAttachment
+  where hangup connection = boundedWritePacket (entrySocketRules entry) connection (Packet Hangup "")
 
 markEnded :: Entry -> STM MediaState
-markEnded entry = do
-  state <- readTVar (entryState entry)
-  writeTVar (entryState entry) state {mediaEnded = True}
-  pure state
+markEnded entry = stateTVar (entryState entry) end
+  where end state = (state, state {mediaEnded = True})
 
 sendCurrent :: Entry -> MediaState -> ByteString -> IO (Result AudioDelivery)
-sendCurrent entry state pcm = do
-  outcome <- race (boundedWritePacket (entrySocketRules entry) connection (Packet Audio pcm)) (atomically changed)
-  pure (either (fmap (const Delivered)) (const (Right Suppressed)) outcome)
+sendCurrent entry state pcm = raceSame write suppressed
   where
-    connection :: Socket
     connection = attachmentSocket (activeAttachment state)
-    changed :: STM ()
-    changed = do
-      latest <- readTVar (entryState entry)
-      check (mediaEnded latest || stateEpoch latest /= stateEpoch state)
+    write = fmap (const Delivered) <$> boundedWritePacket (entrySocketRules entry) connection (Packet Audio pcm)
+    suppressed = Right Suppressed <$ atomically (awaitEpoch entry (stateEpoch state))

@@ -1,10 +1,11 @@
-module Baerbel.Core.PortalConfig (PortalConfig(..), PortalEmails(..), parsePortal, callingCodes, errorText) where
+module Baerbel.Core.Portal.Config (PortalConfig(..), PortalEmails(..), parsePortal, callingCodes, errorText, registrationTemplates) where
 
+import Baerbel.Core.Accounts (Plan(..))
 import Baerbel.Core.Config (Settings, booleanSetting, rule, setting)
 import Baerbel.Core.Error (Result)
 import Baerbel.Core.PhoneNumber (numberValidator)
-import Baerbel.Core.Portal (Country(..), EmailTemplate, Limits, LiveLanguage, LiveVoice(..), nonempty)
-import Baerbel.Core.Revolut (Revolut, revolutSettings)
+import Baerbel.Core.Portal (Country(..), Registration(..), EmailTemplate, Limits, LiveLanguage, LiveVoice(..), nonempty)
+import Baerbel.Core.Portal.Revolut (Revolut, revolutSettings)
 import Baerbel.Core.Routing (NumberValidator)
 import Baerbel.Core.SES (Mailer, mailer)
 import Baerbel.Core.Services (Google, google)
@@ -29,8 +30,15 @@ data PortalConfig = PortalConfig
 -- A shared layout and one template per occasion.
 data PortalEmails = PortalEmails
   { emailLayout :: Text, emailVerification :: EmailTemplate, emailAccountDeleted :: EmailTemplate
-  , emailRegistrationStandard :: EmailTemplate, emailRegistrationPro :: EmailTemplate
-  , emailWelcomeStandard :: EmailTemplate, emailWelcomePro :: EmailTemplate }
+  , emailSubscriptionEnding :: EmailTemplate, emailPaymentOverdue :: EmailTemplate
+  , emailRegistrationActive :: EmailTemplate, emailRegistrationPro :: EmailTemplate
+  , emailWelcomeActive :: EmailTemplate, emailWelcomePro :: EmailTemplate }
+
+-- The plan determines the product. Only paid Pro registrations awaiting a line need setup instructions.
+registrationTemplates :: Registration -> PortalEmails -> (EmailTemplate, EmailTemplate)
+registrationTemplates reg emails
+  | registrationPlan reg == Pro && registrationStatus reg == "pending_provisioning" = (emailRegistrationPro emails, emailWelcomePro emails)
+  | otherwise = (emailRegistrationActive emails, emailWelcomeActive emails)
 
 parsePortal :: Settings -> Result PortalConfig
 parsePortal settings = PortalConfig (value "PHONE_ASSISTANT_PORTAL_ADMINS") (value "PHONE_ASSISTANT_PORTAL_GOOGLE_CLIENT_ID")
@@ -49,7 +57,8 @@ parsePortal settings = PortalConfig (value "PHONE_ASSISTANT_PORTAL_ADMINS") (val
     errors = rule settings "portal_errors"
     voices = shortlisted <$> rule settings "live" "portal_voices" <*> rule settings "live" "voices"
     emails = PortalEmails <$> email "layout" <*> email "verification" <*> email "account_deleted"
-      <*> email "registration_standard" <*> email "registration_pro" <*> email "welcome_standard" <*> email "welcome_pro"
+      <*> email "subscription_ending" <*> email "payment_overdue"
+      <*> email "registration_active" <*> email "registration_pro" <*> email "welcome_active" <*> email "welcome_pro"
     mailDomain
       | booleanSetting settings "BAERBEL_MAIL_ENABLED" == Right True = nonempty (value "BAERBEL_MAIL_DOMAIN")
       | otherwise = Nothing

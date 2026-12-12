@@ -62,13 +62,16 @@ describe says name fields = case name of
   "call_failed" -> Just (LogLine "error" name Nothing (filled logCallFailed "error" (fromMaybe (logUnknownError says) (text "error"))))
   "mail_task_ignored" -> Just (LogLine "warning" name (Just "task") (filled logTaskIgnored "reason" (orEmpty "reason")))
   "mail_task_model_failed" -> Just (LogLine "error" name (Just "task") (filled logTaskModelFailed "error" (orEmpty "error")))
-  "mail_task_reply" -> Just (LogLine (if text "result" == Just "accepted" then "info" else "warning") name (Just "task")
+  "mail_task_reply" -> Just (LogLine deliveryLevel name (Just "task")
     (details logTask ["operation", "report", "result"]))
-  "outbound_call_finished" -> Just (LogLine (if text "status" == Just "answered" then "info" else "warning") name (Just "outbound_call")
+  "outbound_call_finished" -> Just (LogLine (successLevel ["answered"] "status") name (Just "outbound_call")
     (filled logCallEnded "status" (orEmpty "status")))
   -- Unknown events show only codes and numbers, never free text such as speech.
   _ -> Just (LogLine (generalLevel name) name Nothing (T.replace "_" " " name <> " " <> rest (filter safe (map (Key.toText . fst) fields))))
   where
+    deliveryLevel = successLevel ["accepted", "answered"] "result"
+    successLevel accepted key | maybe False (`elem` accepted) (text key) = "info"
+                              | otherwise = "warning"
     -- Speech and cited text (also the old Python "transcript"/"utterance"
     -- events), and service events that do not belong to an account.
     omitted = ["live_transcript", "live_source", "live_backend", "transcript", "utterance", "incoming_contacts_refreshed"

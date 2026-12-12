@@ -72,12 +72,11 @@ stepTools limits envelope state = case field "event" envelope of
 handleToolEvent :: ToolLimits -> Value -> Value -> ToolState -> Result (ToolState, [ToolBatch])
 handleToolEvent limits envelope event state
   | kind `notElem` kinds = Right (state, [])
-  | otherwise = do
-      delegation <- requiredText 200 "delegation_id" envelope
-      let response = fromMaybe Null (field "response" event)
-          current = textField "id" response <|> textField "response_id" event <|> Map.lookup delegation (activeResponses state)
-      routeToolEvent limits delegation current kind response event state
+  | otherwise = requiredText 200 "delegation_id" envelope >>= route
   where
+    response = fromMaybe Null (field "response" event)
+    route delegation = routeToolEvent limits delegation current kind response event state
+      where current = textField "id" response <|> textField "response_id" event <|> Map.lookup delegation (activeResponses state)
     kind = fromMaybe "" (textField "type" event)
     kinds = ["response.created", "response.output_item.done", "response.completed", "response.failed", "response.incomplete"]
 
@@ -105,11 +104,11 @@ createBatch limits delegation response state
 
 addCall :: ToolLimits -> (Text, Text) -> Value -> ToolState -> Result (ToolState, [ToolBatch])
 addCall limits key event state = case field "item" event of
-  Just item | textField "type" item == Just "function_call" -> do
-    ident <- requiredText 200 "call_id" item
-    name <- requiredText 80 "name" item
-    args <- requiredText (maxToolText limits) "arguments" item
-    insertCall limits key (ToolCall ident name args) state
+  Just item | textField "type" item == Just "function_call" -> call >>= record
+    where
+      call = ToolCall <$> requiredText 200 "call_id" item <*> requiredText 80 "name" item
+                      <*> requiredText (maxToolText limits) "arguments" item
+      record value = insertCall limits key value state
   _ -> Right (state, [])
 
 insertCall :: ToolLimits -> (Text, Text) -> ToolCall -> ToolState -> Result (ToolState, [ToolBatch])

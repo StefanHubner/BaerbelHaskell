@@ -26,11 +26,11 @@ data NoteRules = NoteRules
   , noteSelectionInstruction :: Text, noteMaximumQuoteChars :: Int
   , noteObservedTailChars :: Int, notePollMicros :: Int, noteRejections :: Map Text Rejection } deriving (Generic)
 instance FromJSON NoteRules where parseJSON = genericParseJSON (jsonOptions 4)
-data Phase = Idle | Selected | Limit | Sending | Sent | Failed deriving (Eq, Show)
+data Phase = Idle | Selected Selection | Limit Selection | Sending | Sent | Failed deriving (Eq, Show)
 data Selection = Selection
   { selectionId :: Text, selectionSequence :: Int } deriving (Eq, Show)
 data NoteState = NoteState
-  { notePhase :: Phase, noteSelection :: Maybe Selection
+  { notePhase :: Phase
   , noteReceipt :: Maybe Value, noteClosed :: Bool }
 data Request = Start Text | Send Text Text | Cancel
 data Reply = Rejected Text | Completed Value
@@ -92,7 +92,7 @@ selected selection = filter included . transcriptFragments
 
 synchronize :: Transcript -> NoteState -> NoteState
 synchronize transcript state
-  | notePhase state == Selected && maybe False lost (noteSelection state) = state {notePhase = Limit}
+  | Selected selection <- notePhase state, lost selection = state {notePhase = Limit selection}
   | otherwise = state
   where lost selection = transcriptDroppedThrough transcript >= selectionSequence selection
 
@@ -123,26 +123,24 @@ validQuote rules empty phrase = Text.length phrase <= noteMaximumQuoteChars rule
   && not (Text.any invalid phrase) && (not (null (normalize phrase)) || empty && Text.null (Text.strip phrase))
   where invalid char = char < ' ' && char `notElem` ("\t\r\n" :: String)
 
-select :: Text -> Text -> Transcript -> NoteState -> Either Text NoteState
-select ident phrase transcript state
+selectionStart :: Text -> Transcript -> NoteState -> Either Text Int
+selectionStart phrase transcript state
   | noteClosed state = Left "invalid_note_request"
   | notePhase state `notElem` [Idle, Sent, Failed] = Left "note_already_active"
-  | otherwise = makeState <$> begin
+  | prospective = Right (transcriptSequence transcript + 1)
+  | otherwise = maybe (Left "start_quote_not_unique") Right (quoteSequence phrase history)
   where
     history = transcriptFragments transcript
     prospective = Text.null (Text.strip phrase)
-    begin | prospective = Right (transcriptSequence transcript + 1)
-          | otherwise = maybe (Left "start_quote_not_unique") Right (quoteSequence phrase history)
-    makeState position = NoteState Selected (Just (Selection ident position)) Nothing False
 
 sendDecision :: Text -> Text -> Transcript -> NoteState -> Decision
 sendDecision phrase summary transcript state
   | noteClosed state = Immediate (Rejected "invalid_note_request")
   | Just receipt <- noteReceipt state = Immediate (Completed receipt)
   | notePhase state == Sending = Immediate (Completed alreadySending)
-  | notePhase state == Limit = Immediate (Rejected "note_selection_exceeds_history_limit")
-  | notePhase state /= Selected = Immediate (Rejected "note_not_selected")
-  | otherwise = maybe (Immediate (Rejected "note_not_selected")) prepare (noteSelection state)
+  | Limit _ <- notePhase state = Immediate (Rejected "note_selection_exceeds_history_limit")
+  | Selected selection <- notePhase state = prepare selection
+  | otherwise = Immediate (Rejected "note_not_selected")
   where
     prepare selection
       | Text.null (Text.strip speech) = Immediate (Rejected "note_has_no_transcript")
@@ -154,7 +152,7 @@ sendDecision phrase summary transcript state
 
 confirmDraft :: Draft -> Maybe Transcript -> NoteState -> Either Text Prepared
 confirmDraft draft (Just transcript) state
-  | not (noteClosed state), notePhase state == Selected, noteSelection state == Just selection
+  | not (noteClosed state), notePhase state == Selected selection
   , selected selection transcript == draftParts draft = Right prepared
   where
     selection = draftSelection draft
@@ -169,7 +167,7 @@ cancelSelection state
   | noteClosed state = Left (Rejected "invalid_note_request")
   | notePhase state == Sending = Left (Completed alreadySending)
   | notePhase state == Sent = Left (Rejected "note_already_sent")
-  | otherwise = Right (NoteState Idle Nothing Nothing False)
+  | otherwise = Right (NoteState Idle Nothing False)
 
 sentReceipt :: Value -> Bool
 sentReceipt (Object fields) = KeyMap.lookup "result" fields == Just (String "sent")
@@ -180,7 +178,10 @@ finishReply rules name code transcript state = (action, phase, rejection rules c
   where
     action | name `elem` ["owner_note_start", "owner_note_send", "owner_note_cancel"] = Text.drop 11 name
            | otherwise = "unknown"
-    phase = Text.toLower (Text.pack (show (notePhase state)))
+    phase = case notePhase state of
+      Selected _ -> "selected"
+      Limit _ -> "limit"
+      other -> Text.toLower (Text.pack (show other))
 
 rejection :: NoteRules -> Text -> Transcript -> NoteState -> Value
 rejection rules code transcript state = object (base <> instruction <> observed)
@@ -193,7 +194,10 @@ rejection rules code transcript state = object (base <> instruction <> observed)
 observedTail :: NoteRules -> Transcript -> NoteState -> Text
 observedTail rules transcript state = Text.takeEnd (noteObservedTailChars rules) speech
   where
-    parts = maybe [] (`selected` transcript) (noteSelection state)
+    parts = case notePhase state of
+      Selected selection -> selected selection transcript
+      Limit selection -> selected selection transcript
+      _ -> []
     history = case parts of
       [] -> transcriptFragments transcript
       _ -> parts
@@ -219,3 +223,10 @@ alreadySending = errorValue "unknown" "note_already_sending_do_not_retry"
 
 unknownOutcome :: Value
 unknownOutcome = errorValue "unknown" "note_send_outcome_unknown_do_not_retry"
+
+pendingNote :: NoteState -> Bool
+pendingNote state = case notePhase state of
+  Selected _ -> True
+  Limit _ -> True
+  Sending -> True
+  _ -> False

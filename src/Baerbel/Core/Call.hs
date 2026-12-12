@@ -1,22 +1,24 @@
 module Baerbel.Core.Call
   ( CallRules(..), Models(..), IncomingRules(..), OutboundRules(..), CallTools(..), Call(..)
-  , parseCallRules, accountCall, forParty, callTelephony, partyLanguage ) where
+  , parseCallRules, accountCall, forParty, forErrand, audioSeconds, callTelephony, partyLanguage ) where
 
 import Baerbel.Core.AccountLog (LogWording)
 import Baerbel.Core.Concurrent (secondsToMicros)
-import Baerbel.Core.Accounts (AccountConfig(..))
+import Baerbel.Core.Accounts (AccountConfig(..), TaskCalls(..))
 import Baerbel.Core.AudioSocket (SocketRules)
 import Baerbel.Core.Config (booleanSetting, integerSetting, numericSetting, rule, ruleSection, setting, Settings(..), toolDefinitions)
-import Baerbel.Core.Error (orFailure, Result)
+import Baerbel.Core.Error (failure, orFailure, Result)
 import Baerbel.Core.HTTP (HttpPolicy)
 import Baerbel.Core.Live (LiveConfig(..), ToolLimits(..))
 import Baerbel.Core.NoteRuntime (NoteObserverConfig)
 import Baerbel.Core.PhoneNumber (numberValidator)
-import Baerbel.Core.Pin (PinConfig(..))
+import Baerbel.Core.Pin (PinRules(..))
+import Baerbel.Core.Portal (Country(countryCallingCode))
 import Baerbel.Core.Ringback (RingRules)
-import Baerbel.Core.Routing (NumberValidator)
+import Baerbel.Core.Routing (NumberValidator, domestic)
 import Baerbel.Core.Telephony (TelephonyConfig(..), telephonyConfiguration)
 import Baerbel.Core.Wording (Wording(..), Wordings, wordingFor, wordings)
+import Control.Applicative ((<|>))
 import Data.Aeson (FromJSON, Value(Null))
 import Data.List (sortOn)
 import Data.Map.Strict (Map)
@@ -32,12 +34,12 @@ import Data.Time.Zones.All (tzByName)
 -- The live, PIN and telephony templates are complete but for what each call fills
 -- in from its account and language.
 data CallRules = CallRules
-  { liveTemplate :: LiveConfig, pinTemplate :: PinConfig, telephonyTemplate :: TelephonyConfig
+  { liveTemplate :: LiveConfig, privatePinRules :: PinRules, telephonyTemplate :: TelephonyConfig
   , socketRules :: SocketRules, ringRules :: RingRules, observer :: NoteObserverConfig
   , quietMicros :: Int, announceMicros :: Int, ownerQuietMicros :: Int, ownerAnnounceMicros :: Int, farewellMicros :: Int
   , integrationOrder :: [Text], callZone :: TZ, helpTexts :: Map Text Text, pauseSeconds :: Int
   , models :: Models, webSearch :: Bool, incomingRules :: IncomingRules, outboundRules :: OutboundRules, callTools :: CallTools
-  , validator :: NumberValidator
+  , validator :: NumberValidator, signupCodes :: [Text]
   , numberLanguages :: Map Text Text, callWordings :: Wordings, logWording :: LogWording }
 
 data Models = Models
@@ -51,7 +53,13 @@ data IncomingRules = IncomingRules
 
 -- An errand or report call: how long it rings, how long Asterisk may take to place
 -- it, the wait for its audio once answered, and how long the conversation may run.
-data OutboundRules = OutboundRules { ringSeconds :: Int, originateSeconds :: Int, audioSeconds :: Int, conversationSeconds :: Int }
+data OutboundRules = OutboundRules
+  { ringSeconds :: Int, originateSeconds :: Int, audioGraceSeconds :: Int
+  , conversationSeconds :: Int, signupErrandSeconds :: Int }
+
+-- The originator waits for the conversation to finish and return its transcript.
+audioSeconds :: OutboundRules -> Int
+audioSeconds timing = conversationSeconds timing + audioGraceSeconds timing
 
 -- The tool schemas each kind of call offers.
 data CallTools = CallTools
@@ -70,15 +78,15 @@ parseCallRules settings = CallRules <$> live settings <*> pin <*> telephonyConfi
   <*> protocol "ownerAnnouncementMicros" <*> protocol "farewellMicros" <*> protocol "integrationOrder" <*> zone
   <*> rule settings "providers" "help" <*> rule settings "runtime" "native_pause_extra_seconds" <*> chosen
   <*> booleanSetting settings "PHONE_ASSISTANT_WEB_SEARCH" <*> incoming <*> outbound <*> pure tools <*> numberValidator settings
+  <*> (map countryCallingCode <$> rule settings "portal" "countries")
   <*> rule settings "live" "number_languages" <*> wordings (settingsGlobal settings) <*> ruleSection settings "account_log"
   where
     protocol, screen, out :: FromJSON a => Text -> Result a
     protocol = rule settings "protocol"
     screen = rule settings "incoming"
     out = rule settings "outbound"
-    pin = PinConfig "" <$> rule settings "pin" "PROTECTED_PREFIXES" <*> rule settings "pin" "windowMicros"
+    pin = PinRules <$> rule settings "pin" "PROTECTED_PREFIXES" <*> rule settings "pin" "windowMicros"
       <*> rule settings "pin" "minimumDigits" <*> rule settings "pin" "maximumDigits"
-      <*> pure Null <*> pure Null <*> pure Null
     zone = protocol "timeZone" >>= orFailure "invalid_time_zone" . tzByName . Text.encodeUtf8
     chosen = Models (setting settings "OPENAI_API_KEY") (setting settings "OPENAI_LIVE_MODEL") (setting settings "OPENAI_CHAT_MODEL")
       (setting settings "OPENAI_CHAT_REASONING_EFFORT") (setting settings "OPENAI_CHAT_SERVICE_TIER")
@@ -87,7 +95,8 @@ parseCallRules settings = CallRules <$> live settings <*> pin <*> telephonyConfi
     incoming = IncomingRules <$> screen "ANNOUNCEMENT_TIMEOUT" <*> screen "lookupMicros" <*> screen "messageWaitMicros"
       <*> screen "reserveMicros" <*> screen "screeningMicros" <*> screen "messageTokenLimit" <*> screen "screenTokenLimit"
       <*> screen "workflowSeconds"
-    outbound = OutboundRules <$> out "ringSeconds" <*> out "originateSeconds" <*> out "audioSeconds" <*> out "conversationSeconds"
+    outbound = OutboundRules <$> out "ringSeconds" <*> out "originateSeconds" <*> out "audioGraceSeconds"
+      <*> out "conversationSeconds" <*> out "signupErrandSeconds"
     tools = CallTools (group "MAIL_TOOLS") (group "NOTE_TAKER_TOOLS") (group "DIRECT_CALL_TOOLS") (group "OWNER_NOTE_TOOLS")
       (group "END_CALL_TOOLS") (group "HELP_TOOLS") (group "WEB_SEARCH_TOOLS") (group "OUTBOUND_END_CALL_TOOLS")
       (group "SCREENING_TOOLS" ++ group "MESSAGE_TOOL") (group "MAIL_TASK_TOOLS")
@@ -95,21 +104,23 @@ parseCallRules settings = CallRules <$> live settings <*> pin <*> telephonyConfi
 
 -- Every live session's runtime: a call adds its session, greeting and background.
 live :: Settings -> Result LiveConfig
-live settings = do
-  seconds <- numericSetting settings "OPENAI_TIMEOUT_SECONDS"
-  directSeconds <- integerSetting settings "PHONE_ASSISTANT_DIRECT_CALL_TIMEOUT"
-  toolMicros <- runtime "tool_micros"
-  extra <- runtime "direct_extra_micros"
-  let timeoutMicros = secondsToMicros seconds
-      bounded key = min timeoutMicros <$> runtime key
-  LiveConfig (setting settings "OPENAI_API_KEY") <$> runtime "live_host" <*> runtime "live_port" <*> runtime "live_path"
-    <*> pure Null <*> pure Nothing <*> runtime "setup_micros" <*> runtime "write_micros"
-    <*> bounded "close_micros" <*> bounded "startup_close_micros" <*> runtime "frame_bytes" <*> runtime "frame_micros"
-    <*> runtime "input_rate" <*> runtime "provider_rate" <*> runtime "queue_frames" <*> runtime "startup_frames"
-    <*> limits <*> pure (min toolMicros timeoutMicros) <*> pure (secondsToMicros directSeconds + extra)
-    <*> rule settings "live" "mutation_errors" <*> rule settings "live" "background"
-    <*> runtime "websocket_message_bytes" <*> rule settings "live" "error_fields"
+live settings = timeouts >>= build
   where
+    timeouts = (,,,) <$> numericSetting settings "OPENAI_TIMEOUT_SECONDS"
+                     <*> integerSetting settings "PHONE_ASSISTANT_DIRECT_CALL_TIMEOUT"
+                     <*> runtime "tool_micros" <*> runtime "direct_extra_micros"
+    build (seconds, directSeconds, toolMicros, extra) =
+      connection <$> runtime "live_host" <*> runtime "live_port" <*> runtime "live_path"
+        <*> runtime "setup_micros" <*> runtime "write_micros"
+        <*> bounded "close_micros" <*> bounded "startup_close_micros" <*> runtime "frame_bytes" <*> runtime "frame_micros"
+        <*> runtime "input_rate" <*> runtime "provider_rate" <*> runtime "queue_frames" <*> runtime "startup_frames"
+        <*> limits <*> pure (min toolMicros timeoutMicros) <*> pure (secondsToMicros directSeconds + extra)
+        <*> rule settings "live" "mutation_errors" <*> rule settings "live" "background"
+        <*> runtime "websocket_message_bytes" <*> rule settings "live" "error_fields"
+      where
+        timeoutMicros = secondsToMicros seconds
+        bounded key = min timeoutMicros <$> runtime key
+    connection host port path = LiveConfig (setting settings "OPENAI_API_KEY") host port path Null Nothing
     runtime :: FromJSON a => Text -> Result a
     runtime = rule settings "runtime"
     limits = ToolLimits <$> limit "MAX_PENDING_RESPONSES" <*> limit "MAX_RESPONSE_CALLS"
@@ -120,11 +131,28 @@ live settings = do
 accountCall :: CallRules -> AccountConfig -> Call
 accountCall rules account = Call rules account (wordingFor (callWordings rules) (language account) (assistant account))
 
--- The call in the language of the other party's number, when one has a language.
-forParty :: [Text] -> Call -> Call
-forParty numbers call = maybe call speaking (partyLanguage (numberLanguages rules) numbers)
+-- Errands use the account's own A&A line. The destination has already passed
+-- number and contact validation. Direct calls choose their own provider.
+forErrand :: Maybe Text -> Text -> Call -> Result Call
+forErrand requested number call
+  | scope == NoTaskCalls = Left (failure "task_calls_not_in_plan")
+  | scope == WorldwideCalls || domestic (routes account) number = Right speaking
+  | any (`Text.isPrefixOf` number) (signupCodes rules) = Right speaking {callRules = extended}
+  | otherwise = Left (failure "calls_abroad_not_in_plan")
+  where
+    account = callAccount call
+    scope = taskCalls account
+    speaking = forParty requested [number] call
+    rules = callRules call
+    timing = outboundRules rules
+    extended = rules {outboundRules = timing {conversationSeconds = signupErrandSeconds timing}}
+
+-- An explicit request takes precedence over the number, then the owner's default.
+forParty :: Maybe Text -> [Text] -> Call -> Call
+forParty requested numbers call = maybe call speaking (requested <|> byNumber)
   where
     rules = callRules call
+    byNumber = partyLanguage (numberLanguages rules) numbers
     speaking lang = call {callWording = wordingFor (callWordings rules) lang (assistant (callAccount call))}
 
 -- The language configured for the first of the numbers that matches the table

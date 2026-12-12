@@ -1,17 +1,16 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Baerbel.Runtime.EndCall
   ( EndConfig(..), EndContext(..), EndEffects(..), EndReason(..)
-  , parseEndReason, checkEndRequest, executeEndCall
+  , parseEndReason, checkEndRequest, executeEndCall, requestEndCall
   ) where
 
 import Baerbel.Core.EndCall
-import Baerbel.Core.Error ( Result )
+import Baerbel.Core.Error ( Result, orFailure )
+import Baerbel.Runtime.Port.Media (LiveControls)
 import Baerbel.Core.JSON ( resultValue )
 import Data.Aeson ( Value )
 import Data.Text ( Text )
 import System.Timeout ( timeout )
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 
 data EndEffects = EndEffects
   { announceFarewell :: Text -> Text -> IO (Result Bool)
@@ -19,19 +18,15 @@ data EndEffects = EndEffects
   , markEnded :: IO ()
   }
 
-executeEndCall :: EndConfig -> IO EndContext -> EndEffects -> EndReason -> IO (Result Value)
-executeEndCall cfg snapshot effects reason = runExceptT $ do
-  context <- lift snapshot
-  _ <- except (checkEndRequest context reason)
-  ExceptT (completeCall cfg effects)
+requestEndCall :: IO (Maybe LiveControls) -> Value -> (LiveControls -> EndReason -> IO (Result Value)) -> IO (Result Value)
+requestEndCall controls args execute = controls >>= either (pure . Left) (uncurry execute) . request
+  where request installed = (,) <$> orFailure "end_call_unavailable" installed <*> parseEndReason args
 
-completeCall :: EndConfig -> EndEffects -> IO (Result Value)
-completeCall cfg effects = do
-  let farewell = announceFarewell effects (endFarewellText cfg) (endCompletionText cfg)
-  spoken <- timeout (endTimeoutMicros cfg) farewell
-  case spoken of
-    Just (Right False) -> pure (Right (resultValue "caller_interrupted_continue_conversation"))
-    _ -> do
-      _ <- terminateCall effects
-      markEnded effects
-      pure (Right (resultValue "call_ending"))
+executeEndCall :: EndConfig -> IO EndContext -> EndEffects -> EndReason -> IO (Result Value)
+executeEndCall cfg snapshot effects reason = snapshot >>= either (pure . Left) finish . check
+  where
+    check context = checkEndRequest context reason
+    finish _ = timeout (endTimeoutMicros cfg) farewell >>= complete
+    farewell = announceFarewell effects (endFarewellText cfg) (endCompletionText cfg)
+    complete (Just (Right False)) = pure (Right (resultValue "caller_interrupted_continue_conversation"))
+    complete _ = Right (resultValue "call_ending") <$ (terminateCall effects *> markEnded effects)

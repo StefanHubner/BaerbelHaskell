@@ -1,5 +1,6 @@
 module Baerbel.Runtime.Asterisk (InstallStatus(..), preview, install, restore, buildRoster) where
 
+import Data.Bifunctor (first)
 import Baerbel.Core.Accounts (validId)
 import Baerbel.Core.Asterisk
 import Baerbel.Core.Error (failure, orFailure, Result)
@@ -56,34 +57,35 @@ readYaml :: Yaml.FromJSON a => FilePath -> IO (Result a)
 readYaml config = (>>= decode) <$> loaded
   where
     loaded = ioResult "asterisk_yaml_unavailable" (Yaml.decodeFileEither config)
-    decode = either (const (Left (failure "invalid_asterisk_yaml"))) Right
+    decode = first (const (failure "invalid_asterisk_yaml"))
 
 data Plan = Plan
   {planDirectory :: FilePath, planFiles :: Map FilePath Text, planParents :: Map FilePath Bytes.ByteString
   , planEndpoints :: [String]}
 
 readPlan :: FilePath -> String -> FilePath -> IO (Result Plan)
-readPlan config database templates = runExceptT $ do
-  site <- ExceptT (readYaml config)
-  codes <- ExceptT (readCallingCodes templates)
-  roster <- ExceptT (readRoster codes (Text.pack database) templates)
-  sources <- ExceptT (ioResult "asterisk_templates_unavailable" (readTemplates templates))
-  files <- except (renderSite site roster sources)
-  let accounts = proSip roster
-      outgoing = Map.keys (Map.filter configured accounts)
-      configured = isJust . proLineOutboundPassword
-      endpoints = map Text.unpack (map proEndpoint (Map.keys accounts) ++ map outboundProEndpoint outgoing)
-  ExceptT (completePlan (siteDirectory site) files (wireModules (Map.keys files)) endpoints)
+readPlan config database templates = runExceptT (inputs >>= build)
+  where
+    inputs = (,,) <$> ExceptT (readYaml config) <*> roster <*> sources
+    roster = ExceptT (readCallingCodes templates) >>= ExceptT . load
+    load codes = readRoster codes (Text.pack database) templates
+    sources = ExceptT (ioResult "asterisk_templates_unavailable" (readTemplates templates))
+    build (site, linesByAccount, templatesByName) = except rendered >>= ExceptT . complete
+      where
+        rendered = renderSite site linesByAccount templatesByName
+        complete files = completePlan (siteDirectory site) files (wireModules (Map.keys files)) endpoints
+        accounts = proSip linesByAccount
+        outgoing = Map.keys (Map.filter (isJust . proLineOutboundPassword) accounts)
+        endpoints = map Text.unpack (map proEndpoint (Map.keys accounts) ++ map outboundProEndpoint outgoing)
 
 readTemplates :: FilePath -> IO (Map FilePath Text)
 readTemplates root = traverse Text.readFile sources
   where sources = Map.fromList [(name, root </> (name <> ".in")) | name <- templateNames]
 
 completePlan :: FilePath -> Map FilePath Text -> (FilePath -> Text -> Text) -> [String] -> IO (Result Plan)
-completePlan root files wire endpoints = do
-  modules <- ioResult "asterisk_configuration_unavailable" (readModules root)
-  pure (Plan root files . Map.mapMaybeWithKey changed <$> modules <*> pure endpoints)
+completePlan root files wire endpoints = fmap assemble <$> ioResult "asterisk_configuration_unavailable" (readModules root)
   where
+    assemble modules = Plan root files (Map.mapMaybeWithKey changed modules) endpoints
     changed name old
       | new == old = Nothing
       | otherwise = Just new
@@ -99,10 +101,13 @@ stagedFiles :: Map FilePath Text -> Map FilePath Bytes.ByteString -> Map FilePat
 stagedFiles files parents = Map.union (Map.map Text.encodeUtf8 files) (Map.mapKeys ("parent-" <>) parents)
 
 saveBytes :: FilePath -> Map FilePath Bytes.ByteString -> IO (Result ())
-saveBytes folder files = runExceptT $ do
-  ExceptT (command "install" ["-d", "-m", "0700", folder])
-  ExceptT (fmap sequence_ (Map.traverseWithKey save files))
-  where save name = atomicWrite (folder </> name)
+saveBytes folder files = runExceptT (ExceptT (createPrivate folder) *> ExceptT saved)
+  where
+    saved = sequence_ <$> Map.traverseWithKey save files
+    save name = atomicWrite (folder </> name)
+
+createPrivate :: FilePath -> IO (Result ())
+createPrivate folder = command "install" ["-d", "-m", "0700", folder]
 
 data InstallStatus = Updated | Current
 
@@ -110,19 +115,16 @@ install :: FilePath -> String -> FilePath -> FilePath -> IO (Result InstallStatu
 install config database templates backup = runExceptT (ExceptT (readPlan config database templates) >>= ExceptT . applyPlan backup)
 
 applyPlan :: FilePath -> Plan -> IO (Result InstallStatus)
-applyPlan backup plan = runExceptT $ do
-  current <- ExceptT (ioResult "asterisk_configuration_unavailable" (currentFiles root files))
-  ExceptT (update (Map.null parents && current))
+applyPlan backup plan = runExceptT (ExceptT current >>= update)
   where
     root = planDirectory plan
     files = planFiles plan
     parents = planParents plan
-    update True = pure (Right Current)
-    update False = runExceptT $ do
-      ExceptT idle
-      ExceptT (backupPaths root backup (Map.keys files) (Map.keys parents))
-      ExceptT (applyOrRestore backup plan)
-      pure Updated
+    current = ioResult "asterisk_configuration_unavailable" (currentFiles root files)
+    backupFiles = backupPaths root backup (Map.keys files) (Map.keys parents)
+    update same
+      | Map.null parents && same = pure Current
+      | otherwise = Updated <$ (ExceptT idle *> ExceptT backupFiles *> ExceptT (applyOrRestore backup plan))
 
 currentFiles :: FilePath -> Map FilePath Text -> IO Bool
 currentFiles root files = doesDirectoryExist destination >>= compareDirectory
@@ -130,86 +132,75 @@ currentFiles root files = doesDirectoryExist destination >>= compareDirectory
     destination = root </> "phone-assistant"
     names = Map.keys files
     compareDirectory False = pure False
-    compareDirectory True = do
-      present <- sort <$> listDirectory destination
-      compareNames (present == names)
-    compareNames False = pure False
-    compareNames True = do
-      previous <- traverse (doesFileExist . (root </>) . ("phone-assistant-" <>)) names
-      same <- Map.traverseWithKey matches files
-      pure (not (or previous) && and same)
-    matches name expected = do
-      content <- Bytes.readFile (destination </> name)
-      pure (content == Text.encodeUtf8 expected)
+    compareDirectory True = listDirectory destination >>= compareNames . sort
+    compareNames present
+      | present == names = matchesAll <$> previous <*> Map.traverseWithKey matches files
+      | otherwise = pure False
+    matchesAll old same = not (or old) && and same
+    previous = traverse (doesFileExist . (root </>) . ("phone-assistant-" <>)) names
+
+    matches name expected = (== Text.encodeUtf8 expected) <$> Bytes.readFile (destination </> name)
 
 readModules :: FilePath -> IO (Map FilePath Bytes.ByteString)
-readModules root = do
-  paths <- filterM (doesFileExist . (root </>)) moduleNames
-  let sources = Map.fromList [(path, root </> path) | path <- paths]
-  traverse Bytes.readFile sources
+readModules root = filterM (doesFileExist . (root </>)) moduleNames >>= traverse Bytes.readFile . sources
+  where sources paths = Map.fromList [(path, root </> path) | path <- paths]
 
 backupPaths :: FilePath -> FilePath -> [FilePath] -> [FilePath] -> IO (Result ())
-backupPaths root backup names parents = runExceptT $ do
-  ExceptT (command "install" ["-d", "-m", "0700", backup])
-  exists <- ExceptT (ioResult "asterisk_backup_unavailable" (doesDirectoryExist installed))
-  let sources = parents ++ map ("phone-assistant-" <>) names ++ ["phone-assistant" | exists]
-  ExceptT (copyPresent root backup sources)
-  where installed = root </> "phone-assistant"
+backupPaths root backup names parents = runExceptT (ExceptT (createPrivate backup) *> ExceptT installed >>= copy)
+  where
+    installed = ioResult "asterisk_backup_unavailable" (doesDirectoryExist (root </> "phone-assistant"))
+    copy exists = ExceptT (copyPresent root backup sources)
+      where sources = parents ++ map ("phone-assistant-" <>) names ++ ["phone-assistant" | exists]
 
 copyPresent :: FilePath -> FilePath -> [FilePath] -> IO (Result ())
 copyPresent from to paths = fmap sequence_ (traverse copy paths)
   where
-    copy name = runExceptT $ do
-      let source = from </> name
-      exists <- ExceptT (ioResult "asterisk_backup_unavailable" (present source))
-      when exists (ExceptT (command "cp" ["-a", "--", source, to]))
+    copy name = runExceptT (ExceptT exists >>= copyIfPresent)
+      where
+        source = from </> name
+        exists = ioResult "asterisk_backup_unavailable" (present source)
+        copyIfPresent found = when found (ExceptT (command "cp" ["-a", "--", source, to]))
+
     present path = (||) <$> doesFileExist path <*> doesDirectoryExist path
 
 applyOrRestore :: FilePath -> Plan -> IO (Result ())
-applyOrRestore backup plan = do
-  result <- runExceptT $ do
-    ExceptT (withSystemTempDirectory "baerbel-asterisk" (installFiles root files (planParents plan)))
-    ExceptT (removeOld root (Map.keys files))
-    ExceptT (restart (planEndpoints plan))
-  case result of
-    Right () -> pure (Right ())
-    Left issue -> restore root backup >> pure (Left issue)
+applyOrRestore backup plan = runExceptT apply >>= either rollback (pure . Right)
   where
     root = planDirectory plan
     files = planFiles plan
+    stage = withSystemTempDirectory "baerbel-asterisk" (installFiles root files (planParents plan))
+    apply = ExceptT stage *> ExceptT (removeOld root (Map.keys files)) *> ExceptT (restart (planEndpoints plan))
+    rollback issue = Left issue <$ restore root backup
 
 installFiles :: FilePath -> Map FilePath Text -> Map FilePath Bytes.ByteString -> FilePath -> IO (Result ())
-installFiles root files parents staging = runExceptT $ do
-  let target = root </> "phone-assistant"
-  ExceptT (saveBytes staging (stagedFiles files parents))
-  ExceptT (ioResult "asterisk_configuration_unavailable" (clearManaged root))
-  ExceptT (command "install" ["-d", "-m", "0750", "-g", "asterisk", target])
-  ExceptT (fmap sequence_ (traverse (copyManaged target) (Map.keys files)))
-  ExceptT (fmap sequence_ (traverse copyParent (Map.keys parents)))
+installFiles root files parents staging = runExceptT (mapM_ ExceptT [save, clear, create, managed, parentFiles])
   where
-    copyManaged target name = command "install" ["-m", "0640", "-g", "asterisk", staging </> name, target </> name]
+    target = root </> "phone-assistant"
+    save = saveBytes staging (stagedFiles files parents)
+    clear = ioResult "asterisk_configuration_unavailable" (clearManaged root)
+    create = command "install" ["-d", "-m", "0750", "-g", "asterisk", target]
+    managed = sequence_ <$> traverse copyManaged (Map.keys files)
+    parentFiles = sequence_ <$> traverse copyParent (Map.keys parents)
+
+    copyManaged name = command "install" ["-m", "0640", "-g", "asterisk", staging </> name, target </> name]
     copyParent name = command "dd" ["if=" <> (staging </> ("parent-" <> name)), "of=" <> (root </> name), "status=none"]
 
 removeOld :: FilePath -> [FilePath] -> IO (Result ())
 removeOld root names = ioResult "asterisk_archive_unavailable" (mapM_ retire names)
   where
-    retire name = do
-      let path = root </> ("phone-assistant-" <> name)
-      exists <- doesFileExist path
-      when exists (removeFile path)
+    retire name = doesFileExist path >>= flip when (removeFile path)
+      where path = root </> ("phone-assistant-" <> name)
 
 restore :: FilePath -> FilePath -> IO (Result ())
-restore root backup = runExceptT $ do
-  paths <- ExceptT (ioResult "asterisk_backup_unavailable" (listDirectory backup))
-  ExceptT (ioResult "asterisk_restore_unavailable" (clearManaged root))
-  ExceptT (copyPresent backup root paths)
-  ExceptT (restart [])
+restore root backup = runExceptT (ExceptT paths >>= replace)
+  where
+    paths = ioResult "asterisk_backup_unavailable" (listDirectory backup)
+    clear = ioResult "asterisk_restore_unavailable" (clearManaged root)
+    replace names = ExceptT clear *> ExceptT (copyPresent backup root names) *> ExceptT (restart [])
 
 clearManaged :: FilePath -> IO ()
-clearManaged root = do
-  let installed = root </> "phone-assistant"
-  exists <- doesDirectoryExist installed
-  when exists (removeDirectoryRecursive installed)
+clearManaged root = doesDirectoryExist installed >>= flip when (removeDirectoryRecursive installed)
+  where installed = root </> "phone-assistant"
 
 idle :: IO (Result ())
 idle = (>>= check) <$> run "asterisk" ["-rx", "core show channels concise"]
@@ -218,14 +209,15 @@ idle = (>>= check) <$> run "asterisk" ["-rx", "core show channels concise"]
                  | otherwise = Left (failure "asterisk_has_active_calls")
 
 restart :: [String] -> IO (Result ())
-restart endpoints = runExceptT $ do
-  ExceptT (command "systemctl" ["restart", "asterisk.service"])
-  ExceptT (command "timeout" ["20", "asterisk", "-rx", "core waitfullybooted"])
-  report <- ExceptT (run "asterisk" ["-rx", "dialplan show " <> Text.unpack accountEntryContext])
-  except (unless ("127.0.0.1:4573/account" `Text.isInfixOf` Text.pack report) (Left (failure "asterisk_account_route_missing")))
-  mapM_ (ExceptT . endpoint) (Text.unpack carrierEndpoint : endpoints)
-  identifiers <- ExceptT (run "asterisk" ["-rx", "pjsip show identifiers"])
-  except (checkIdentifierOrder identifiers)
+restart endpoints = runExceptT (reboot *> verifyRoute *> verifyEndpoints *> verifyIdentifiers)
+  where
+    reboot = ExceptT (command "systemctl" ["restart", "asterisk.service"])
+      *> ExceptT (command "timeout" ["20", "asterisk", "-rx", "core waitfullybooted"])
+    inspect query = ExceptT (run "asterisk" ["-rx", query])
+    verifyRoute = inspect ("dialplan show " <> Text.unpack accountEntryContext) >>= except . checkRoute
+    checkRoute report = unless ("127.0.0.1:4573/account" `Text.isInfixOf` Text.pack report) (Left (failure "asterisk_account_route_missing"))
+    verifyEndpoints = mapM_ (ExceptT . endpoint) (Text.unpack carrierEndpoint : endpoints)
+    verifyIdentifiers = inspect "pjsip show identifiers" >>= except . checkIdentifierOrder
 
 endpoint :: String -> IO (Result ())
 endpoint name = (>>= validate) <$> run "asterisk" ["-rx", "pjsip show endpoint " <> name]

@@ -2,7 +2,7 @@
 module Baerbel.Runtime.Live
   ( LiveConfig(..), AudioDelivery(..), ToolLimits(..), ToolCall(..), ToolBatch(..)
   , ToolState, emptyToolState, stepTools, rememberOutput, cachedOutput
-  , runLiveSession, closeSession, audioCommand, toolOutputCommand, decodeAudio, abandonUncommitted, recoverable, appendTranscript, observeStarted
+  , runLiveSession, playUntilComplete, closeSession, audioCommand, toolOutputCommand, decodeAudio, abandonUncommitted, recoverable, appendTranscript, observeStarted
   ) where
 
 import Baerbel.Core.Concurrent (microsToNanos)
@@ -32,7 +32,7 @@ import Baerbel.Core.Protocol
       appendCommand,
       announcementReady )
 import Baerbel.Runtime.Concurrent
-    ( raceWorkers, awaitReady, paceStream )
+    ( raceSame, raceWorkers, awaitReady, paceStream )
 import Baerbel.Runtime.Speech
     ( Resampler,
       resample,
@@ -42,7 +42,6 @@ import Baerbel.Runtime.Speech
       audiblePCM )
 import Baerbel.Runtime.Port.WebSocket ( withSecureSocket, socketResult )
 import Control.Concurrent ( threadDelay )
-import Control.Concurrent.Async ( race )
 import Control.Concurrent.MVar ( MVar, newMVar, withMVar )
 import Control.Concurrent.STM
     ( atomically,
@@ -51,6 +50,7 @@ import Control.Concurrent.STM
       STM,
       TVar,
       newTVarIO,
+      stateTVar,
       readTVar,
       readTVarIO,
       writeTVar,
@@ -68,8 +68,9 @@ import Control.Exception ( finally, onException )
 import Control.Monad ( unless, when, void )
 import Data.Aeson
     ( Value(..), decodeStrict', encode, object, (.=) )
-import Data.Maybe ( isJust )
+import Data.Maybe ( isJust, mapMaybe )
 import Data.Text ( Text )
+import Data.Tuple (swap)
 import Data.Word ( Word64 )
 import GHC.Clock ( getMonotonicTimeNSec )
 import qualified Data.ByteString as BS
@@ -99,44 +100,38 @@ data Runtime = Runtime
 type Execute = Text -> Value -> Text -> IO (Result Value)
 
 runLiveSession :: LiveConfig -> Execute -> Media -> IO (Result ())
-runLiveSession cfg execute transport = do
-  startedAt <- getMonotonicTimeNSec
-  input <- newTBQueueIO (fromIntegral (liveQueueFrames cfg))
-  started <- newTVarIO False
-  let connect = withSecureSocket (liveMessageBytes cfg) (liveApiKey cfg) (liveHost cfg) (livePort cfg) (livePath cfg)
-      connected = connect (startSession cfg execute transport startedAt input started)
-      session = raceWorkers [connected, setupWatchdog cfg started]
-  result <- race (pumpAudio cfg transport input started BS.empty) session
-  pure (either id id result)
+runLiveSession cfg execute transport = setup >>= run
+  where
+    capacity = fromIntegral (liveQueueFrames cfg)
+    setup = (,,) <$> getMonotonicTimeNSec <*> newTBQueueIO capacity <*> newTVarIO False
+    connect = withSecureSocket (liveMessageBytes cfg) (liveApiKey cfg) (liveHost cfg) (livePort cfg) (livePath cfg)
+    run (startedAt, input, started) = raceSame audio session
+      where
+        audio = pumpAudio cfg transport input started BS.empty
+        connected = connect (startSession cfg execute transport startedAt input started)
+        session = raceWorkers [connected, setupWatchdog cfg started]
 
 startSession :: LiveConfig -> Execute -> Media -> Word64 -> TBQueue BS.ByteString -> TVar Bool -> WS.Connection -> IO (Result ())
-startSession cfg execute transport startedAt input started conn = do
-  runtime <- newRuntime cfg transport startedAt input started conn
-  installControls transport (controls runtime)
-  finally (beginSession runtime execute) (finishSession runtime)
+startSession cfg execute transport startedAt input started conn = newRuntime cfg transport startedAt input started conn >>= run
+  where
+    run runtime = installControls transport (controls runtime) *> finally (beginSession runtime execute) (finishSession runtime)
 
 finishSession :: Runtime -> IO ()
 finishSession runtime = finishProvider runtime `finally` reportClosed runtime
 
 finishProvider :: Runtime -> IO ()
-finishProvider runtime = do
-  sent <- readTVarIO (startSent runtime)
-  when sent (finalizeProvider runtime)
+finishProvider runtime = readTVarIO (startSent runtime) >>= flip when (finalizeProvider runtime)
 
 finalizeProvider :: Runtime -> IO ()
-finalizeProvider runtime = do
-  started <- readTVarIO (ready runtime)
-  (closed, _) <- readTVarIO (finalStatus runtime)
-  result <- closeSession (config runtime) started closed (connection runtime) (observeEvent (media runtime))
-  let remember event = atomically (writeTVar (finalStatus runtime) (closedStatus event))
-  either (const (pure ())) (mapM_ remember) result
+finalizeProvider runtime = status >>= uncurry close >>= mapM_ (mapM_ remember)
+  where
+    status = (,) <$> readTVarIO (ready runtime) <*> (fst <$> readTVarIO (finalStatus runtime))
+    close started closed = closeSession (config runtime) started closed (connection runtime) (observeEvent (media runtime))
+    remember = atomically . writeTVar (finalStatus runtime) . closedStatus
 
 reportClosed :: Runtime -> IO ()
-reportClosed runtime = do
-  now <- getMonotonicTimeNSec
-  final <- readTVarIO (finalStatus runtime)
-  let event = closedEvent (runtimeStart runtime) now final
-  observeEvent (media runtime) event
+reportClosed runtime = event >>= observeEvent (media runtime)
+  where event = closedEvent (runtimeStart runtime) <$> getMonotonicTimeNSec <*> readTVarIO (finalStatus runtime)
 
 -- Bridge readers and writers have stopped before this bounded close exchange.
 closeSession :: LiveConfig -> Bool -> Bool -> WS.Connection -> (Value -> IO ()) -> IO (Result (Maybe Value))
@@ -159,329 +154,280 @@ awaitFinal cfg conn publish = runExceptT (ExceptT (receiveMessage cfg conn) >>= 
       | otherwise = when (isJust (speechDelta event)) (publish event) *> awaitFinal cfg conn publish
 
 newRuntime :: LiveConfig -> Media -> Word64 -> TBQueue BS.ByteString -> TVar Bool -> WS.Connection -> IO Runtime
-newRuntime cfg transport startedAt input started conn = do
-  output <- newTBQueueIO (fromIntegral (liveQueueFrames cfg))
-  queue <- newTBQueueIO (fromIntegral (maxPendingResponses (liveToolLimits cfg)))
-  state <- newTVarIO emptyToolState
-  sent <- newTVarIO False
-  lock <- newMVar ()
-  previewing <- newTVarIO False
-  interrupt <- newTVarIO False
-  playingNow <- newTVarIO False
-  epoch <- newTVarIO 0
-  stop <- newTVarIO False
-  sequenceNumber <- newTVarIO 0
-  mutedPreview <- newTVarIO False
-  lastSpeech <- newTVarIO Nothing
-  transcriptTime <- getMonotonicTimeNSec >>= newTVarIO
-  notices <- newTVarIO Set.empty
-  notice <- newTVarIO Nothing
-  final <- newTVarIO (False, Nothing)
-  metrics <- newTVarIO (emptyMetrics startedAt)
-  pure (Runtime conn cfg transport input output queue state started sent lock previewing interrupt playingNow epoch stop sequenceNumber mutedPreview lastSpeech metrics startedAt final transcriptTime notices notice)
+newRuntime cfg transport startedAt input started conn = assemble <$> queues <*> playback <*> lifecycle <*> notices
+  where
+    queues = (,,,) <$> newTBQueueIO (fromIntegral (liveQueueFrames cfg))
+      <*> newTBQueueIO (fromIntegral (maxPendingResponses (liveToolLimits cfg))) <*> newTVarIO emptyToolState <*> newMVar ()
+    playback = (,,,,,) <$> newTVarIO False <*> newTVarIO False <*> newTVarIO False
+      <*> newTVarIO 0 <*> newTVarIO False <*> newTVarIO Nothing
+    lifecycle = (,,,,) <$> newTVarIO False <*> newTVarIO False <*> newTVarIO 0
+      <*> newTVarIO (emptyMetrics startedAt) <*> newTVarIO (False, Nothing)
+    notices = (,,) <$> (getMonotonicTimeNSec >>= newTVarIO) <*> newTVarIO Set.empty <*> newTVarIO Nothing
+    assemble (output, tools, state, lock) (previewing, interrupt, playingNow, epoch, muted, speech)
+        (sent, stop, sequenceNumber, metrics, final) (transcriptTime, ids, pending) = Runtime
+      { connection = conn, config = cfg, media = transport, inputQueue = input, outputQueue = output
+      , toolQueue = tools, toolState = state, ready = started, startSent = sent, writeLock = lock
+      , preview = previewing, interrupted = interrupt, playing = playingNow, generation = epoch
+      , stopping = stop, commandSequence = sequenceNumber, previewMuted = muted, playedSpeech = speech
+      , audioMetrics = metrics, runtimeStart = startedAt, finalStatus = final, lastTranscript = transcriptTime
+      , noticeIds = ids, noticePending = pending }
 
 beginSession :: Runtime -> Execute -> IO (Result ())
-beginSession runtime execute = runExceptT $ do
-  let cfg = config runtime
-      start = startCommand (liveSession cfg)
-  ExceptT (sendEvent runtime start)
-  lift (atomically (writeTVar (startSent runtime) True))
-  ExceptT (Effects.within (failure "live_setup_timeout") (liveSetupMicros cfg) (awaitStarted runtime))
-  ExceptT (runBridge runtime execute)
+beginSession runtime execute = runExceptT (ExceptT start *> lift markSent *> ExceptT await *> ExceptT bridge)
+  where
+    cfg = config runtime
+    start = sendEvent runtime (startCommand (liveSession cfg))
+    markSent = atomically (writeTVar (startSent runtime) True)
+    await = Effects.within (failure "live_setup_timeout") (liveSetupMicros cfg) (awaitStarted runtime)
+    bridge = runBridge runtime execute
 
 awaitStarted :: Runtime -> IO (Result ())
-awaitStarted runtime = runExceptT $ do
-  event <- ExceptT (receiveEvent runtime)
-  begun <- except (observeStarted event)
-  ExceptT (dispatch event begun)
+awaitStarted runtime = runExceptT listen
   where
-    dispatch :: Value -> Bool -> IO (Result ())
-    dispatch event False = observeEvent (media runtime) event >> awaitStarted runtime
-    dispatch _ True = started
-    started :: IO (Result ())
-    started = do
-      atomically (writeTVar (ready runtime) True)
-      now <- getMonotonicTimeNSec
-      let session = liveSession (config runtime)
-          event = startedEvent session (runtimeStart runtime) now
-      observeEvent (media runtime) event
-      pure (Right ())
+    listen = ExceptT (receiveEvent runtime) >>= handle
+    handle event = except (observeStarted event) >>= dispatch event
+    dispatch event False = lift (publish event) *> listen
+    dispatch _ True = lift (markReady *> (getMonotonicTimeNSec >>= publish . started))
+    publish = observeEvent (media runtime)
+    markReady = atomically (writeTVar (ready runtime) True)
+    started = startedEvent (liveSession (config runtime)) (runtimeStart runtime)
 
 runBridge :: Runtime -> Execute -> IO (Result ())
-runBridge runtime execute = do
-  started <- getMonotonicTimeNSec
-  atomically (writeTVar (audioMetrics runtime) (emptyMetrics started))
-  bridgeWorkers runtime execute `finally` reportAudioSummary runtime
+runBridge runtime execute = (getMonotonicTimeNSec >>= reset) *> finally bridge (reportAudioSummary runtime)
+  where
+    reset = atomically . writeTVar (audioMetrics runtime) . emptyMetrics
+    bridge = bridgeWorkers runtime execute
 
 bridgeWorkers :: Runtime -> Execute -> IO (Result ())
-bridgeWorkers runtime execute = withResampler inputRate providerRate $ \up ->
-  withResampler providerRate inputRate $ \down -> do
-    mediaGeneration <- mediaEpoch (media runtime)
-    previewGeneration <- readTVarIO (generation runtime)
-    deadline <- getMonotonicTimeNSec
-    let epochs = (mediaGeneration, previewGeneration)
-        workers = [sendInput runtime up False epochs deadline, receiveOutput runtime down BS.empty 0,
-                   playOutput runtime deadline, runTools runtime execute, reportProgress runtime (Progress False 0), waitStopped runtime]
-    raceWorkers workers
+bridgeWorkers runtime execute = withResampler inputRate providerRate open
   where
     inputRate = liveInputRate (config runtime)
     providerRate = liveProviderRate (config runtime)
+    open up = withResampler providerRate inputRate (start up)
+    start up down = (workers up down <$> inputEpochs runtime <*> getMonotonicTimeNSec) >>= raceWorkers
+    workers up down epochs deadline =
+      [ runExceptT (sendInput runtime up False epochs deadline)
+      , runExceptT (receiveOutput runtime down BS.empty 0)
+      , playOutput runtime deadline
+      , runExceptT (runTools runtime execute)
+      , reportProgress runtime (Progress False 0)
+      , waitStopped runtime
+      ]
 
 pumpAudio :: LiveConfig -> Media -> TBQueue BS.ByteString -> TVar Bool -> BS.ByteString -> IO (Result ())
 pumpAudio cfg transport queue started pending = runExceptT (ExceptT (receiveAudio transport) >>= mapM_ forward)
   where
-    forward bytes = do
-      let combined = pending <> bytes
-          (frames, rest) = splitFrames (liveFrameBytes cfg) combined
-      accepted <- lift (atomically (enqueueInput cfg queue started frames))
-      unless accepted (except (Left (failure "live_input_overflow")))
-      ExceptT (pumpAudio cfg transport queue started rest)
+    forward bytes = checkQueue "live_input_overflow" enqueue *> ExceptT (pumpAudio cfg transport queue started rest)
+      where
+        (frames, rest) = splitFrames (liveFrameBytes cfg) (pending <> bytes)
+        enqueue = enqueueInput cfg queue started frames
 
+checkQueue :: Text -> STM Bool -> Effects.Run ()
+checkQueue code enqueue = ExceptT (atomically (queueResult code <$> enqueue))
+
+queueResult :: Text -> Bool -> Result ()
+queueResult _ True = Right ()
+queueResult code False = Left (failure code)
+
+-- Before startup, keep only the most recent frames so caller audio stays current.
 enqueueInput :: LiveConfig -> TBQueue BS.ByteString -> TVar Bool -> [BS.ByteString] -> STM Bool
-enqueueInput _ _ _ [] = pure True
-enqueueInput cfg queue started (frame : frames) = do
-  live <- readTVar started
-  count <- lengthTBQueue queue
-  unless (live || count < fromIntegral (liveStartupFrames cfg)) (void (readTBQueue queue))
-  full <- isFullTBQueue queue
-  let enqueue | full = pure False
-              | otherwise = writeTBQueue queue frame >> enqueueInput cfg queue started frames
-  enqueue
+enqueueInput cfg queue started = enqueueFrames queue trim
+  where
+    trim = (discard <$> readTVar started <*> lengthTBQueue queue) >>= flip when (void (readTBQueue queue))
+    discard live count = not live && count >= fromIntegral (liveStartupFrames cfg)
 
-sendInput :: Runtime -> Resampler -> Bool -> (Int, Int) -> Word64 -> IO (Result ())
-sendInput runtime converter greeted epochs deadline = runExceptT $ do
-  next <- lift (paceStream (liveFrameMicros (config runtime)) deadline)
-  nextEpochs <- ExceptT (resetInputEpoch runtime converter epochs)
-  ExceptT (sendInputAt runtime converter greeted next nextEpochs)
+enqueueFrames :: TBQueue a -> STM () -> [a] -> STM Bool
+enqueueFrames queue prepare = enqueue
+  where
+    enqueue [] = pure True
+    enqueue (value : values) = prepare *> isFullTBQueue queue >>= write
+      where
+        write True = pure False
+        write False = writeTBQueue queue value *> enqueue values
 
-sendInputAt :: Runtime -> Resampler -> Bool -> Word64 -> (Int, Int) -> IO (Result ())
-sendInputAt runtime converter greeted deadline nextEpochs = runExceptT $ do
-  frame <- lift (takeInput runtime)
-  pcm <- ExceptT (resample converter frame False)
-  spoken <- ExceptT (sendInputFrame runtime greeted pcm)
-  lift (atomically (modifyTVar' (audioMetrics runtime) recordInputFrame))
-  ExceptT (sendInput runtime converter spoken nextEpochs deadline)
+sendInput :: Runtime -> Resampler -> Bool -> (Int, Int) -> Word64 -> Effects.Run ()
+sendInput runtime converter greeted epochs deadline = ((,) <$> nextFrame <*> nextEpochs) >>= send
+  where
+    nextFrame = lift (paceStream (liveFrameMicros (config runtime)) deadline)
+    nextEpochs = ExceptT (resetInputEpoch runtime converter epochs)
+    convert frame = ExceptT (resample converter frame False)
+    frameSent = lift (atomically (modifyTVar' (audioMetrics runtime) recordInputFrame))
+    send (next, current) = lift (takeInput runtime) >>= convert >>= sendInputFrame runtime greeted >>= continue
+      where continue spoken = frameSent *> sendInput runtime converter spoken current next
 
 -- The next frame of caller audio, or silence while the caller is muted or nothing has arrived.
 takeInput :: Runtime -> IO BS.ByteString
-takeInput runtime = do
-  next <- atomically (tryReadTBQueue (inputQueue runtime))
-  muted <- muteInput (media runtime)
-  paused <- mediaPaused (media runtime)
-  previewSilence <- readTVarIO (previewMuted runtime)
-  let suppressed = muted || paused || previewSilence
-  pure (selectInput (config runtime) suppressed next)
+takeInput runtime = flip (selectInput (config runtime)) <$> next <*> suppressed
+  where
+    transport = media runtime
+    next = atomically (tryReadTBQueue (inputQueue runtime))
+    suppressed = or <$> sequence [muteInput transport, mediaPaused transport, readTVarIO (previewMuted runtime)]
 
-sendInputFrame :: Runtime -> Bool -> BS.ByteString -> IO (Result Bool)
+sendInputFrame :: Runtime -> Bool -> BS.ByteString -> Effects.Run Bool
 sendInputFrame runtime greeted pcm
-  | BS.null pcm = pure (Right greeted)
-  | otherwise = runExceptT (ExceptT audio *> ExceptT (sendGreeting runtime greeted))
-  where audio = sendEvent runtime (audioCommand pcm)
-
-sendGreeting :: Runtime -> Bool -> IO (Result Bool)
-sendGreeting runtime False = case liveGreeting (config runtime) of
-  Just greeting -> fmap (fmap (const True)) (sendEvent runtime greeting)
-  Nothing -> pure (Right True)
-sendGreeting _ True = pure (Right True)
+  | BS.null pcm = pure greeted
+  | otherwise = True <$ (send (audioCommand pcm) *> unless greeted (mapM_ send greeting))
+  where
+    send = ExceptT . sendEvent runtime
+    greeting = liveGreeting (config runtime)
 
 receiveEvent :: Runtime -> IO (Result Value)
 receiveEvent runtime = receiveMessage (config runtime) (connection runtime)
 
 receiveMessage :: LiveConfig -> WS.Connection -> IO (Result Value)
-receiveMessage cfg conn = do
-  bytes <- WS.receiveData conn :: IO BS.ByteString
-  pure (decodeEvent (liveMessageBytes cfg) bytes)
+receiveMessage cfg conn = decodeEvent (liveMessageBytes cfg) <$> WS.receiveData conn
 
-receiveOutput :: Runtime -> Resampler -> BS.ByteString -> Int -> IO (Result ())
-receiveOutput runtime converter pending epoch = runExceptT $ do
-  event <- ExceptT (receiveEvent runtime)
-  lift (observeEvent (media runtime) event)
-  current <- lift (currentGeneration runtime)
-  let changed = current /= epoch
-      rest | changed = BS.empty
-           | otherwise = pending
-  when changed (ExceptT (resetResampler converter))
-  lift (atomically (readTVar (preview runtime) >>= \active ->
-    when (trackInterruption active event) (writeTVar (interrupted runtime) True)))
-  lift (trackBackground runtime event)
-  ExceptT (dispatchEvent runtime converter rest current event)
+receiveOutput :: Runtime -> Resampler -> BS.ByteString -> Int -> Effects.Run ()
+receiveOutput runtime converter pending epoch = ExceptT (receiveEvent runtime) >>= handle
+  where
+    handle event = lift (observeEvent (media runtime) event *> currentGeneration runtime) >>= dispatch event
+    dispatch event current = reset *> observe *> dispatchEvent runtime converter rest current event
+      where
+        changed = current /= epoch
+        reset = when changed (ExceptT (resetResampler converter))
+        observe = lift (atomically (interruption event) *> trackBackground runtime event)
+        rest | changed = BS.empty
+             | otherwise = pending
+    interruption event = readTVar (preview runtime) >>= record
+      where record active = when (trackInterruption active event) (writeTVar (interrupted runtime) True)
 
-dispatchEvent :: Runtime -> Resampler -> BS.ByteString -> Int -> Value -> IO (Result ())
+dispatchEvent :: Runtime -> Resampler -> BS.ByteString -> Int -> Value -> Effects.Run ()
 dispatchEvent runtime converter pending epoch event = case textField "type" event of
-  Just "session.closed" -> atomically (writeTVar (finalStatus runtime) (closedStatus event)) >> pure (Right ())
-  Just "error" -> do
-    observeEvent (media runtime) (object ["type" .= ("phone.provider_error" :: Text), "code" .= ("provider_error" :: Text)])
-    listenAfter (recoverHandoff runtime event)
+  Just "session.closed" -> lift (atomically (writeTVar (finalStatus runtime) (closedStatus event)))
+  Just "error" -> lift reportError *> ExceptT (recoverHandoff runtime event) *> listen
   Just "session.output_audio.delta" -> queueOutput runtime converter pending epoch event
-  Just "response.event" -> listenAfter (atomically (updateTools runtime event))
+  Just "response.event" -> ExceptT (atomically (updateTools runtime event)) *> listen
   _ -> listen
   where
     listen = receiveOutput runtime converter pending epoch
-    listenAfter step = runExceptT (ExceptT step >> ExceptT listen)
+    reportError = observeEvent (media runtime) (object ["type" .= ("phone.provider_error" :: Text), "code" .= ("provider_error" :: Text)])
 
-queueOutput :: Runtime -> Resampler -> BS.ByteString -> Int -> Value -> IO (Result ())
-queueOutput runtime converter pending epoch event = runExceptT $ do
-  suppressed <- lift (readTVarIO (preview runtime))
-  paused <- lift (mediaPaused (media runtime))
-  bytes <- convert (suppressed || paused)
-  let (frames, rest) = splitFrames (liveFrameBytes (config runtime)) (pending <> bytes)
-      tagged = map (PlaybackFrame epoch) frames
-  accepted <- lift (atomically (enqueuePlayback runtime tagged))
-  unless accepted (except (Left (failure "live_output_overflow")))
-  ExceptT (receiveOutput runtime converter rest epoch)
+queueOutput :: Runtime -> Resampler -> BS.ByteString -> Int -> Value -> Effects.Run ()
+queueOutput runtime converter pending epoch event = lift muted >>= convert >>= enqueue
   where
-    convert :: Bool -> Effects.Run BS.ByteString
+    muted = (||) <$> readTVarIO (preview runtime) <*> mediaPaused (media runtime)
     convert True = pure BS.empty
-    convert False = do
-      audio <- except (decodeAudio event)
-      ExceptT (resample converter audio False)
-
-enqueueOutput :: TBQueue a -> [a] -> STM Bool
-enqueueOutput _ [] = pure True
-enqueueOutput queue (value : values) = do
-  full <- isFullTBQueue queue
-  let enqueue | full = pure False
-              | otherwise = writeTBQueue queue value >> enqueueOutput queue values
-  enqueue
+    convert False = except (decodeAudio event) >>= \audio -> ExceptT (resample converter audio False)
+    enqueue bytes = checkQueue "live_output_overflow" playback *> receiveOutput runtime converter rest epoch
+      where
+        (frames, rest) = splitFrames (liveFrameBytes (config runtime)) (pending <> bytes)
+        playback = enqueuePlayback runtime (map (PlaybackFrame epoch) frames)
 
 updateTools :: Runtime -> Value -> STM (Result ())
-updateTools runtime event = do
-  state <- readTVar (toolState runtime)
-  case stepTools (liveToolLimits (config runtime)) event state of
-    Left err -> pure (Left err)
-    Right (updated, work) -> do
-      accepted <- enqueueOutput (toolQueue runtime) work
-      writeTVar (toolState runtime) updated
-      let result | accepted = Right ()
-                 | otherwise = Left (failure "live_tool_queue_overflow")
-      pure result
+updateTools runtime event = readTVar state >>= either (pure . Left) apply . stepTools limits event
+  where
+    state = toolState runtime
+    limits = liveToolLimits (config runtime)
+    apply (updated, work) = queueResult "live_tool_queue_overflow" <$> enqueue work <* writeTVar state updated
+    enqueue = enqueueFrames (toolQueue runtime) (pure ())
 
 playOutput :: Runtime -> Word64 -> IO (Result ())
-playOutput runtime deadline = do
-  PlaybackFrame epoch frame <- atomically $ do
-    next <- readTBQueue (outputQueue runtime)
-    writeTVar (playing runtime) True
-    pure next
-  readyToPlay <- playbackCurrent runtime epoch
-  let send | readyToPlay = sendPlayback runtime deadline epoch frame
-           | otherwise = pure (Right (deadline, Suppressed))
-  sent <- send `onException` atomically (writeTVar (playing runtime) False)
-  case sent of
-    Left problem -> atomically (writeTVar (playing runtime) False) >> pure (Left problem)
-    Right (next, delivery) -> finishPlayback runtime next frame delivery
+playOutput runtime deadline = atomically takeFrame >>= play
+  where
+    takeFrame = readTBQueue (outputQueue runtime) <* writeTVar (playing runtime) True
+    clear = atomically (writeTVar (playing runtime) False)
+    failed problem = Left problem <$ clear
+    play (PlaybackFrame epoch frame) = playbackCurrent runtime epoch >>= deliver
+      where
+        deliver active = (send active `onException` clear) >>= either failed (uncurry (finishPlayback runtime frame))
+        send True = sendPlayback runtime deadline epoch frame
+        send False = pure (Right (deadline, Suppressed))
 
 playbackCurrent :: Runtime -> Int -> IO Bool
-playbackCurrent runtime epoch = do
-  current <- currentGeneration runtime
-  paused <- mediaPaused (media runtime)
-  pure (current == epoch && not paused)
+playbackCurrent runtime epoch = available <$> currentGeneration runtime <*> mediaPaused (media runtime)
+  where available current paused = current == epoch && not paused
 
 sendPlayback :: Runtime -> Word64 -> Int -> BS.ByteString -> IO (Result (Word64, AudioDelivery))
-sendPlayback runtime deadline epoch frame = do
-  next <- paceStream (liveFrameMicros (config runtime)) deadline
-  readyToPlay <- playbackCurrent runtime epoch
-  let send | readyToPlay = sendAudio (media runtime) frame
-           | otherwise = pure (Right Suppressed)
-  delivered <- send
-  pure ((,) next <$> delivered)
+sendPlayback runtime deadline epoch frame = tag <$> next <*> delivery
+  where
+    next = paceStream (liveFrameMicros (config runtime)) deadline
+    delivery = playbackCurrent runtime epoch >>= send
+    send True = sendAudio (media runtime) frame
+    send False = pure (Right Suppressed)
+    tag = fmap . (,)
 
-finishPlayback :: Runtime -> Word64 -> BS.ByteString -> AudioDelivery -> IO (Result ())
-finishPlayback runtime deadline frame delivery = do
-  now <- getMonotonicTimeNSec
-  let audible = audiblePCM frame
-  notices <- atomically (recordPlayed runtime now audible delivery)
-  let period = microsToNanos (liveFrameMicros (config runtime))
-      next = case notices of
-        AudioStarted _ : _ -> now + period
-        _ -> deadline
-  mapM_ (observeEvent (media runtime) . noticeValue) notices
-  playOutput runtime next
+finishPlayback :: Runtime -> BS.ByteString -> Word64 -> AudioDelivery -> IO (Result ())
+finishPlayback runtime frame deadline delivery = getMonotonicTimeNSec >>= record
+  where
+    record now = atomically (recordPlayed runtime now (audiblePCM frame) delivery) >>= resume
+      where
+        resume notices = mapM_ publish notices *> playOutput runtime (next notices)
+        next (AudioStarted _ : _) = now + framePeriod runtime
+        next _ = deadline
+    publish = observeEvent (media runtime) . noticeValue
+
+framePeriod :: Runtime -> Word64
+framePeriod = microsToNanos . liveFrameMicros . config
 
 recordPlayed :: Runtime -> Word64 -> Bool -> AudioDelivery -> STM [AudioNotice]
-recordPlayed runtime now audible delivery = do
-  writeTVar (playing runtime) False
-  metrics <- readTVar (audioMetrics runtime)
-  let (updated, notices) = recordDelivery now delivery audible metrics
-      speechEnd = now + microsToNanos (liveFrameMicros (config runtime))
-  writeTVar (audioMetrics runtime) updated
-  when (delivery == Delivered && audible) (writeTVar (playedSpeech runtime) (Just speechEnd))
-  pure notices
+recordPlayed runtime now audible delivery = stop *> update <* when spoken recordSpeech
+  where
+    stop = writeTVar (playing runtime) False
+    update = stateTVar (audioMetrics runtime) (swap . recordDelivery now delivery audible)
+    spoken = delivery == Delivered && audible
+    recordSpeech = writeTVar (playedSpeech runtime) (Just (now + framePeriod runtime))
 
 enqueuePlayback :: Runtime -> [PlaybackFrame] -> STM Bool
-enqueuePlayback runtime frames = do
-  accepted <- enqueueOutput (outputQueue runtime) frames
-  count <- lengthTBQueue (outputQueue runtime)
-  let depth = fromIntegral count
-  modifyTVar' (audioMetrics runtime) (recordQueueDepth depth)
-  pure accepted
+enqueuePlayback runtime frames = enqueueFrames queue (pure ()) frames <* (lengthTBQueue queue >>= record)
+  where
+    queue = outputQueue runtime
+    record = modifyTVar' (audioMetrics runtime) . recordQueueDepth . fromIntegral
 
 reportAudioSummary :: Runtime -> IO ()
-reportAudioSummary runtime = do
-  metrics <- readTVarIO (audioMetrics runtime)
-  let frameMicros = liveFrameMicros (config runtime)
-      event = summaryValue frameMicros metrics
-  observeEvent (media runtime) event
+reportAudioSummary runtime = readTVarIO (audioMetrics runtime) >>= observeEvent (media runtime) . summaryValue frameMicros
+  where frameMicros = liveFrameMicros (config runtime)
 
-runTools :: Runtime -> Execute -> IO (Result ())
-runTools runtime execute = runExceptT $ do
-  batch <- lift (atomically (readTBQueue (toolQueue runtime)))
-  ExceptT (Effects.runAll (executeCall runtime execute) (batchCalls batch))
-  ExceptT (continueTools runtime execute batch)
-
-continueTools :: Runtime -> Execute -> ToolBatch -> IO (Result ())
-continueTools runtime execute batch = do
-  stopped <- readTVarIO (stopping runtime)
-  let continue | stopped = atomically retry
-               | otherwise = submit
-  continue
+runTools :: Runtime -> Execute -> Effects.Run ()
+runTools runtime execute = lift (atomically (readTBQueue (toolQueue runtime))) >>= run
   where
-    submit :: IO (Result ())
-    submit = do
-      sent <- sendToolEvent runtime continueCommand
-      atomically (modifyTVar' (toolState runtime) (\state -> state {committed = Map.delete (delegationId batch, responseId batch) (committed state)}))
-      runExceptT (except sent >> ExceptT (runTools runtime execute))
+    run batch = mapM_ (executeCall runtime execute) (batchCalls batch) *> continue batch *> runTools runtime execute
+    continue batch = whileRunning runtime (ExceptT (sendToolEvent runtime continueCommand <* forget batch))
+    forget batch = atomically (modifyTVar' (toolState runtime) remove)
+      where
+        key = (delegationId batch, responseId batch)
+        remove state = state {committed = Map.delete key (committed state)}
 
-executeCall :: Runtime -> Execute -> ToolCall -> IO (Result ())
-executeCall runtime execute call = do
-  state <- readTVarIO (toolState runtime)
-  result <- maybe (invokeTool runtime execute call) (pure . Right) (cachedOutput (toolCallId call) state)
-  let output = either (failureOutput (config runtime) (toolName call)) id result
-  atomically (modifyTVar' (toolState runtime) (rememberOutput (toolCallId call) output))
-  stopped <- readTVarIO (stopping runtime)
-  let submit | stopped = atomically retry
-             | otherwise = submitOutput runtime call output
-  submit
+-- Once stopping, leave the worker blocked until waitStopped cancels it.
+whileRunning :: Runtime -> Effects.Run () -> Effects.Run ()
+whileRunning runtime action = lift (readTVarIO (stopping runtime)) >>= resume
+  where
+    resume True = lift (atomically retry)
+    resume False = action
 
-submitOutput :: Runtime -> ToolCall -> Value -> IO (Result ())
-submitOutput runtime call output = do
-  let event = toolOutputCommand (toolCallId call) output
-  sent <- sendToolEvent runtime event
-  either (const (pure ())) (const (afterTool (media runtime) (toolName call) output)) sent
-  pure sent
+executeCall :: Runtime -> Execute -> ToolCall -> Effects.Run ()
+executeCall runtime execute call = lift result >>= submit
+  where
+    ident = toolCallId call
+    name = toolName call
+    state = toolState runtime
+    result = readTVarIO state >>= maybe invoke pure . cachedOutput ident
+    invoke = either (failureOutput (config runtime) name) id <$> invokeTool runtime execute call
+    remember = atomically . modifyTVar' state . rememberOutput ident
+    submit output = lift (remember output) *> whileRunning runtime (send output)
+    send output = ExceptT (sendToolEvent runtime (toolOutputCommand ident output)) *> lift (afterTool (media runtime) name output)
 
 invokeTool :: Runtime -> Execute -> ToolCall -> IO (Result Value)
 invokeTool runtime execute call = case decodeStrict' (TE.encodeUtf8 (toolArguments call)) of
-  Just arguments@(Object _) | advertised -> runExceptT $ do
-    ExceptT (beforeTool (media runtime) (sendEvent runtime) (toolName call))
-    ExceptT (boundedTool runtime execute call arguments)
+  Just arguments@(Object _) | advertised -> runExceptT (ExceptT before *> ExceptT (boundedTool runtime execute call arguments))
   Just (Object _) -> pure (Left (failure "unknown_tool"))
   _ -> pure (Left (failure "invalid_arguments"))
   where
     advertised = toolName call `elem` advertisedNames (liveSession (config runtime))
+    before = beforeTool (media runtime) (sendEvent runtime) (toolName call)
 
 boundedTool :: Runtime -> Execute -> ToolCall -> Value -> IO (Result Value)
-boundedTool runtime execute call arguments = do
-  started <- getMonotonicTimeNSec
-  result <- Effects.within timedOut duration (execute name arguments (toolCallId call))
-  ended <- getMonotonicTimeNSec
-  let checked = result >>= validateOutput
-      output = either (failureOutput cfg name) id checked
-      elapsed = fromIntegral (ended - started) / (1000000 :: Double)
-  observeEvent (media runtime) (object ["type" .= ("phone.tool" :: Text), "tool" .= name,
-    "tool_call_id" .= toolCallId call, "status" .= textField "status" output,
-    "error" .= textField "error" output, "elapsed_ms" .= elapsed])
-  pure checked
+boundedTool runtime execute call arguments = timed >>= report
   where
+    timed = (,,) <$> getMonotonicTimeNSec <*> operation <*> getMonotonicTimeNSec
+    operation = Effects.within timedOut duration (execute name arguments (toolCallId call))
+    report (started, result, ended) = checked <$ observeEvent (media runtime) event
+      where
+        checked = result >>= validateOutput
+        output = either (failureOutput cfg name) id checked
+        elapsed = fromIntegral (ended - started) / (1000000 :: Double)
+        event = object ["type" .= ("phone.tool" :: Text), "tool" .= name,
+          "tool_call_id" .= toolCallId call, "status" .= textField "status" output,
+          "error" .= textField "error" output, "elapsed_ms" .= elapsed]
     cfg = config runtime
     name = toolName call
     mutation = Map.lookup name (liveMutationErrors cfg)
@@ -493,10 +439,11 @@ boundedTool runtime execute call arguments = do
       | otherwise = Left (Failure "invalid_tool_result" (isJust mutation))
 
 sendEvent :: Runtime -> Value -> IO (Result ())
-sendEvent runtime event = withMVar (writeLock runtime) $ \() -> do
-  let encoded = encode event
-      operation = WS.sendTextData (connection runtime) encoded
-  Effects.within (failure "live_write_timeout") (liveWriteMicros (config runtime)) (Right <$> operation)
+sendEvent runtime event = withMVar (writeLock runtime) (const send)
+  where
+    encoded = encode event
+    operation = WS.sendTextData (connection runtime) encoded
+    send = Effects.within (failure "live_write_timeout") (liveWriteMicros (config runtime)) (Right <$> operation)
 
 controls :: Runtime -> LiveControls
 controls runtime = LiveControls (runPreview runtime) pending stop
@@ -505,43 +452,31 @@ controls runtime = LiveControls (runPreview runtime) pending stop
     stop = atomically (writeTVar (stopping runtime) True)
 
 waitStopped :: Runtime -> IO (Result ())
-waitStopped runtime = atomically $ do
-  stopped <- readTVar (stopping runtime)
-  check stopped
-  pure (Right ())
+waitStopped runtime = Right () <$ atomically (readTVar (stopping runtime) >>= check)
 
 runPreview :: Runtime -> LiveConfig -> Text -> Int -> Bool -> IO (Result Bool)
-runPreview runtime cfg completion quietMicros interruptible = do
-  transcript <- newTVarIO ""
-  let lastAudio = playedSpeech runtime
-  atomically (writeTVar lastAudio Nothing)
-  atomically (beginPreview runtime >> writeTVar (previewMuted runtime) (not interruptible))
-  let transport = previewMedia runtime transcript
-      session = runLiveSession cfg unavailable transport
-      monitor = previewComplete runtime transcript lastAudio completion quietMicros interruptible
-      cleanup = atomically (endPreview runtime)
-      unavailable _ _ _ = pure (Left (failure "announcement_has_no_tools"))
-  outcome <- finally (race session monitor) cleanup
-  pure $ case outcome of
-    Left (Left err) -> Left err
-    Left (Right ()) -> Left (failure "announcement_incomplete")
-    Right result -> result
+runPreview runtime cfg completion quietMicros interruptible = newTVarIO "" >>= play
+  where
+    lastAudio = playedSpeech runtime
+    play transcript = atomically begin *> (playUntilComplete cfg (previewMedia runtime transcript) (monitor transcript) `finally` cleanup)
+    monitor transcript = previewComplete runtime transcript lastAudio completion quietMicros interruptible
+    begin = writeTVar lastAudio Nothing *> setPreview runtime True *> writeTVar (previewMuted runtime) (not interruptible)
+    cleanup = atomically (setPreview runtime False)
 
-beginPreview :: Runtime -> STM ()
-beginPreview runtime = do
-  writeTVar (preview runtime) True
-  writeTVar (interrupted runtime) False
-  modifyTVar' (generation runtime) (+ 1)
-  _ <- flushTBQueue (outputQueue runtime)
-  pure ()
+playUntilComplete :: LiveConfig -> Media -> IO (Result a) -> IO (Result a)
+playUntilComplete cfg transport = raceSame playback
+  where
+    playback = (>>= const (Left (failure "announcement_incomplete"))) <$> runLiveSession cfg unavailable transport
+    unavailable _ _ _ = pure (Left (failure "announcement_has_no_tools"))
 
-endPreview :: Runtime -> STM ()
-endPreview runtime = do
-  writeTVar (preview runtime) False
-  writeTVar (previewMuted runtime) False
-  modifyTVar' (generation runtime) (+ 1)
-  _ <- flushTBQueue (outputQueue runtime)
-  pure ()
+setPreview :: Runtime -> Bool -> STM ()
+setPreview runtime active = writeTVar (preview runtime) active *> clear *> advance *> discard
+  where
+    flag | active = interrupted runtime
+         | otherwise = previewMuted runtime
+    clear = writeTVar flag False
+    advance = modifyTVar' (generation runtime) (+ 1)
+    discard = void (flushTBQueue (outputQueue runtime))
 
 previewMedia :: Runtime -> TVar Text -> Media
 previewMedia runtime transcript = Media
@@ -558,116 +493,105 @@ previewMedia runtime transcript = Media
   }
 
 previewAudio :: Runtime -> BS.ByteString -> IO (Result AudioDelivery)
-previewAudio runtime bytes = do
-  epoch <- currentGeneration runtime
-  let frame = PlaybackFrame epoch bytes
-  accepted <- atomically (enqueuePlayback runtime [frame])
-  let result | accepted = Right Deferred
-             | otherwise = Left (failure "live_output_overflow")
-  pure result
+previewAudio runtime bytes = currentGeneration runtime >>= enqueue
+  where
+    enqueue epoch = accepted <$> atomically (enqueuePlayback runtime [PlaybackFrame epoch bytes])
+    accepted = fmap (const Deferred) . queueResult "live_output_overflow"
 
 previewComplete :: Runtime -> TVar Text -> TVar (Maybe Word64) -> Text -> Int -> Bool -> IO (Result Bool)
-previewComplete runtime transcript lastAudio ending quietMicros interruptible = do
-  cancelled <- readTVarIO (interrupted runtime)
-  now <- getMonotonicTimeNSec
-  text <- readTVarIO transcript
-  lastSpeech <- readTVarIO lastAudio
-  empty <- atomically (isEmptyTBQueue (outputQueue runtime))
-  active <- readTVarIO (playing runtime)
-  let complete = announcementReady interruptible ending quietMicros now text lastSpeech
-      readyToEnd = complete && empty && not active
-      finish
-        | cancelled && interruptible = pure (Right False)
-        | readyToEnd = pure (Right True)
-        | otherwise = threadDelay (liveFrameMicros (config runtime)) >>
-            previewComplete runtime transcript lastAudio ending quietMicros interruptible
-  finish
+previewComplete runtime transcript lastAudio ending quietMicros interruptible = status >>= finish
+  where
+    status = (,) <$> readTVarIO (interrupted runtime) <*> ((&&) <$> complete <*> drained)
+    complete = announcementReady interruptible ending quietMicros
+      <$> getMonotonicTimeNSec <*> readTVarIO transcript <*> readTVarIO lastAudio
+    drained = (&&) <$> atomically (isEmptyTBQueue (outputQueue runtime)) <*> (not <$> readTVarIO (playing runtime))
+    finish (cancelled, readyToEnd)
+      | cancelled && interruptible = pure (Right False)
+      | readyToEnd = pure (Right True)
+      | otherwise = threadDelay (liveFrameMicros (config runtime)) *>
+          previewComplete runtime transcript lastAudio ending quietMicros interruptible
 
 sendToolEvent :: Runtime -> Value -> IO (Result ())
 sendToolEvent runtime event = nextToolCommand runtime event >>= sendEvent runtime
 
 nextToolCommand :: Runtime -> Value -> IO Value
-nextToolCommand runtime event = do
-  index <- atomically $ do
-    modifyTVar' (commandSequence runtime) (+ 1)
-    readTVar (commandSequence runtime)
-  pure (numberedCommand index event)
+nextToolCommand runtime event = (`numberedCommand` event) <$> atomically advance
+  where
+    counter = commandSequence runtime
+    advance = modifyTVar' counter (+ 1) *> readTVar counter
 
 setupWatchdog :: LiveConfig -> TVar Bool -> IO (Result ())
 setupWatchdog cfg = awaitReady "live_setup_timeout" (liveSetupMicros cfg)
 
+inputEpochs :: Runtime -> IO (Int, Int)
+inputEpochs runtime = (,) <$> mediaEpoch (media runtime) <*> readTVarIO (generation runtime)
+
 currentGeneration :: Runtime -> IO Int
-currentGeneration runtime = (+) <$> mediaEpoch (media runtime) <*> readTVarIO (generation runtime)
+currentGeneration = fmap (uncurry (+)) . inputEpochs
 
 resetInputEpoch :: Runtime -> Resampler -> (Int, Int) -> IO (Result (Int, Int))
-resetInputEpoch runtime converter previous = do
-  native <- mediaEpoch (media runtime)
-  previewEpoch <- readTVarIO (generation runtime)
-  let current = (native, previewEpoch)
-  resetChangedInput runtime converter previous current
-
-resetChangedInput :: Runtime -> Resampler -> (Int, Int) -> (Int, Int) -> IO (Result (Int, Int))
-resetChangedInput runtime converter previous current
-  | current == previous = pure (Right current)
-  | otherwise = do
-      result <- resetResampler converter
-      let changed = fst current /= fst previous
-      when changed (atomically (void (flushTBQueue (inputQueue runtime))))
-      pure (current <$ result)
+resetInputEpoch runtime converter previous = inputEpochs runtime >>= reset
+  where
+    reset current
+      | current == previous = pure (Right current)
+      | otherwise = (current <$) <$> resetResampler converter <* when changed discard
+      where changed = fst current /= fst previous
+    discard = atomically (void (flushTBQueue (inputQueue runtime)))
 
 trackBackground :: Runtime -> Value -> IO ()
-trackBackground runtime event = do
-  now <- getMonotonicTimeNSec
-  let greeted = textField "type" event == Just "session.instructions.appended" && textField "client_event_id" event == Just "phone_greeting"
-  when greeted (observeEvent (media runtime) (object ["type" .= ("phone.greeting_accepted" :: Text)]))
-  atomically $ do
-    let spoken = maybe False (not . T.null . T.strip . snd) (speechDelta event)
-    when spoken (writeTVar (lastTranscript runtime) now)
-    pending <- readTVar (noticePending runtime)
-    unless (textField "type" event /= Just "session.commentary.appended" || textField "client_event_id" event /= pending)
-      (writeTVar (noticePending runtime) Nothing)
+trackBackground runtime event = getMonotonicTimeNSec >>= record
+  where
+    kind = textField "type" event
+    ident = textField "client_event_id" event
+    greeted = kind == Just "session.instructions.appended" && ident == Just "phone_greeting"
+    spoken = maybe False (not . T.null . T.strip . snd) (speechDelta event)
+    publish = observeEvent (media runtime) (object ["type" .= ("phone.greeting_accepted" :: Text)])
+    record now = when greeted publish *> atomically (markSpeech now *> (readTVar pending >>= acknowledge))
+    markSpeech now = when spoken (writeTVar (lastTranscript runtime) now)
+    pending = noticePending runtime
+    acknowledge expected = when (kind == Just "session.commentary.appended" && ident == expected) (writeTVar pending Nothing)
 
 reportProgress :: Runtime -> Progress -> IO (Result ())
-reportProgress runtime previous = do
-  let rules = liveBackground (config runtime)
-  threadDelay (backgroundPollMicros rules)
-  now <- getMonotonicTimeNSec
-  lastSpeech <- readTVarIO (lastTranscript runtime)
-  state <- readTVarIO (toolState runtime)
-  hidden <- progressSuppressed (media runtime)
-  paused <- mediaPaused (media runtime)
-  let suppressed = hidden || paused || any (pendingControl state) (Map.elems (knownCalls state))
-      active = not (Set.null (pendingDelegations state))
-      (next, messages) = progressStep rules now lastSpeech active suppressed previous
-  sent <- Effects.runAll (sendToolEvent runtime) messages
-  let spoken = any (\message -> textField "type" message == Just "session.commentary.append") messages
-  when (sent == Right () && spoken) (observeEvent (media runtime) (object ["type" .= ("phone.background_progress" :: Text),
-    "pending_requests" .= Set.size (pendingDelegations state)]))
-  runExceptT (except sent >> ExceptT (reportProgress runtime next))
+reportProgress runtime previous = runExceptT (loop previous)
   where
+    rules = liveBackground (config runtime)
+    delay = threadDelay (backgroundPollMicros rules)
+    observe = (,,,) <$> getMonotonicTimeNSec <*> readTVarIO (lastTranscript runtime)
+      <*> readTVarIO (toolState runtime) <*> ((||) <$> progressSuppressed (media runtime) <*> mediaPaused (media runtime))
+    loop prior = lift (delay *> observe) >>= report prior
+    report prior (now, lastSpeech, state, hidden) = send *> lift (when spoken publish) *> loop next
+      where
+        pending = pendingDelegations state
+        suppressed = hidden || any (pendingControl state) (Map.elems (knownCalls state))
+        (next, messages) = progressStep rules now lastSpeech (not (Set.null pending)) suppressed prior
+        send = mapM_ (ExceptT . sendToolEvent runtime) messages
+        spoken = any ((== Just "session.commentary.append") . textField "type") messages
+        publish = observeEvent (media runtime) (object ["type" .= ("phone.background_progress" :: Text),
+          "pending_requests" .= Set.size pending])
     pendingControl state call = toolName call `elem` ["direct_call", "end_call"] && Map.notMember (toolCallId call) (outputs state)
 
 recoverHandoff :: Runtime -> Value -> IO (Result ())
-recoverHandoff runtime event = do
-  notices <- readTVarIO (noticeIds runtime)
-  let recover | recoverable notices event = recoverPending runtime
-              | otherwise = pure (Left (failure "live_provider_error"))
-  recover
+recoverHandoff runtime event = readTVarIO (noticeIds runtime) >>= recover
+  where
+    recover notices
+      | recoverable notices event = recoverPending runtime
+      | otherwise = pure (Left (failure "live_provider_error"))
 
 recoverPending :: Runtime -> IO (Result ())
-recoverPending runtime = do
-  pending <- atomically $ do
-    modifyTVar' (toolState runtime) (abandonUncommitted (maxToolCalls (liveToolLimits (config runtime))))
-    readTVar (noticePending runtime)
-  maybe (notifyRecovery runtime) (const (pure (Right ()))) pending
+recoverPending runtime = atomically abandon >>= maybe (notifyRecovery runtime) (const (pure (Right ())))
+  where
+    limit = maxToolCalls (liveToolLimits (config runtime))
+    abandon = modifyTVar' (toolState runtime) (abandonUncommitted limit) *> readTVar (noticePending runtime)
 
 notifyRecovery :: Runtime -> IO (Result ())
-notifyRecovery runtime = do
-  let rules = liveBackground (config runtime)
-  instructions <- nextToolCommand runtime (appendCommand "session.instructions.append" (backgroundRecoveryInstructions rules))
-  commentary <- nextToolCommand runtime (appendCommand "session.commentary.append" (backgroundRecoveryCommentary rules))
-  atomically $ do
-    let ids = foldr (\value rest -> maybe rest (: rest) (textField "event_id" value)) [] [instructions, commentary]
-    modifyTVar' (noticeIds runtime) (Set.union (Set.fromList ids))
-    writeTVar (noticePending runtime) (textField "event_id" commentary)
-  runExceptT (ExceptT (sendEvent runtime instructions) >> ExceptT (sendEvent runtime commentary))
+notifyRecovery runtime = ((,) <$> instructions <*> commentary) >>= send
+  where
+    rules = liveBackground (config runtime)
+    instructions = nextToolCommand runtime (appendCommand "session.instructions.append" (backgroundRecoveryInstructions rules))
+    commentary = nextToolCommand runtime (appendCommand "session.commentary.append" (backgroundRecoveryCommentary rules))
+    send (first, notice) = atomically register *> Effects.runAll (sendEvent runtime) commands
+      where
+        commands = [first, notice]
+        ident = textField "event_id"
+        ids = Set.fromList (mapMaybe ident commands)
+        register = modifyTVar' (noticeIds runtime) (Set.union ids) *> writeTVar (noticePending runtime) (ident notice)

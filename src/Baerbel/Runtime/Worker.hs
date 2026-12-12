@@ -19,24 +19,17 @@ import Control.Exception ( finally )
 data Work request response = Work request (TMVar (Result response)) | Stop
 
 withWorker :: (request -> IO (Result response)) -> ((request -> IO (Result response)) -> IO (Result a)) -> IO (Result a)
-withWorker operation action = do
-  queue <- newTQueueIO
-  withAsync (runWorker operation queue) $ \worker ->
-    action (submit queue) `finally` (atomically (writeTQueue queue Stop) >> wait worker)
+withWorker operation action = newTQueueIO >>= start
+  where
+    start queue = withAsync (runWorker operation queue) (use queue)
+    use queue worker = action (submit queue) `finally` (atomically (writeTQueue queue Stop) *> wait worker)
 
 submit :: TQueue (Work request response) -> request -> IO (Result response)
-submit queue request = do
-  result <- atomically $ do
-    response <- newEmptyTMVar
-    writeTQueue queue (Work request response)
-    pure response
-  atomically (readTMVar result)
+submit queue request = atomically (newEmptyTMVar >>= enqueue) >>= atomically . readTMVar
+  where enqueue response = response <$ writeTQueue queue (Work request response)
 
 runWorker :: (request -> IO (Result response)) -> TQueue (Work request response) -> IO ()
 runWorker operation queue = atomically (readTQueue queue) >>= process
   where
     process Stop = pure ()
-    process (Work request result) = do
-      response <- operation request
-      atomically (putTMVar result response)
-      runWorker operation queue
+    process (Work request result) = (operation request >>= atomically . putTMVar result) *> runWorker operation queue

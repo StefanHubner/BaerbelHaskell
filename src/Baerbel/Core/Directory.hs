@@ -9,7 +9,7 @@ import Baerbel.Core.Provider (firstOr, get, textParam)
 import Data.Aeson ( FromJSON(..), genericParseJSON )
 import Data.Char ( isAlpha, isAscii, isDigit )
 import Data.Map.Strict ( Map )
-import Data.Maybe ( fromMaybe, mapMaybe )
+import Data.Maybe ( fromMaybe, listToMaybe, mapMaybe )
 import Data.Text ( Text )
 import GHC.Generics ( Generic )
 import qualified Data.Map.Strict as Map
@@ -51,7 +51,7 @@ indexPerson :: DirectoryRules -> Int -> Index -> (Int, Person) -> Index
 indexPerson rules page previous (offset, person) = foldl' insert previous numbers
   where
   identity = fromMaybe (Text.pack (show page) <> ":" <> Text.pack (show offset)) (personResourceName person)
-  firstName = firstOr Nothing (maybe [] (map Just) (personNames person))
+  firstName = personNames person >>= listToMaybe
   label = firstName >>= chooseName rules
   numbers = mapMaybe canonicalNumber (take (directoryPhoneCount rules) (fromMaybe [] (personPhoneNumbers person)))
   insert index number = Map.alter choose number index

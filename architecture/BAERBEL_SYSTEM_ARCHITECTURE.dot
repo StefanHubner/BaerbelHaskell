@@ -1,32 +1,81 @@
 digraph Baerbel {
-  graph [layout=neato, overlap=true, splines=polyline, bgcolor="#ffffff", pad="0.35", outputorder=edgesfirst];
-  node [shape=box, style="rounded,filled", fontname="DejaVu Sans", fontsize=15, margin="0.18,0.15", color="#728397", fillcolor="#eef4fa", penwidth=1.4];
-  edge [fontname="DejaVu Sans", fontsize=12, color="#586f86", arrowsize=0.8];
-  title [shape=plain, style="", label="BÄRBEL · HASKELL IMPLEMENTATION", fontsize=26, pos="900,1030!"];
-  status [shape=plain, style="", label="Haskell active · live-only speech · gpt-6.2-sol / low / priority\nSeparate SIP accounts active · Bristol owner call verified\nEarlier owner Gmail + known-caller ringing verified · forwarded caller ended before answer", fontsize=15, pos="900,965!"];
-  phones [label="Owner / public callers\nShared Standard number · dedicated Pro number\nSIP providers and optional home handset", pos="900,870!", width=4.7];
-  pbx [label="Existing Asterisk\nSite YAML · templates · SQLite SIP accounts\nNative dialplan and media bridge\nAudioSocket · AMI · FastAGI", pos="900,750!", width=5.9, fillcolor="#eaf2ed", color="#618d73"];
-  owner [label="Owner ingress :9092\nAccount selected from Asterisk channel\nExisting Gmail keypad PIN gate", pos="420,570!", width=5.2, fillcolor="#f1eaf8", color="#9674b2"];
-  public [label="Public ingress :9093\nDedicated Pro route in account mode\nScreen / decline / take message only", pos="1380,570!", width=5.2, fillcolor="#fff1e5", color="#b98b65"];
-  shell [label="Imperative Shell · Baerbel.Runtime.*\nEffects, capabilities and resource lifetimes\nHTTP / WebSocket / AMI · audio / files / SQLite\nWorkers stop → Live close/ack → final log", pos="900,340!", width=6.5, height=1.35, fillcolor="#eaf2ed", color="#618d73", penwidth=2.0];
-  core [label="Functional Core · Baerbel.Core.*\nImmutable values, parsing and decisions\nPhone validation · routes · transitions\nRequests · results · no IO", pos="1650,340!", width=5.6, height=1.35, fillcolor="#ffffff", color="#527fa5", penwidth=2.0];
-  speech [label="Live WebSocket speech\nDelegated backend: gpt-6.2-sol\nlow reasoning · priority", pos="180,340!", width=3.6];
-  providers [label="Owner tools and caller lookup\nGmail · Calendar · Contacts\nMaps · Windguru · per-account profile", pos="420,100!", width=5.2];
-  notifications [label="Fixed-recipient notifications\nSMS and emailed note transcripts\nAccepted delivery survives hangup", pos="1380,100!", width=5.2, fillcolor="#fff1e5"];
-  state [label="Private SQLite user database\nUsers and SIP accounts · Google grants\nMemory · delivery receipts · PBX event cursors", pos="900,-120!", width=6.7, fillcolor="#f3f4f6"];
-  config [label="Private global.yaml\nShared rules and credentials\nReference: phone-numbers.json", pos="1830,570!", width=3.8, fillcolor="#f3f4f6"];
-  permissions [shape=plain, style="", label="Owner ingress retains the Asterisk trust boundary; public input never grants owner tools\nReserve before side effects; preserve uncertain outcomes without automatic replay", fontsize=14, pos="900,-235!"];
-  legend [shape=plain, style="", label="Solid arrows: call / data flow · dashed arrow: module imports (Runtime → Core only)", fontsize=14, pos="900,-290!"];
-  phones -> pbx [label="calls"];
-  pbx -> owner [label="authorized owner leg"];
-  pbx -> public [label="untrusted caller leg"];
-  pbx -> shell [label="FastAGI :4573\nphone lookup / handset routing"];
-  owner -> shell;
-  public -> shell;
-  shell -> core [style=dashed, label="imports", color="#527fa5", penwidth=1.8];
-  shell -> speech [dir=both, label="audio / events"];
-  shell -> providers [dir=both, label="scoped capabilities"];
-  shell -> notifications [label="fixed-recipient delivery"];
-  shell -> state [dir=both, label="state / receipts"];
-  config -> shell [label="load and validate"];
+  graph [layout=neato, overlap=true, splines=line, bgcolor="#FAFBFC", pad=0.35, outputorder=edgesfirst];
+  node [shape=box, style="rounded,filled", fontname="DejaVu Sans", fontsize=14, fontcolor="#182F45",
+        color="#A3B5C5", fillcolor="white", penwidth=1.2, width=4.92, height=1.28, margin="0.15,0.10"];
+  edge [color="#587188", penwidth=1.55, arrowsize=0.78];
+
+  title [shape=plain, style="", pos="770,1156!", label=<<FONT POINT-SIZE="30"><B>Bärbel  ·  Functions and data flow</B></FONT>>];
+  server [shape=plain, style="", pos="575,1110!", URL="../src/Baerbel/Runtime/Application.hs",
+          label="phone-assistant.service   /   runAccounts", fontcolor="#3B638E", fontsize=16];
+  web [shape=plain, style="", pos="1355,1110!", URL="../src/Baerbel/Runtime/Portal.hs",
+       label="baerbel-portal.service   /   runPortal", fontcolor="#70559E", fontsize=16];
+
+  // The telephone service and its two distinct permission scopes.
+  pbx [pos="380,1018!", width=10.34, color="#3B638E", fillcolor="#E9F1FB", URL="../src/Baerbel/Runtime/Accounts.hs",
+       label=<<FONT POINT-SIZE="18"><B>Asterisk  ·  SIP and live audio</B></FONT><BR/>asteriskconfig installs SIP routes from site settings and the PostgreSQL roster.<BR/>FastAGI 4573 checks owner access. AMI matches call IDs to channels.<BR/><FONT FACE="DejaVu Sans Mono">accountIngress  ·  identifyCaller  ·  findAccount</FONT>>];
+  owner [pos="185,876!", color="#638CB6", fillcolor="#F1F6FD", URL="../src/Baerbel/Runtime/Application.hs",
+         label=<<B>OWNER   /   AudioSocket 9092</B><BR/>Load current settings and services<BR/><FONT FACE="DejaVu Sans Mono">accountCallHandler<BR/>currentAccount  ·  withServices</FONT>>];
+  public [pos="575,876!", color="#C88660", fillcolor="#FFF4EB", URL="../src/Baerbel/Runtime/IncomingSession.hs",
+          label=<<B>PUBLIC   /   AudioSocket 9093</B><BR/>Dialplan selects the Pro account<BR/><FONT FACE="DejaVu Sans Mono">incomingSession<BR/>workflow  ·  lookupKnown</FONT>>];
+  live [pos="185,734!", color="#638CB6", URL="../src/Baerbel/Runtime/Session.hs",
+        label=<<B>Owner conversation</B><BR/>OpenAI Live and delegated tools<BR/><FONT FACE="DejaVu Sans Mono">ownerSession  ·  runLiveSession</FONT><BR/>Enterprise Gmail tools require a PIN>];
+  screen [pos="575,734!", color="#C88660", URL="../src/Baerbel/Runtime/IncomingSession.hs",
+          label=<<B>Screening and handoff</B><BR/>Forward, decline or take a message<BR/><FONT FACE="DejaVu Sans Mono">forwardKnown  ·  screenUnknown<BR/>submitDecision</FONT>>];
+  notes [pos="185,592!", color="#638CB6", URL="../src/Baerbel/Runtime/Mail.hs",
+         label=<<B>Dictated notes</B><BR/>Summary and .txt transcript via SES<BR/><FONT FACE="DejaVu Sans Mono">sendNote  ·  submitAccountMail</FONT>>];
+  sms [pos="575,592!", color="#C88660", URL="../src/Baerbel/Runtime/SMS.hs",
+       label=<<B>Owner notifications</B><BR/>Reserve delivery for the registered mobile<BR/><FONT FACE="DejaVu Sans Mono">accountSMS  ·  reserveText</FONT>>];
+
+  // Email and spoken errands converge before destination and language selection.
+  tasks [pos="965,1018!", color="#197969", fillcolor="#E3F4EF", URL="../src/Baerbel/Runtime/MailTasks.hs",
+         label=<<FONT POINT-SIZE="18"><B>Email and phone tasks</B></FONT><BR/>SES inbox or an owner delegation<BR/><FONT FACE="DejaVu Sans Mono">emailCommand  ·  phoneCommand</FONT>>];
+  task [pos="965,876!", color="#469383", fillcolor="#EFF9F6", URL="../src/Baerbel/Runtime/MailTasks.hs",
+        label=<<B>TASK   /   Shared execution</B><BR/>Resolve a contact or validate the number<BR/><FONT FACE="DejaVu Sans Mono">runTask  ·  runMailTurn<BR/>destination</FONT>>];
+  policy [pos="965,734!", color="#469383", URL="../src/Baerbel/Core/Call.hs",
+          label=<<B>Errand policy and language</B><BR/>Pro abroad · signup countries · 10 min<BR/>Requested language, then prefix or default<BR/><FONT FACE="DejaVu Sans Mono">forErrand  ·  forParty</FONT>>];
+  outbound [pos="965,592!", color="#469383", URL="../src/Baerbel/Runtime/OutboundCall.hs",
+            label=<<B>Outbound call and report</B><BR/>AMI originates, audio returns on 9092<BR/><FONT FACE="DejaVu Sans Mono">placeOutboundCall  ·  claimOutbound</FONT><BR/>Report by SES or a call to the owner>];
+
+  // Customer actions, verified provider events and the daily reconciliation share one transition.
+  portal [pos="1355,1018!", color="#70559E", fillcolor="#EFEAF9", URL="../src/Baerbel/Runtime/Portal.hs",
+          label=<<FONT POINT-SIZE="18"><B>Web portal  ·  HTTP 8080</B></FONT><BR/>Browser session or signed webhook<BR/><FONT FACE="DejaVu Sans Mono">application  ·  route</FONT>>];
+  payment [pos="1355,876!", color="#9277B9", fillcolor="#F7F3FC", URL="../src/Baerbel/Runtime/Portal/Payments.hs",
+           label=<<B>SUBSCRIPTION   /   Revolut</B><BR/>Checkout, cancellation or provider update<BR/><FONT FACE="DejaVu Sans Mono">startCheckout  ·  cancelSubscription<BR/>settleSubscription</FONT>>];
+  billing [pos="1355,734!", color="#9277B9", URL="../src/Baerbel/Core/Portal/Revolut.hs",
+           label=<<B>Paid access</B><BR/>Read the current cycle and payment result<BR/><FONT FACE="DejaVu Sans Mono">cycleRequest  ·  paidUntil</FONT><BR/>Immediate deletion uses <FONT FACE="DejaVu Sans Mono">closeAccount</FONT>>];
+  confirm [pos="1355,592!", color="#9277B9", URL="../src/Baerbel/Runtime/Store/Portal.hs",
+           label=<<B>One subscription transition</B><BR/>Activate, schedule an end or restore access<BR/><FONT FACE="DejaVu Sans Mono">confirmSubscription<BR/>scheduleEnd  ·  restoreService</FONT>>];
+  expiry [pos="1355,450!", color="#9277B9", URL="../src/Baerbel/Runtime/Store/Portal.hs",
+          label=<<B>Service expiry</B><BR/>Daily reconciliation and local cutoffs<BR/><FONT FACE="DejaVu Sans Mono">billingWorker  ·  expireServices</FONT><BR/>Sign-in and deletion remain available>];
+
+  // All three call roles feed one trace writer. The admin view reads that same store.
+  trace [pos="575,450!", width=15.76, fillcolor="#EAF1F6", color="#557B98", URL="../src/Baerbel/Runtime/Trace.hs",
+         label=<<FONT POINT-SIZE="17"><B>One transcript path for owner, screened and task calls</B></FONT><BR/><FONT FACE="DejaVu Sans Mono">observeCall  →  projectSpeech  →  withTrace  →  saveTrace</FONT><BR/>Dialogue events carry the account and call ID. Audio stays in the live session.>];
+  database [pos="575,308!", width=15.76, color="#274760", fillcolor="#193651", fontcolor="white", URL="../config/schema.sql",
+            label=<<FONT POINT-SIZE="18"><B>PostgreSQL</B></FONT>    ·    <FONT FACE="DejaVu Sans Mono">withDatabase  ·  transact  ·  serviceActive</FONT><BR/>Accounts and SIP lines   /   Mailboxes and receipts   /   Subscription deadlines   /   Usage and call traces<BR/>The phone service and portal share the same database. Expiry retains the account and its settings.>];
+  admin [pos="1355,308!", color="#9277B9", fillcolor="#F7F3FC", URL="../src/Baerbel/Runtime/Store/Trace.hs",
+         label=<<B>Admin console</B><BR/>Select a call to read its transcript<BR/><FONT FACE="DejaVu Sans Mono">transcriptCalls  ·  callTranscript</FONT><BR/>Usage and paginated logs>];
+
+  // The final row describes module dependencies, independently of the flows above.
+  runtime [pos="310,151!", width=8.4, height=1.04, URL="../src/Baerbel/Runtime/Application.hs",
+           label=<<B>Baerbel.Runtime  ·  Effects and resources</B><BR/>Sockets, providers, clocks, database transactions and worker lifetimes>];
+  core [pos="1230,151!", width=8.4, height=1.04, URL="../src/Baerbel/Core/Call.hs",
+        label=<<B>Baerbel.Core  ·  Pure decisions</B><BR/>Permissions, routes, language, state transitions and request construction>];
+  dependency [shape=plain, style="", pos="770,175!", label="IMPORTS", fontcolor="#50687F", fontsize=12];
+  legend [shape=plain, style="", pos="770,64!", label="Solid arrows show selected paths for calls and data. The dashed arrow shows the permitted import direction. Open the SVG in the checkout to follow source links.", fontcolor="#476079", fontsize=14];
+
+  pbx -> owner:n [color="#638CB6"];
+  pbx -> public:n [color="#C88660"];
+  owner -> live -> notes [color="#638CB6"];
+  public -> screen -> sms [color="#C88660"];
+  tasks -> task -> policy -> outbound [color="#469383"];
+  portal -> payment -> billing -> confirm -> expiry [color="#9277B9"];
+  // Route dialogue beside the optional delivery branches.
+  live:w -> trace:n [color="#638CB6", pos="e,27,496 8,734 -9,734 -10,728 -10,710 -10,638 -10,596 -10,552 -10,529 27,533 27,505"];
+  screen:e -> trace:n [color="#C88660", pos="e,770,496 752,734 768,734 770,730 770,710 770,639 770,575 770,505"];
+  outbound:s -> trace:n [color="#469383", pos="e,965,496 965,546 965,531 965,521 965,505"];
+  trace:s -> database:n;
+  database:e -> admin:w;
+  expiry:sw -> database:ne [color="#9277B9", pos="e,1134,354 1185,406 1162,383 1161,381 1140,360"];
+  runtime:e -> core:w [style=dashed, penwidth=2, color="#50687F"];
 }

@@ -24,13 +24,11 @@ withDatabase :: Text -> FilePath -> (Database -> IO (Result a)) -> IO (Result a)
 withDatabase info schema action = bracket (newPool config) destroyAllResources start
   where
     config = defaultPoolConfig connect close idleSeconds poolSize
-    connect = do
-      connection <- connectPostgreSQL (Text.encodeUtf8 info)
-      _ <- execute_ connection "SET TIME ZONE 'UTC'; SET client_min_messages = warning"
-      pure connection
-    start pool = do
-      applied <- transact "database_unavailable" (Database pool) (liftIOWithHandle apply)
-      either (pure . Left) (const (action (Database pool))) applied
+    connect = connectPostgreSQL (Text.encodeUtf8 info) >>= initialize
+    initialize connection = connection <$ execute_ connection "SET TIME ZONE 'UTC'; SET client_min_messages = warning"
+    start pool = transact "database_unavailable" db (liftIOWithHandle apply) >>= either (pure . Left) (const (action db))
+      where db = Database pool
+
     apply connection = Bytes.readFile schema >>= execute_ connection . Query
     idleSeconds = 60
     poolSize = 8

@@ -12,7 +12,7 @@ import Baerbel.Core.ProviderConfig ( WindguruRules(..) )
 import Baerbel.Core.TimeFormat ( isoUtc, isoZoned )
 import Control.Applicative ( empty, (<|>) )
 import Data.Aeson hiding (Result, pairs)
-import Data.Aeson.Types ( Parser, parseMaybe )
+import Data.Aeson.Types ( Parser )
 import Data.Char ( isDigit )
 import Data.Either ( rights )
 import Data.List ( nub, nubBy )
@@ -33,7 +33,6 @@ import Data.Time
 import Data.Time.Clock.POSIX ( posixSecondsToUTCTime )
 import GHC.Generics ( Generic )
 import Text.Read ( readMaybe )
-import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
@@ -79,22 +78,16 @@ data ForecastData = ForecastData
 instance FromJSON ForecastData where parseJSON = withObject "Forecast" parseForecast
 
 parseForecast :: Object -> Parser ForecastData
-parseForecast payload = do
-  stamp <- payload .: "initstamp"
-  hours <- payload .: "hours"
-  name <- payload .:? "model_name" .!= ""
-  longName <- payload .:? "model_longname" .!= ""
-  let title
-        | Text.null name = longName
-        | otherwise = name
-      arrays = Map.fromList [(Key.toText key, value) | (key, value) <- KeyMap.toList payload]
-  pure (ForecastData stamp hours title arrays)
-
-newtype Reading = Reading {readingValue :: Maybe Double}
-instance FromJSON Reading where
-  parseJSON Null = pure (Reading Nothing)
-  parseJSON (String "") = pure (Reading Nothing)
-  parseJSON value = Reading . Just <$> parseJSON value
+parseForecast payload = build <$> stamp <*> hours <*> name <*> longName
+  where
+    stamp = payload .: "initstamp"
+    hours = payload .: "hours"
+    name = payload .:? "model_name" .!= ""
+    longName = payload .:? "model_longname" .!= ""
+    fields = KeyMap.toMapText payload
+    build timestamp offsets short long = ForecastData timestamp offsets title fields
+      where title | Text.null short = long
+                  | otherwise = short
 
 data RawForecast = RawForecast {rawForecastIdSpot :: Numeric, rawForecastIdModel :: Numeric, rawForecastFcst :: Maybe Value} deriving (Generic)
 instance FromJSON RawForecast where parseJSON = genericParseJSON (jsonOptions 11)
@@ -194,19 +187,18 @@ parseStart rules value
 parseWindow :: WindguruRules -> Int -> Maybe Text -> Result Window
 parseWindow rules hours supplied
   | hours < 1 || hours > windguruMaximumPoints rules = Left (failure "windguru_invalid_arguments")
-  | otherwise = do
-    start <- traverse (parseStart rules) supplied
-    Right (Window start hours)
+  | otherwise = (`Window` hours) <$> traverse (parseStart rules) supplied
 
 forecast :: WindguruRules -> LocalZone -> UTCTime -> RawSpot -> Int -> UTCTime -> Int -> RawForecast -> Result Forecast
-forecast rules local now raw model start hours response = do
-  dataValue <- case rawForecastFcst response of
-    Just value@(Object _) -> decodeValue "windguru_invalid_response" value
-    _ -> Left (failure "windguru_forecast_unavailable")
-  let selectedFields = Map.filterWithKey (\key value -> key `elem` fieldNames && value /= Null) (forecastFields dataValue)
-      fieldNames = map (\(name, _, _, _) -> name) (windguruFields rules)
-  arrays <- traverse (decodeValue "windguru_invalid_response") selectedFields
-  normalizeForecast rules local now raw model start hours response dataValue arrays
+forecast rules local now raw model start hours response = case rawForecastFcst response of
+  Just value@(Object _) -> decodeValue invalid value >>= normalize
+  _ -> Left (failure "windguru_forecast_unavailable")
+  where
+    invalid = "windguru_invalid_response"
+    names = [name | (name, _, _, _) <- windguruFields rules]
+    selected key field = key `elem` names && field /= Null
+    normalize payload = traverse (decodeValue invalid) fields >>= normalizeForecast rules local now raw model start hours response payload
+      where fields = Map.filterWithKey selected (forecastFields payload)
 
 validateForecastData :: WindguruRules -> UTCTime -> Int -> Int -> RawForecast -> ForecastData -> Map Text [Value] -> Result ()
 validateForecastData rules now expectedSpot model response dataValue arrays
@@ -225,18 +217,20 @@ validateForecastData rules now expectedSpot model response dataValue arrays
     sourceHours = forecastHours dataValue
 
 normalizeForecast :: WindguruRules -> LocalZone -> UTCTime -> RawSpot -> Int -> UTCTime -> Int -> RawForecast -> ForecastData -> Map Text [Value] -> Result Forecast
-normalizeForecast rules local now raw model start hours response dataValue arrays = do
-  validateForecastData rules now (spotSpotId identity) model response dataValue arrays
-  points <- traverse (forecastPoint rules local (spotTimezone identity) initialized arrays) selected
-  let age :: Double
-      age = max 0 (realToFrac (diffUTCTime now initialized) / 3600)
-      availableFirst = at (firstOr 0 sourceHours)
-      availableLast = at (foldl (\_ value -> value) 0 sourceHours)
-      tide = Tide False Nothing (windguruTideReason rules)
-  Right (Forecast "ok" "windguru_public_forecast" identity model (clean (windguruModelChars rules) (forecastModelName dataValue)) (iso now) (iso initialized)
-    (fromIntegral (round (age * 100) :: Int) / 100) (age > 24) (iso start) (iso finish) (iso availableFirst) (iso availableLast) points (length points) truncated
-    (availability points) units conventions (sun rules raw) tide True)
+normalizeForecast rules local now raw model start hours response dataValue arrays = valid *> (build <$> points)
   where
+    valid = validateForecastData rules now (spotSpotId identity) model response dataValue arrays
+    points = traverse (forecastPoint rules local (spotTimezone identity) initialized arrays) selected
+    age :: Double
+    age = max 0 (realToFrac (diffUTCTime now initialized) / 3600)
+    availableFirst = at (firstOr 0 sourceHours)
+    availableLast = at (foldl (\_ value -> value) 0 sourceHours)
+    tide = Tide False Nothing (windguruTideReason rules)
+    title = clean (windguruModelChars rules) (forecastModelName dataValue)
+    build readings = Forecast "ok" "windguru_public_forecast" identity model title (iso now) (iso initialized)
+      (fromIntegral (round (age * 100) :: Int) / 100) (age > 24) (iso start) (iso finish) (iso availableFirst) (iso availableLast)
+      readings (length readings) truncated (availability readings) units conventions (sun rules raw) tide True
+
     identity = spot rules raw
     initialized = posixSecondsToUTCTime (realToFrac (forecastInitstamp dataValue))
     sourceHours = forecastHours dataValue
@@ -249,14 +243,13 @@ normalizeForecast rules local now raw model start hours response dataValue array
     conventions = Map.fromList [("wind", windguruWindDirectionConvention rules), ("waves", windguruWaveDirectionConvention rules)]
 
 forecastPoint :: WindguruRules -> LocalZone -> Maybe Text -> UTCTime -> Map Text [Value] -> (Int, Double) -> Result ForecastPoint
-forecastPoint rules local zone initialized arrays (index, hour) = do
-  values <- traverse (fieldValue index) (windguruFields rules)
-  let numeric = Map.fromListWith prefer (catMaybes values)
-      instant = addUTCTime (realToFrac (hour * 3600)) initialized
-      localTime = zone >>= either (const Nothing) (Just . isoZoned) . (`local` instant)
-      timestamp = TimePoint (iso instant) localTime
-  Right (ForecastPoint timestamp numeric)
+forecastPoint rules local zone initialized arrays (index, hour) = build <$> traverse (fieldValue index) (windguruFields rules)
   where
+    build = ForecastPoint timestamp . Map.fromListWith prefer . catMaybes
+    instant = addUTCTime (realToFrac (hour * 3600)) initialized
+    localTime = zone >>= either (const Nothing) (Just . isoZoned) . (`local` instant)
+    timestamp = TimePoint (iso instant) localTime
+
     prefer later Nothing = later
     prefer _ earlier = earlier
     fieldValue offset (source, target, lower, upper) = case Map.lookup source arrays of
@@ -268,12 +261,12 @@ availability [] = "no_points_in_requested_window"
 availability _ = "available"
 
 readingNumber :: Double -> Double -> Value -> Result (Maybe Double)
-readingNumber lower upper raw = do
-  reading <- decodeValue "windguru_invalid_response" raw
-  case readingValue reading of
-    Nothing -> Right Nothing
-    Just value | value >= lower && value <= upper -> Right (Just value)
-    _ -> Left (failure "windguru_invalid_response")
+readingNumber _ _ Null = Right Nothing
+readingNumber _ _ (String "") = Right Nothing
+readingNumber lower upper (Number raw)
+  | value >= lower && value <= upper = Right (Just value)
+  where value = toRealFloat raw
+readingNumber _ _ _ = Left (failure "windguru_invalid_response")
 
 data Received a = Received {receivedValue :: a, receivedAt :: UTCTime}
 decodeReceived :: FromJSON a => Text -> Received Value -> Result (Received a)
@@ -287,12 +280,11 @@ request rules query params = (get (windguruHttp rules) (windguruApiUrl rules) qu
     headers = [("Accept", "application/json"), ("Referer", Text.encodeUtf8 referer), ("User-Agent", Text.encodeUtf8 (windguruUserAgent rules))]
 
 getSpot :: WindguruRules -> Int -> Received Metadata -> Result (Received RawSpot)
-getSpot rules ident received = do
-  let key = Text.pack (show ident)
-  payload <- orFailure "windguru_spot_not_found" (Map.lookup key (metaSpots (receivedValue received)))
-  raw <- decodeValue "windguru_invalid_response" payload
-  value <- validateSpot rules ident raw
-  Right (Received value (receivedAt received))
+getSpot rules ident received = (`Received` receivedAt received) <$> checked
+  where
+    key = Text.pack (show ident)
+    payload = Map.lookup key (metaSpots (receivedValue received))
+    checked = orFailure "windguru_spot_not_found" payload >>= decodeValue "windguru_invalid_response" >>= validateSpot rules ident
 
 search :: WindguruRules -> SearchArgs -> Received SearchResponse -> Result SearchResult
 search rules args received
@@ -325,7 +317,10 @@ metadata rules local catalog received = SpotResult "ok" "windguru_public_spot" (
     value = withZone local now (receivedValue received)
     models = map (modelInfo rules catalog . round . numericValue) (rawModels value)
     problem = either (Just . failureCode) (const Nothing) catalog
-    tide = Tide False (Just (fromMaybe False (rawTide value >>= parseMaybe (withObject "tide" (pure . not . KeyMap.null))))) (windguruMetadataTideReason rules)
+    tide = Tide False (Just harmonic) (windguruMetadataTideReason rules)
+    harmonic = case rawTide value of
+      Just (Object fields) -> not (KeyMap.null fields)
+      _ -> False
 
 modelInfo :: WindguruRules -> Result (Received (Map Text RawModel)) -> Int -> Model
 modelInfo rules catalog ident = Model ident name kind virtual resolution
@@ -377,12 +372,10 @@ instance ToJSON FailedForecast where toJSON = genericToJSON (jsonOptions 6)
 
 type SelectedPair = (RawSpot, Int)
 
--- Each saved spot with every set model it offers, in the saved order, and whether the pair limit cut the list.
-spotPairs :: WindguruRules -> [RawSpot] -> ([SelectedPair], Bool)
-spotPairs rules spots = (take limit pairs, length pairs > limit)
+-- All eligible pairs in saved-spot and configured-model order.
+spotPairs :: WindguruRules -> [RawSpot] -> [SelectedPair]
+spotPairs rules spots = [(raw, model) | raw <- spots, model <- windguruSetModels rules, model `elem` offered raw]
   where
-    limit = windguruMaximumSetPairs rules
-    pairs = [(raw, model) | raw <- spots, model <- windguruSetModels rules, model `elem` offered raw]
     offered raw = map (round . numericValue) (rawModels raw)
 
 columnar :: WindguruRules -> Int -> Forecast -> Columns
@@ -410,21 +403,22 @@ columnar rules count value = Columns "ok" (outSpot value) (outModelIdForecast va
       [] -> Nothing
       names -> Just names
 
-compactForecasts :: WindguruRules -> [Either FailedForecast Forecast] -> Result Comparison
-compactForecasts rules results
+compactForecasts :: WindguruRules -> Int -> [Either FailedForecast Forecast] -> Result Comparison
+compactForecasts rules inputCount entries
   | size complete <= budget = Right complete
   | size emptyRows > budget = Left (failure "windguru_comparison_budget_too_small")
   | otherwise = Right (searchBudget 0 (windguruMaximumPoints rules) emptyRows)
   where
     budget = windguruComparisonBytes rules
-    entries = take (windguruMaximumSetPairs rules) results
+    returned = length entries
+    omitted = inputCount - returned
     successful = rights entries
     first = listToMaybe successful
     render cap = Comparison "ok" "windguru_public_forecast_comparison" (outUnits <$> first)
       (outDirectionConventions <$> first) (outTidePredictions <$> first) (outRequestedStart <$> first)
       (outRequestedEndExclusive <$> first) (map (either toJSON (toJSON . columnar rules cap)) entries)
-      (length results) (length entries) (length results - length entries) (length entries - length successful)
-      (length results > length entries || any (\value -> outTruncated value || length (outPoints value) > cap) successful)
+      inputCount returned omitted (returned - length successful)
+      (omitted > 0 || any (\value -> outTruncated value || length (outPoints value) > cap) successful)
       (windguruDetailHint rules) True
     complete = render (windguruMaximumPoints rules)
     emptyRows = render 0
@@ -438,9 +432,10 @@ compactForecasts rules results
         candidate = render middle
 
 normalizeReceived :: WindguruRules -> LocalZone -> UTCTime -> RawSpot -> Int -> UTCTime -> Int -> Received RawForecast -> Result Forecast
-normalizeReceived rules local now raw model start hours received = do
-  value <- forecast rules local now (withZone local now raw) model start hours (receivedValue received)
-  Right value {outRetrievedAt = iso (receivedAt received)}
+normalizeReceived rules local now raw model start hours received = retrieved <$> forecast rules local now zoned model start hours (receivedValue received)
+  where
+    zoned = withZone local now raw
+    retrieved value = value {outRetrievedAt = iso (receivedAt received)}
 
 newtype Deadline = Deadline Double
 
@@ -466,17 +461,18 @@ failedForecast :: WindguruRules -> RawSpot -> Int -> Text -> FailedForecast
 failedForecast rules raw model code = FailedForecast "error" code model (spotSpotId identity) identity
   where identity = spot rules raw
 
-finishSet :: WindguruRules -> UTCTime -> Int -> Bool -> Bool -> [Either FailedForecast Forecast] -> Result Value
-finishSet rules start hours capped ended results = do
-  compact <- compactForecasts rules results
-  let failures = length [() | Left _ <- results]
-      successes = length results - failures
-      cut = compareTruncated compact || capped
-      finish = addUTCTime (fromIntegral hours * 3600) start
-      updated = compact {compareSource = "windguru_saved_spots", compareRequestedStart = Just (iso start), compareRequestedEndExclusive = Just (iso finish), compareTruncated = cut}
-      extra = SetExtra successes failures (failures > 0 || cut) ended
-      output = combine [toJSON updated, toJSON extra]
-  setBudget rules output
+finishSet :: WindguruRules -> UTCTime -> Int -> Int -> [(Bool, Either FailedForecast Forecast)] -> Result Value
+finishSet rules start hours inputCount results = compactForecasts rules inputCount forecasts >>= setBudget rules . summarize
+  where
+    forecasts = map snd results
+    ended = any fst results
+    finish = addUTCTime (fromIntegral hours * 3600) start
+    summarize compact = combine [toJSON updated, toJSON extra]
+      where
+        updated = compact {compareSource = "windguru_saved_spots", compareRequestedStart = Just (iso start), compareRequestedEndExclusive = Just (iso finish)}
+        failures = compareFailedForecastCount compact
+        successes = compareForecastCount compact - failures
+        extra = SetExtra successes failures (failures > 0 || compareTruncated compact) ended
 
 setBudget :: WindguruRules -> Value -> Result Value
 setBudget rules output

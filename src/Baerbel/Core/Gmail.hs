@@ -3,6 +3,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Baerbel.Core.Gmail where
 
+import qualified Data.Bifunctor as Bifunctor
 import Baerbel.Core.Error (failure, Failure(..), orFailure, Result)
 import Baerbel.Core.GoogleValidation
     ( address, identifier, textValue )
@@ -158,15 +159,14 @@ extractAddress source = Text.strip selected
              | otherwise = fst (Text.breakOn ">" angle)
 
 summary :: GmailRules -> Message -> SummaryHeaders -> Result Summary
-summary rules message (SummaryHeaders sender recipient subject date replyHeaders) = do
-  ident <- identifier (messageId message)
-  thread <- identifier (messageThreadId message)
-  fromValue <- Text.take (gmailSenderChars rules) <$> sender
-  toValue <- Text.take (gmailRecipientChars rules) <$> recipient
-  subjectValue <- Text.take (gmailSubjectChars rules) <$> subject
-  dateValue <- Text.take (gmailDateChars rules) <$> date
-  Right (Summary ident thread fromValue toValue subjectValue dateValue snippet unread reply problem)
+summary rules message (SummaryHeaders sender recipient subject date replyHeaders) =
+  build <$> identifier (messageId message) <*> identifier (messageThreadId message)
+        <*> clipped gmailSenderChars sender <*> clipped gmailRecipientChars recipient
+        <*> clipped gmailSubjectChars subject <*> clipped gmailDateChars date
   where
+    clipped limit = fmap (Text.take (limit rules))
+    build ident thread fromValue toValue title stamp =
+      Summary ident thread fromValue toValue title stamp snippet unread reply problem
     outcome = replyAddress replyHeaders
     reply = either (const Nothing) Just outcome
     problem = either (Just . failureCode) (const Nothing) outcome
@@ -223,14 +223,14 @@ partContent :: Int -> Part -> Result Text -> Result BodyContent
 partContent remaining part decodedHeader
   | mime `notElem` ["text/plain", "text/html"] = Right (EmptyContent False)
   | Text.null encoded = Right (EmptyContent external)
-  | otherwise = do
-      contentType <- decodedHeader
-      raw <- either (const (Left (failure "invalid_message_body"))) Right (URL64.decode padded)
-      let decoded = Bytes.take remaining raw
-          parameters = map (Text.strip . Text.toLower) (Text.splitOn ";" contentType)
-          charset = firstOr "utf-8" [Text.dropAround (== '"') (Text.drop 8 item) | item <- parameters, "charset=" `Text.isPrefixOf` item]
-      Right (EncodedContent charset decoded (Text.length encoded > cap))
+  | otherwise = build <$> decodedHeader <*> body
   where
+    body = Bifunctor.first (const (failure "invalid_message_body")) (URL64.decode padded)
+    build contentType raw = EncodedContent charset decoded (Text.length encoded > cap)
+      where
+        decoded = Bytes.take remaining raw
+        parameters = map (Text.strip . Text.toLower) (Text.splitOn ";" contentType)
+        charset = firstOr "utf-8" [Text.dropAround (== '"') (Text.drop 8 item) | item <- parameters, "charset=" `Text.isPrefixOf` item]
     mime = fromMaybe "" (partMimeType part)
     encoded = maybe "" (fromMaybe "" . contentData) (partBody part)
     external = maybe False (maybe False (not . Text.null) . contentAttachmentId) (partBody part)
@@ -271,9 +271,10 @@ searchPage args page = (page,) <$> traverse validateId ids
     validateId value = decodeValue "invalid_message_id" value >>= fmap MessageId . identifier . midId
 
 searchResult :: GmailRules -> Page -> [Summary] -> Result Value
-searchResult rules page items = do
-  token <- traverse (textValue (gmailPageTokenChars rules) True) (pageNextPageToken page)
-  Right (toJSON (SearchResult "ok" items (length items) (isJust token) token (gmailSearchScope rules) True))
+searchResult rules page items = render <$> traverse validate (pageNextPageToken page)
+  where
+    validate = textValue (gmailPageTokenChars rules) True
+    render token = toJSON (SearchResult "ok" items (length items) (isJust token) token (gmailSearchScope rules) True)
 
 internalDate :: Message -> Result Integer
 internalDate message = orFailure "gmail_invalid_response" (messageInternalDate message >>= readMaybe . Text.unpack)
@@ -290,14 +291,14 @@ threadResult rules ident total limited = toJSON output
     output = ThreadResult "ok" ident (reverse (map fst limited)) more truncated (gmailThreadScope rules) True
 
 threading :: GmailRules -> Message -> (Result Text, Result Text) -> Result (Text, [(Bytes.ByteString, Text)])
-threading rules message (parentValue, referenceValue) = do
-  parentId <- parentValue >>= checkParent
-  ids <- referenceValue >>= checkReferences . Text.words
-  thread <- identifier (messageThreadId message)
-  let recent = drop (max 0 (length ids - gmailReferenceCount rules)) ids
-      refs = Text.unwords (filter (/= parentId) recent <> [parentId])
-  Right (thread, [("In-Reply-To", parentId), ("References", refs)])
+threading rules message (parentValue, referenceValue) = headers <$> parent <*> references <*> identifier (messageThreadId message)
   where
+    parent = parentValue >>= checkParent
+    references = referenceValue >>= checkReferences . Text.words
+    headers parentId ids thread = (thread, [("In-Reply-To", parentId), ("References", refs)])
+      where
+        recent = drop (max 0 (length ids - gmailReferenceCount rules)) ids
+        refs = Text.unwords (filter (/= parentId) recent <> [parentId])
     checkParent ident
       | validMessageId ident && Text.length ident <= gmailThreadHeaderChars rules = Right ident
       | otherwise = Left (failure "reply_missing_or_invalid_message_id_header")

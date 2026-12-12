@@ -16,7 +16,7 @@ import Data.Aeson
 import Data.Char
     ( isDigit, isAsciiLower, GeneralCategory(..), generalCategory )
 import Data.Map.Strict ( Map )
-import Data.Maybe ( isNothing, isJust )
+import Data.Maybe ( fromMaybe, isNothing, isJust )
 import Data.Text ( Text )
 import Data.Time ( UTCTime, defaultTimeLocale, formatTime )
 import GHC.Generics ( Generic )
@@ -79,19 +79,13 @@ snapshot rules state key = combine [toJSON base, entry]
     entry = maybe (Object mempty) (\name -> toJSON (Entry name (Map.member name values) (Map.lookup name values))) key
 
 parseCommand :: ProfileRules -> Text -> Value -> Result Command
-parseCommand rules "profile_get" arguments = do
-  args <- decodeValue "profile_invalid_arguments" arguments
-  key <- traverse (validateKey rules) (getKey args)
-  Right (ReadProfile key)
-parseCommand rules "profile_set" arguments = do
-  args <- decodeValue "profile_invalid_arguments" arguments
-  key <- validateKey rules (setKey args)
-  value <- validatedValue rules (setValue args)
-  Right (WriteProfile key (Just value))
-parseCommand rules "profile_forget" arguments = do
-  args <- decodeValue "profile_invalid_arguments" arguments
-  key <- validateKey rules (forgetKey args)
-  Right (WriteProfile key Nothing)
+parseCommand rules "profile_get" arguments =
+  decodeValue "profile_invalid_arguments" arguments >>= fmap ReadProfile . traverse (validateKey rules) . getKey
+parseCommand rules "profile_set" arguments = decodeValue "profile_invalid_arguments" arguments >>= changeValueFor
+  where
+    changeValueFor args = WriteProfile <$> validateKey rules (setKey args) <*> (Just <$> validatedValue rules (setValue args))
+parseCommand rules "profile_forget" arguments =
+  decodeValue "profile_invalid_arguments" arguments >>= fmap (`WriteProfile` Nothing) . validateKey rules . forgetKey
 parseCommand _ _ _ = Left (failure "profile_unknown_tool")
 
 validatedValue :: ProfileRules -> Text -> Result Text
@@ -99,11 +93,11 @@ validatedValue rules value
   | validValue rules value = Right (Text.strip value)
   | otherwise = Left (failure "profile_invalid_value")
 
-transition :: ProfileRules -> UTCTime -> Command -> ProfileState -> Result (ProfileState, Value)
-transition rules _ (ReadProfile key) state = Right (state, snapshot rules state key)
+transition :: ProfileRules -> UTCTime -> Command -> ProfileState -> Result (Maybe ProfileState, Value)
+transition rules _ (ReadProfile key) state = Right (Nothing, snapshot rules state key)
 transition rules now (WriteProfile key value) state = change rules now state key value
 
-change :: ProfileRules -> UTCTime -> ProfileState -> Text -> Maybe Text -> Result (ProfileState, Value)
+change :: ProfileRules -> UTCTime -> ProfileState -> Text -> Maybe Text -> Result (Maybe ProfileState, Value)
 change rules now state key value
   | isJust value && not (Map.member key values) && Map.size values >= profileEntryLimit rules = Left (failure "profile_entry_limit_reached")
   | otherwise = Right (updated, result)
@@ -113,8 +107,8 @@ change rules now state key value
     timestamp = Text.pack (formatTime defaultTimeLocale "%FT%TZ" now)
     entries = maybe (Map.delete key values) (\item -> Map.insert key item values) value
     updated
-      | changed = state {profileValues = entries, profileUpdatedAt = Just timestamp}
-      | otherwise = state
+      | changed = Just state {profileValues = entries, profileUpdatedAt = Just timestamp}
+      | otherwise = Nothing
     operation = maybe "forget" (const "set") value
     detail = Change operation key value changed
-    result = combine [snapshot rules updated Nothing, toJSON detail]
+    result = combine [snapshot rules (fromMaybe state updated) Nothing, toJSON detail]

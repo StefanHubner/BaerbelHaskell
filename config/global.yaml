@@ -11,7 +11,7 @@ defaults:
   PHONE_ASSISTANT_DIRECT_CALLS: 'false'
   PHONE_ASSISTANT_AMI_USERNAME: phone-assistant
   PHONE_ASSISTANT_DIRECT_CALL_TIMEOUT: '30'
-  PHONE_ASSISTANT_TASK_CALLS: 'false'
+  PHONE_ASSISTANT_TASK_CALLS: none
   PHONE_ASSISTANT_CALLS_ABROAD: 'false'
   PHONE_ASSISTANT_NOTE_TAKER: 'false'
   PHONE_ASSISTANT_PUT_THROUGH: found  # found: only numbers she found in this call (Maps); any: also contacts and given numbers
@@ -45,20 +45,22 @@ rules:
       INCOMING_MESSAGES_ENABLED: 'false'
       INCOMING_SMS_ENABLED: 'false'
       # Tasks still run, but Bärbel only emails: no errand or report calls.
-      PHONE_ASSISTANT_TASK_CALLS: 'false'
+      PHONE_ASSISTANT_TASK_CALLS: none
       PHONE_ASSISTANT_DIRECT_CALLS: 'false'
       PHONE_ASSISTANT_CALLS_ABROAD: 'false'
     Pro:
       INCOMING_SCREENING_ENABLED: 'true'
       PHONE_ASSISTANT_DIRECT_CALLS: 'true'
-      PHONE_ASSISTANT_TASK_CALLS: 'true'
-      # Domestic only: the number's country matches the outgoing line's
+      # Errands abroad may call the signup countries in portal.countries.
+      PHONE_ASSISTANT_TASK_CALLS: signup
+      # Direct calls are domestic: the number's country matches the outgoing line's
       # (UK numbers on the UK line, Austrian numbers on the Austrian line).
       PHONE_ASSISTANT_CALLS_ABROAD: 'false'
       # Put through only to numbers she found in this call, e.g. a restaurant from Maps.
       PHONE_ASSISTANT_PUT_THROUGH: found
     # Applied on top of Pro for accounts in enterprise_accounts.
     Enterprise:
+      PHONE_ASSISTANT_TASK_CALLS: any
       PHONE_ASSISTANT_CALLS_ABROAD: 'true'
       PHONE_ASSISTANT_PUT_THROUGH: any
       # Added to a conference call, she listens silently and emails a summary afterwards.
@@ -181,7 +183,7 @@ rules:
     base_language: en
     # Starting language for conversations with other people, by number prefix
     # (longest wins): the caller's number for incoming calls, the destination for
-    # calls Bärbel places. Unknown or withheld numbers use the owner's default
+    # errands without a requested language. Unknown or withheld numbers use the owner's default
     # language, which also governs everything said to the owner.
     number_languages:
       "+43": de
@@ -398,10 +400,9 @@ rules:
     to: baerbel@wechselspiel.org
     usernames: [hello, hallo, servus, servas, griasdi, info, contact, support, help, abuse, postmaster, hostmaster,
       webmaster, security, privacy, legal, press, billing]
-  # How long one mailed or phoned task may take.
+  # Allow one errand and one report call, including the model turns and ringing.
   mail:
-    taskSeconds: 220
-    phoneTaskSeconds: 420
+    taskSeconds: 900
     aws:
       ses_http:
         response_bytes: 8192
@@ -417,8 +418,9 @@ rules:
   outbound:
     ringSeconds: 27
     originateSeconds: 35
-    audioSeconds: 97
+    audioGraceSeconds: 7
     conversationSeconds: 90
+    signupErrandSeconds: 600
   runtime:
     host: 127.0.0.1
     owner_port: '9092'

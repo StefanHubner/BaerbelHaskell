@@ -14,14 +14,14 @@ import Database.Beam.Postgres (PgJSONB(..), (->$), (->>$), (~.), pgBoolOr, pgJso
 
 -- Adds the events and drops those older than the given days.
 saveTrace :: Database -> Int -> [Traced] -> IO (Result ())
-saveTrace database days events = do
-  now <- getCurrentTime
-  let oldest = addUTCTime (negate (fromIntegral days) * nominalDay) now
-  transact "call_trace_unavailable" database $ do
-    runInsert (insert (dbCallTrace schema) (insertExpressions
+saveTrace database days events = getCurrentTime >>= save . addUTCTime offset
+  where
+    offset = negate (fromIntegral days) * nominalDay
+    save oldest = transact "call_trace_unavailable" database (append *> prune oldest)
+    append = runInsert (insert (dbCallTrace schema) (insertExpressions
       [ Trace default_ (val_ account) (val_ at) (val_ call) (val_ event) (val_ (PgJSONB fields))
       | Traced account at call event fields <- events ]))
-    runDelete (delete (dbCallTrace schema) (\old -> traceAt old <. val_ oldest))
+    prune oldest = runDelete (delete (dbCallTrace schema) (\old -> traceAt old <. val_ oldest))
 
 -- Include every retained call, even if it contains only lifecycle events.
 transcriptCalls :: Database -> IO (Result [TranscriptCall])

@@ -18,7 +18,7 @@ import Data.Time ( UTCTime )
 
 data ProfileStore = ProfileStore
   { profileRead :: IO (Result ProfileState)
-  , profileUpdate :: (ProfileState -> Result (ProfileState, Value)) -> IO (Result Value)
+  , profileUpdate :: (ProfileState -> Result (Maybe ProfileState, Value)) -> IO (Result Value)
   }
 
 profile :: ProfileRules -> ProfileStore -> IO UTCTime -> Execute
@@ -26,6 +26,4 @@ profile rules store clock name arguments _ = runExceptT (except prepared >>= Exc
   where
     prepared = parseCommand rules name arguments
     run (ReadProfile key) = fmap (\state -> snapshot rules state key) <$> profileRead store
-    run command = do
-      now <- clock
-      profileUpdate store (transition rules now command)
+    run command = clock >>= \now -> profileUpdate store (transition rules now command)

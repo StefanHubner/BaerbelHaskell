@@ -9,48 +9,51 @@ import Data.IORef (newIORef, modifyIORef', readIORef)
 import Test.Hspec
 
 spec :: Spec
-spec = describe "shared execution boundaries" $ do
-  it "stops a sequence before later effects and retains uncertainty" $ do
-    calls <- newIORef []
-    let issue = Failure "unconfirmed_delivery" True
-        operation n = modifyIORef' calls (<> [n]) >> pure (outcome n)
-        outcome :: Int -> Result ()
-        outcome 2 = Left issue
-        outcome _ = Right ()
-    runAll operation [1, 2, 3] `shouldReturn` Left issue
-    readIORef calls `shouldReturn` [1, 2]
-  it "does not use or release a failed acquisition" $ do
-    calls <- newIORef ([] :: [String])
-    let acquire = pure (Left (failure "unavailable")) :: IO (Result ())
-        release () = modifyIORef' calls (<> ["release"])
-        use () = modifyIORef' calls (<> ["use"]) >> pure (Right ())
-    withResult acquire release use `shouldReturn` Left (failure "unavailable")
-    readIORef calls `shouldReturn` []
-  it "releases once when an acquired operation returns a failure" $ do
-    calls <- newIORef ([] :: [String])
-    let acquire = pure (Right ())
-        release () = modifyIORef' calls (<> ["release"])
-        use () = modifyIORef' calls (<> ["use"]) >> pure (Left (failure "failed")) :: IO (Result ())
-    withResult acquire release use `shouldReturn` Left (failure "failed")
-    readIORef calls `shouldReturn` ["use", "release"]
-  it "preserves cancellation through the exception boundary and releases once" cancellation
-  it "retains the configured uncertainty on timeout" $ do
-    blocked <- newEmptyMVar
-    let issue = Failure "delivery_timeout" True
-        action = attempt "io_failed" (takeMVar blocked) :: IO (Result ())
-    within issue 1000 action `shouldReturn` Left issue
+spec = describe "shared execution boundaries" $ sequence_
+  [ it "stops a sequence before later effects and retains uncertainty" $
+      newIORef [] >>= \calls ->
+        let issue = Failure "unconfirmed_delivery" True
+            operation n = outcome n <$ modifyIORef' calls (<> [n])
+            outcome :: Int -> Result ()
+            outcome 2 = Left issue
+            outcome _ = Right ()
+        in sequence_
+          [ runAll operation [1, 2, 3] `shouldReturn` Left issue
+          , readIORef calls `shouldReturn` [1, 2]
+          ]
+  , it "does not use or release a failed acquisition" $
+      checkResource (Left (failure "unavailable")) (Right ()) (Left (failure "unavailable")) []
+  , it "releases once when an acquired operation returns a failure" $
+      checkResource (Right ()) (Left (failure "failed")) (Left (failure "failed")) ["use", "release"]
+  , it "preserves cancellation through the exception boundary and releases once" cancellation
+  , it "retains the configured uncertainty on timeout" $
+      newEmptyMVar >>= \blocked ->
+        let issue = Failure "delivery_timeout" True
+            action = attempt "io_failed" (takeMVar blocked) :: IO (Result ())
+        in within issue 1000 action `shouldReturn` Left issue
+  ]
+
+checkResource :: Result () -> Result () -> Result () -> [String] -> Expectation
+checkResource acquired result expected order = newIORef [] >>= verify
+  where
+    verify calls = (withResult (pure acquired) release use `shouldReturn` expected) *> (readIORef calls `shouldReturn` order)
+      where
+        release () = record "release"
+        use () = result <$ record "use"
+        record name = modifyIORef' calls (<> [name])
 
 cancellation :: Expectation
-cancellation = do
-  started <- newEmptyMVar
-  blocked <- newEmptyMVar
-  released <- newIORef (0 :: Int)
-  let acquire = pure (Right ())
-      release () = modifyIORef' released (+ 1)
-      use () = putMVar started () >> takeMVar blocked :: IO (Result ())
-      operation = attempt "io_failed" (withResult acquire release use)
-  withAsync operation $ \worker -> do
-    takeMVar started
-    cancel worker
-    waitCatch worker >>= (`shouldSatisfy` isLeft)
-  readIORef released `shouldReturn` 1
+cancellation =
+  ((,,) <$> newEmptyMVar <*> newEmptyMVar <*> newIORef (0 :: Int)) >>= \(started, blocked, released) ->
+    let acquire = pure (Right ())
+        release () = modifyIORef' released (+ 1)
+        use () = putMVar started () >> takeMVar blocked :: IO (Result ())
+        operation = attempt "io_failed" (withResult acquire release use)
+    in sequence_
+      [ withAsync operation $ \worker -> sequence_
+          [ takeMVar started
+          , cancel worker
+          , waitCatch worker >>= (`shouldSatisfy` isLeft)
+          ]
+      , readIORef released `shouldReturn` 1
+      ]

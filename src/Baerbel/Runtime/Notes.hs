@@ -16,6 +16,7 @@ import Control.Exception ( mask, onException )
 import Control.Monad ( void )
 import Data.Aeson ( Value )
 import Data.Either ( fromRight )
+import Data.Maybe (fromMaybe)
 import Data.Foldable ( traverse_ )
 import Data.Text ( Text )
 import System.Timeout ( timeout )
@@ -43,18 +44,16 @@ synchronizeCell transcript current = (current {cellState = state}, state)
   where state = synchronize transcript (cellState current)
 
 start :: NoteRules -> NoteEffects -> MVar Cell -> Text -> IO Reply
-start rules effects cell phrase = do
-  transcript <- noteSnapshot effects
-  modifyMVar cell (startSelection rules effects phrase transcript)
+start rules effects cell phrase = noteSnapshot effects >>= modifyMVar cell . startSelection rules effects phrase
 
 startSelection :: NoteRules -> NoteEffects -> Text -> Transcript -> Cell -> IO (Cell, Reply)
-startSelection rules effects phrase transcript current = case select "" phrase transcript state of
+startSelection rules effects phrase transcript current = case selectionStart phrase transcript state of
   Left code -> pure (current {cellState = state}, Rejected code)
-  Right chosen -> do
-    ident <- noteIdentifier effects
-    let updated = chosen {noteSelection = fmap (\selection -> selection {selectionId = ident}) (noteSelection chosen)}
-    pure (current {cellState = updated}, Completed (selectionResult rules))
-  where state = synchronize transcript (cellState current)
+  Right position -> begin position <$> noteIdentifier effects
+  where
+    state = synchronize transcript (cellState current)
+    begin position ident = (current {cellState = chosen}, Completed (selectionResult rules))
+      where chosen = NoteState (Selected (Selection ident position)) Nothing False
 
 cancel :: MVar Cell -> IO Reply
 cancel cell = modifyMVar cell update
@@ -71,36 +70,35 @@ send rules effects cell phrase summary = noteSnapshot effects >>= inspect
     decide (Settle draft) = awaitDraft rules effects cell draft
 
 awaitDraft :: NoteRules -> NoteEffects -> MVar Cell -> Draft -> IO Reply
-awaitDraft rules effects cell draft = do
-  transcript <- awaitSettled rules effects
-  mask $ \restore -> do
-    accepted <- modifyMVar cell (acceptDraft rules effects draft transcript)
-    either (pure . Rejected) (restore . waitDelivery cell) accepted
+awaitDraft rules effects cell draft = awaitSettled rules effects >>= accept
+  where
+    accept transcript = mask $ \restore -> modifyMVar cell (acceptDraft rules effects cell draft transcript)
+      >>= either (pure . Rejected) (restore . waitDelivery cell)
 
-acceptDraft :: NoteRules -> NoteEffects -> Draft -> Maybe Transcript -> Cell -> IO (Cell, Either Text (Async Value))
-acceptDraft rules effects draft transcript current = case confirmDraft draft transcript state of
+acceptDraft :: NoteRules -> NoteEffects -> MVar Cell -> Draft -> Maybe Transcript -> Cell -> IO (Cell, Either Text (Async Value))
+acceptDraft rules effects cell draft transcript current = case confirmDraft draft transcript state of
   Left code -> pure (current {cellState = state}, Left code)
-  Right prepared -> do
-    worker <- asyncWithUnmask (\unmask -> unmask (deliver rules effects prepared))
-    let updated = state {notePhase = Sending, noteSelection = Nothing}
-    pure (Cell updated (Just worker), Right worker)
-  where state = maybe (cellState current) (`synchronize` cellState current) transcript
+  Right prepared -> install <$> asyncWithUnmask (\unmask -> finish (unmask (deliver rules effects prepared)))
+  where
+    state = maybe (cellState current) (`synchronize` cellState current) transcript
+    install worker = (Cell state {notePhase = Sending} (Just worker), Right worker)
+    finish sendNote = (sendNote >>= save) `onException` updateMVar cell (remember unknownOutcome)
+    save receipt = receipt <$ updateMVar cell (remember receipt)
 
 waitDelivery :: MVar Cell -> Async Value -> IO Reply
-waitDelivery cell worker = do
-  receipt <- wait worker `onException` updateMVar cell cacheUnknown
-  updateMVar cell (remember receipt)
-  pure (Completed receipt)
+waitDelivery cell worker = Completed <$> wait worker `onException` updateMVar cell markUnknown
+  where
+    markUnknown current
+      | cellTask current == Just worker = current {cellState = (cellState current) {noteReceipt = Just unknownOutcome}}
+      | otherwise = current
 
 remember :: Value -> Cell -> Cell
-remember receipt current = current {cellState = state {notePhase = phase, noteReceipt = Just receipt}}
+remember receipt current = Cell updated Nothing
   where
     state = cellState current
+    updated = state {notePhase = phase, noteReceipt = Just (fromMaybe receipt (noteReceipt state))}
     phase | sentReceipt receipt = Sent
           | otherwise = Failed
-
-cacheUnknown :: Cell -> Cell
-cacheUnknown current = current {cellState = (cellState current) {noteReceipt = Just unknownOutcome}}
 
 deliver :: NoteRules -> NoteEffects -> Prepared -> IO Value
 deliver rules effects prepared = fromRight unknownOutcome <$> Effects.within issue duration guarded
@@ -116,34 +114,25 @@ close cell = stateMVar cell closeCell >>= traverse_ (void . wait)
 
 closeCell :: Cell -> (Cell, Maybe (Async Value))
 closeCell current = (current {cellState = updated}, cellTask current)
-  where updated = (cellState current) {noteClosed = True, noteSelection = Nothing}
+  where updated = (cellState current) {noteClosed = True}
 
 notes :: NoteRules -> NoteEffects -> IO (Execute, IO Bool, IO ())
-notes rules effects = do
-  cell <- newMVar (Cell (NoteState Idle Nothing Nothing False) Nothing)
-  let execute name arguments _ = executeNote rules effects cell name arguments
-      pending = pendingNote effects cell
-  pure (execute, pending, close cell)
-
-pendingNote :: NoteEffects -> MVar Cell -> IO Bool
-pendingNote effects cell = do
-  transcript <- noteSnapshot effects
-  state <- readState cell transcript
-  pure (notePhase state `elem` [Selected, Sending, Limit])
+notes rules effects = operations <$> newMVar (Cell (NoteState Idle Nothing False) Nothing)
+  where
+    operations cell = (execute cell, pending cell, close cell)
+    execute cell name arguments _ = executeNote rules effects cell name arguments
+    pending cell = noteSnapshot effects >>= fmap pendingNote . readState cell
 
 executeNote :: NoteRules -> NoteEffects -> MVar Cell -> Text -> Value -> IO (Result Value)
-executeNote rules effects cell name arguments = do
-  state <- cellState <$> readMVar cell
-  reply <- either (pure . Rejected) run (validateRequest rules state name arguments)
-  case reply of
-    Completed value -> pure (Right value)
-    Rejected code -> do
-      transcript <- noteSnapshot effects
-      current <- readState cell transcript
-      let (action, phase, value) = finishReply rules name code transcript current
-      noteReport effects action phase code
-      pure (Right value)
+executeNote rules effects cell name arguments = readMVar cell >>= dispatch . cellState >>= finish
   where
+    dispatch state = either (pure . Rejected) run (validateRequest rules state name arguments)
     run (Start phrase) = start rules effects cell phrase
     run (Send phrase summary) = send rules effects cell phrase summary
     run Cancel = cancel cell
+    finish (Completed value) = pure (Right value)
+    finish (Rejected code) = noteSnapshot effects >>= report code
+    report code transcript = readState cell transcript >>= publish
+      where
+        publish current = Right value <$ noteReport effects action phase code
+          where (action, phase, value) = finishReply rules name code transcript current

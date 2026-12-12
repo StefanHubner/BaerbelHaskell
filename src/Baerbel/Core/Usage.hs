@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- Per-account usage: how many calls, how long, and how many seconds the voice
 -- provider billed. Counted per day and kind so plans can be given allowances.
-module Baerbel.Core.Usage (Usage(..), UsageTotal(..), UsageRow(..), ApiUsage(..), ApiRow(..), apiUsageOf, isAdmin, closedSeconds, reportedSeconds, destinationClass, connectedKind, callIdentifier, eventUsage) where
+module Baerbel.Core.Usage (Usage(..), UsageRow(..), ApiUsage(..), ApiRow(..), apiUsageOf, isAdmin, closedSeconds, reportedSeconds, destinationClass, connectedKind, callIdentifier, eventUsage) where
 
 import Baerbel.Core.JSON (field, jsonOptions)
 import Baerbel.Core.Routing (Route(..))
@@ -23,10 +23,6 @@ import GHC.Generics (Generic)
 data Usage = Usage {usageKind :: Text, usageCall :: Maybe Text, usageSeconds :: Int}
   deriving (Eq, Show)
 
--- Computed totals of one kind: how many events and their seconds.
-data UsageTotal = UsageTotal {totalKind :: Text, totalCount :: Int, totalSeconds :: Int}
-  deriving (Eq, Show)
-
 -- One request to an external API, stored as its own row. Services:
 -- "openai_backend" (the backend model during calls), "openai_task" (the task
 -- model), "openai_web_search", "google_maps", "google_gmail",
@@ -46,7 +42,6 @@ apiUsageOf name fields = case name of
   "live_backend" | text "backend_event_type" == Just "response.completed" -> Just (request "openai_backend")
   "api_usage" -> request <$> text "service"
   "live_web_search" | text "status" == Just "completed" -> Just (request "openai_web_search")
-  "live_tool" | Just tool <- text "tool", Just service <- lookup (T.takeWhile (/= '_') tool) toolServices -> Just (request service)
   _ -> Nothing
   where
     value = object fields
@@ -57,7 +52,6 @@ apiUsageOf name fields = case name of
       Just (Number amount) -> fromMaybe 0 (toBoundedInteger amount)
       _ -> 0
     request service = ApiUsage service (text "call_id") (count "input_tokens") (count "output_tokens")
-    toolServices = [("maps", "google_maps"), ("gmail", "google_gmail"), ("calendar", "google_calendar"), ("windguru", "windguru")]
 
 -- One account's computed usage of one kind on one day, for the admin overview.
 data UsageRow = UsageRow

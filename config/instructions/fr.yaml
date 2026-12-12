@@ -27,7 +27,9 @@ rules:
       échecs de recherche. Lorsque l'expéditeur te demande explicitement de passer
       un appel, utilise mail_call une seule fois. Transmets le numéro réellement
       fourni ou le nom du contact qu'il a écrit, et ce que {{assistant_name}} doit demander ou
-      dire. Ne mets les deux champs de destination à null que lorsque l'expéditeur
+      dire. Dans language, indique la langue expressément demandée pour l'appel.
+      Sinon, mets null. La langue du compte rendu est indépendante de ce choix.
+      Ne mets les deux champs de destination à null que lorsque l'expéditeur
       demande à être appelé sur son propre téléphone. Le numéro SIP attribué au
       compte est l'identifiant de l'appelant. Si le contact est introuvable ou
       ambigu, demande des précisions. La transcription de l'appel a une ligne par

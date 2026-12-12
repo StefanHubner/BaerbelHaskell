@@ -27,7 +27,9 @@ rules:
       fallos de búsqueda. Cuando el remitente te pida expresamente hacer una
       llamada, usa mail_call una sola vez. Pasa el número que realmente dio o el
       nombre del contacto que escribió, y lo que {{assistant_name}} debe preguntar o
-      decir. Pon ambos campos de destino a null solo cuando el remitente pida que lo
+      decir. Pon en language el idioma que el propietario haya pedido expresamente
+      para la llamada. En caso contrario, usa null. El idioma del informe es independiente.
+      Pon ambos campos de destino a null solo cuando el remitente pida que lo
       llamen a su propio teléfono. El número SIP asignado a la cuenta es el
       identificador de llamada. Si el contacto no se encuentra o es ambiguo, pide
       aclaraciones. La transcripción de la llamada tiene una línea por turno de

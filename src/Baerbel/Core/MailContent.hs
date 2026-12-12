@@ -1,5 +1,6 @@
 module Baerbel.Core.MailContent where
 
+import Data.Bifunctor (first)
 import Baerbel.Core.Error ( Result, failure )
 import Data.ByteArray.Encoding ( Base(..), convertFromBase )
 import Data.ByteString ( ByteString )
@@ -112,10 +113,10 @@ parseWords input = case Text.breakOn "=?" input of
 
 parseWord :: Text -> Text -> Result [HeaderPiece]
 parseWord prefix encoded = case Text.splitOn "?" (Text.drop 2 word) of
-  [charset, encoding, content] -> do
-    bytes <- decodeTransfer (Text.toCaseFold encoding) content
-    decodedSuffix <- parseWords after
-    Right (Literal prefix : Encoded charset bytes : decodedSuffix)
+  [charset, encoding, content] -> pieces <$> decoded <*> parseWords after
+    where
+      decoded = decodeTransfer (Text.toCaseFold encoding) content
+      pieces bytes rest = Literal prefix : Encoded charset bytes : rest
   _ -> Right [Literal (prefix <> encoded)]
   where
     (word, suffix) = Text.breakOn "?=" encoded
@@ -137,9 +138,9 @@ decodeTransfer _ encoded = Right (Text.encodeUtf8 encoded)
 quotedPrintable :: ByteString -> Result ByteString
 quotedPrintable bytes = case Bytes.break (== 61) bytes of
   (_, suffix) | Bytes.null suffix -> Right bytes
-  (prefix, suffix) -> do
-    let pair = Bytes.take 2 (Bytes.drop 1 suffix)
-        following = Bytes.drop 3 suffix
-    decoded <- either (const (Left (failure "invalid_message_header"))) Right (convertFromBase Base16 pair)
-    rest <- quotedPrintable following
-    Right (prefix <> decoded <> rest)
+  (prefix, suffix) -> combine <$> decoded <*> quotedPrintable following
+    where
+      pair = Bytes.take 2 (Bytes.drop 1 suffix)
+      following = Bytes.drop 3 suffix
+      decoded = first (const (failure "invalid_message_header")) (convertFromBase Base16 pair)
+      combine byte rest = prefix <> byte <> rest

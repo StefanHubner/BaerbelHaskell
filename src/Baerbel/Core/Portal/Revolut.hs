@@ -1,12 +1,13 @@
-module Baerbel.Core.Revolut
-  ( Revolut(..), RevolutRules(..), Customer(..), Subscription(..), Order(..), Plan(..), Variation(..), Price(..)
+module Baerbel.Core.Portal.Revolut
+  ( Revolut(..), RevolutRules(..), Customer(..), Subscription(..), Cycle(..), Order(..), Plan(..), Variation(..), Price(..)
   , Checkout(..), revolutSettings, customerRequest, subscriptionRequest, lookupRequest, cancelRequest, cancellable
-  , orderStep, checkout, webhookSubscription ) where
+  , cycleRequest, ending, paidUntil, orderStep, checkout, webhookSubscription ) where
 
 import Baerbel.Core.Config (Settings, ruleSection, setting)
-import Baerbel.Core.Error (Result, failure)
+import Baerbel.Core.Error (Result, failure, orFailure)
 import Baerbel.Core.HTTP (Auth(Bearer), authorize, Body(..), HttpPolicy, httpRequest, Request(..))
 import Baerbel.Core.JSON (camelOptions, decodeBytes, jsonOptions)
+import qualified Baerbel.Core.Accounts as Accounts
 import Baerbel.Core.Portal (Registration(..))
 import Crypto.Hash (SHA256)
 import Crypto.MAC.HMAC (HMAC, hmac)
@@ -17,9 +18,12 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
+import Data.Time (UTCTime)
+import Data.Time.Clock.POSIX (utcTimeToPOSIXSeconds)
 import GHC.Generics (Generic)
 
 -- Endpoints and the plan variation for each Bärbel plan, from rules.revolut.
@@ -36,8 +40,15 @@ instance FromJSON Customer where parseJSON = genericParseJSON (jsonOptions 8)
 -- Revolut returns the setup order only when it creates the subscription.
 data Subscription = Subscription
   { subscriptionId :: Text, subscriptionState :: Text, subscriptionPlanId :: Text
-  , subscriptionPlanVariationId :: Text, subscriptionSetupOrderId :: Maybe Text } deriving (Generic)
+  , subscriptionPlanVariationId :: Text, subscriptionSetupOrderId :: Maybe Text
+  , subscriptionCurrentCycleId :: Maybe Text, subscriptionScheduledAction :: Maybe ScheduledAction } deriving (Generic)
 instance FromJSON Subscription where parseJSON = genericParseJSON (jsonOptions 12)
+
+newtype ScheduledAction = ScheduledAction {actionType :: Text} deriving (Generic)
+instance FromJSON ScheduledAction where parseJSON = genericParseJSON (jsonOptions 6)
+
+data Cycle = Cycle {cycleStartDate :: Maybe UTCTime, cycleEndDate :: Maybe UTCTime, cycleOrderId :: Maybe Text} deriving (Generic)
+instance FromJSON Cycle where parseJSON = genericParseJSON (jsonOptions 5)
 
 -- The token disappears once a payment is authorised.
 data Order = Order {orderToken :: Maybe Text, orderState :: Text, orderAmount :: Int, orderCurrency :: Text}
@@ -88,7 +99,7 @@ customerRequest api reg = revolutRequest api "POST" "/api/customers" (JsonBody f
 subscriptionRequest :: Revolut -> Registration -> Customer -> Result Request
 subscriptionRequest api reg customer = maybe (Left (failure "payments_unconfigured")) (Right . create) chosen
   where
-    chosen = Map.lookup (registrationPlan reg) (rulesVariations (revolutRules api))
+    chosen = Map.lookup (Accounts.planName (registrationPlan reg)) (rulesVariations (revolutRules api))
     create variation = revolutRequest api "POST" "/api/subscriptions" (JsonBody (fields variation))
     fields variation = object
       ["plan_variation_id" .= variation, "customer_id" .= customerId customer, "external_reference" .= registrationId reg]
@@ -98,6 +109,25 @@ lookupRequest api collection ident = revolutRequest api "GET" ("/api/" <> collec
 
 cancelRequest :: Revolut -> Text -> Request
 cancelRequest api ident = revolutRequest api "POST" ("/api/subscriptions/" <> ident <> "/cancel") EmptyBody
+
+cycleRequest :: Revolut -> Subscription -> Result Request
+cycleRequest api sub = maybe (Left (failure "revolut_response_invalid")) (Right . lookupRequest api collection) (subscriptionCurrentCycleId sub)
+  where collection = "subscriptions/" <> subscriptionId sub <> "/cycles"
+
+ending :: Subscription -> Bool
+ending sub = subscriptionState sub `elem` ["overdue", "cancelled", "finished"] || (actionType <$> subscriptionScheduledAction sub) == Just "cancel"
+
+-- A failed renewal starts an unpaid cycle. Its start is the previous paid boundary.
+paidUntil :: Registration -> Subscription -> Cycle -> Maybe Order -> Result (Maybe Int)
+paidUntil reg sub period order
+  | state == "active" || any ((== "completed") . orderState) order = paid
+  | isNothing (registrationUser reg) = Right Nothing
+  | state == "overdue" || isJust order || registrationStatus reg == "expired" = boundary (cycleStartDate period)
+  | otherwise = paid
+  where
+    state = subscriptionState sub
+    paid = boundary (cycleEndDate period)
+    boundary date = Just . ceiling . utcTimeToPOSIXSeconds <$> orFailure "revolut_response_invalid" date
 
 -- Revolut cancels a subscription in any state but these two.
 cancellable :: Text -> Bool
@@ -113,7 +143,7 @@ orderStep state
 
 checkout :: Revolut -> Registration -> Subscription -> Order -> Text -> Plan -> Result Checkout
 checkout api reg sub order step plan = case prices of
-  [price] -> Right (Checkout step (orderToken order) embed (registrationPlan reg) (registrationName reg) (registrationEmail reg) (orderAmount order) price)
+  [price] -> Right (Checkout step (orderToken order) embed (Accounts.planName (registrationPlan reg)) (registrationName reg) (registrationEmail reg) (orderAmount order) price)
   _ -> Left (failure "revolut_response_invalid")
   where
     embed = rulesEmbedUrl (revolutRules api)

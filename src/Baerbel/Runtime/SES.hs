@@ -15,12 +15,9 @@ sendEmail :: RawSend -> Mailer -> Draft -> IO (Result ())
 sendEmail deliver (Mailer region sender auth limits) draft = void <$> deliverEmail deliver (sesHttp limits) region auth sender draft
 
 deliverEmail :: RawSend -> HttpPolicy -> Text -> Credentials -> Text -> Draft -> IO (Result Text)
-deliverEmail deliver policy region auth sender draft = do
-  now <- getCurrentTime
-  let req = sendEmailRequest policy region auth now sender draft
-  response <- deliver req
-  pure (either (const uncertain) accepted response)
+deliverEmail deliver policy region auth sender draft = either (const uncertain) accepted <$> (getCurrentTime >>= deliver . request)
   where
+    request now = sendEmailRequest policy region auth now sender draft
     uncertain = Left (Failure "ses_send_uncertain" True)
     accepted response
       | responseStatus response == 200 =

@@ -23,32 +23,29 @@ main :: IO ()
 main = runProgram (getArgs >>= run)
 
 run :: [String] -> IO ()
-run (globalPath:arguments) = do
-  result <- runExceptT $ do
-    global <- ExceptT (readGlobal globalPath)
-    settings <- except (authorizationSettings global)
-    ExceptT (configure arguments settings)
-  either rejected pure result
+run (globalPath:arguments) = runExceptT configured >>= either rejected pure
+  where
+    settings = ExceptT (readGlobal globalPath) >>= except . authorizationSettings
+    configured = settings >>= ExceptT . configure arguments
+
 run _ = Text.hPutStrLn stderr "Usage: phone-assistant-gmail-auth GLOBAL_CONFIG --client-secrets FILE [--token-file FILE] [--calendar] [--contacts] [--no-gmail] [--no-browser] [--port PORT] [--timeout SECONDS]" >> exitFailure
 
 authorizationSettings :: Global -> Result (AuthorizationRules, ScopeGroups)
-authorizationSettings global = do
-  rules <- rule settings "oauth" "authorization"
-  gmail <- rule settings "oauth" "gmail"
-  calendar <- rule settings "oauth" "calendar"
-  contacts <- rule settings "oauth" "contacts"
-  pure (rules, Map.fromList [("gmail", gmail), ("calendar", calendar), ("contacts", contacts)])
+authorizationSettings global = (,) <$> rule settings "oauth" "authorization" <*> scopes
   where
+    scopes = Map.fromList <$> traverse readGroup ["gmail", "calendar", "contacts"]
+    readGroup name = (,) name <$> rule settings "oauth" name
     settings :: Settings
     settings = resolveSettings global (User Map.empty)
 
 configure :: [String] -> (AuthorizationRules, ScopeGroups) -> IO (Result ())
-configure arguments (rules, groups) = runExceptT $ do
-  options <- except (parseOptions rules arguments)
-  client <- ExceptT (readClient rules (authClientFile options))
-  sender <- rawSend <$> lift newClient
-  let effects = AuthorizationEffects sender Text.putStrLn openBrowser getCurrentTime
-  ExceptT (authorize rules groups options client effects)
+configure arguments (rules, groups) = runExceptT (except parsed >>= begin)
+  where
+    parsed = parseOptions rules arguments
+    begin options = ((,) <$> client <*> effects) >>= ExceptT . uncurry (authorize rules groups options)
+      where client = ExceptT (readClient rules (authClientFile options))
+    effects = browser . rawSend <$> lift newClient
+    browser sender = AuthorizationEffects sender Text.putStrLn openBrowser getCurrentTime
 
 openBrowser :: Text -> IO ()
 openBrowser url = void (ioResult "authorization_browser_unavailable" (createProcess command))

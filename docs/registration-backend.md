@@ -1,103 +1,111 @@
 # Bärbel registration backend
 
-Standard activates after phone verification and uses the existing shared Bärbel number. Pro starts with the same signup, then waits for the operator to assign and commission a dedicated number. Enterprise is assigned by the operator and enables Google connections. Signup and the assistant are in English.
+The English and German portals take Standard and Pro signups. Both plans require a verified phone, a verified email address and a successful first payment. Standard uses the shared number. Pro waits for an operator to commission a dedicated number. Operators enable Enterprise separately.
 
-## Backend and SQLite
+[Signup and account page](registration.md) · [Frontend contract and deployment handoff](../../frontend/INTEGRATION_HANDOFF.md#miniserver)
 
-Run the Haskell portal on the miniserver (`192.168.50.83`) in `--portal` mode, behind an HTTPS reverse proxy. The API, FastAGI handler and call runtime use the existing `/var/lib/phone-assistant/users.sqlite3`. Run both processes and the operator's database commands as the private file's service owner. [Frontend contract and deployment handoff](../../frontend/INTEGRATION_HANDOFF.md#miniserver)
+## Backend and PostgreSQL
 
-| Data | SQLite ownership |
+The miniserver runs `phone-assistant-server --portal CONFIG FRONTEND` on loopback behind the HTTPS proxy. The portal, telephone assistant and operator commands share PostgreSQL. [Database startup](../src/Baerbel/Runtime/Store/Database.hs) applies the packaged [schema](../config/schema.sql) in a transaction before opening the service. See [deployment and backups](deployment.md).
+
+| Data | PostgreSQL tables |
 | --- | --- |
-| Signup | New `registrations` table holds name, canonical mobile, plan, email, verification time, status and eventual user ID. |
-| Phone verification and browser access | New tables for expiring verification challenges and browser sessions. Store code digests and session-token digests. An authenticated session resolves to its own registration or account. |
-| Active accounts | Existing `users` and `user_settings`. The call roster excludes staged Pro users while their verified registration is pending. A blank keypad PIN keeps Gmail tools unavailable until setup. |
-| Telephone numbers | `sip_accounts` holds each carrier line on its own. `shared_sip_accounts` names the line Standard accounts share; `pro_sip_accounts` gives a Pro account its own line through the operator's provisioning step. Closing an account frees its line. |
-| Service connections | `enterprise_accounts` controls access. Existing `oauth_clients`, `google_grants`, `google_grant_scopes` and `google_connections` store credentials. A short-lived OAuth attempt binds a browser session and account to one service. |
-| Registration email | New `registration_email_outbox` with one event per verified registration and a delivery state. |
-
-Back up SQLite before deploying. The portal creates its tables in one transaction. Account creation, verification consumption and outbox insertion share a transaction. The existing phone and dedicated number constraints enforce uniqueness. A verified code is consumed once, and a phone number has at most one verified registration and one registration email event.
+| Signup | `web_registrations` holds the name, canonical phone, plan, email, verification times, status and eventual user ID. `web_pro_prefixes` stores the requested Pro prefix. The verified phone is unique. |
+| Verification and browser access | `web_codes`, `web_sms_sends`, `web_signup_email_codes`, `web_phone_codes`, `web_email_codes` and `web_sessions` track challenges, send limits and sessions. The portal stores code and token digests. |
+| Billing | `web_subscriptions` links a registration to the subscription and setup order. `web_service_ends` records the paid cutoff and the previous registration status on expiry. |
+| Accounts | `users`, `user_settings`, `web_email_accounts` and `address_book` hold account details. Portal user IDs have the form `web-<registration ID>`. |
+| Telephone numbers | `sip_accounts` stores carrier lines. `shared_sip_accounts` and `pro_sip_accounts` assign them. Deletion releases the Pro assignment, while expiry retains it. |
+| Google connections | `enterprise_accounts` controls access. `web_oauth` tracks consent attempts. `oauth_clients`, `google_grants`, `google_grant_scopes` and `google_connections` store the resulting credentials and links. |
+| Email queues | `web_registration_mail`, `web_welcome_mail` and `web_subscription_mail` track the operator notice, customer welcome and billing notice. |
 
 ## Registration and activation
 
-1. Collect display name, mobile, Standard or Pro, and email for receipts and setup contact. Normalize to E.164 using the selected phone-number country and existing numbering metadata. Send a short-lived, single-use code through the existing phone-verification infrastructure. Limit attempts and resends by phone and requester. A verified number already linked to an account resolves to that account through sign-in.
-2. For **Standard**, successful verification creates an active `users` row and links it to the registration. Return the existing shared access number from `sip_accounts`. The next call can use the committed row.
-3. For **Pro**, successful verification puts the registration in `pending_provisioning` and queues the operator email. The signed-in customer sees that setup is pending. The operator confirms the dedicated number and where screened calls should ring, defaulting to the verified mobile. The operator obtains carrier credentials and uses a local command to stage the user and their `sip_accounts` assignment in one transaction. The user stays inactive while the route is staged.
-4. The operator uses the existing `asteriskconfig` installer during an idle window to render and apply the dedicated endpoint and dialplan from SQLite. Check the loaded endpoint and routes, then activate the account with a local command. Test an owner call and an outside call to the dedicated number. If a check fails, return the account to pending, roll back the carrier configuration on Asterisk as needed, and retain the registration for retry. Once active, the customer's registration status includes their dedicated number.
+1. The registration form collects the name, plan and phone number. Pro also requires a dedicated number country and accepts an optional UK area code. The portal checks the number against the selected country and [phone metadata](../config/phone-numbers.json), stores it in E.164 form and starts `awaiting_verification`.
+2. The portal sends a six-digit code by text, or by voice for UK numbers outside the +447 range. A customer can also request a call. The server returns the selected `channel`. The resend delay applies per phone and channel, and the requester limit counts both. [Portal limits](../config/global.yaml) govern expiry and attempts.
+3. Phone verification consumes the code and creates a browser session. An existing verified number opens its existing account or signup. A new signup enters `awaiting_email`. The portal sends a second six-digit code through SES. Verifying that address advances the registration to `awaiting_payment`.
+4. [Checkout](#revolut-card-payments) confirms the first payment. The portal creates the user and Bärbel mailbox and queues the operator and welcome emails in one transaction. Standard becomes `active`. Pro enters `pending_provisioning` with an assigned mailbox and a requested prefix. Telephone access waits for activation.
 
-The phone picker covers the United Kingdom (+44), Austria (+43), and Germany (+49). Launch activation for verified UK mobiles first. The current keypad PIN delivery and the Pro roster renderer are UK-specific. Offer verified expressions of interest for Austria and Germany while commissioning SMS verification, PIN delivery and inbound caller-ID handling in each country. Offer a Pro dedicated number in a country once its carrier and routing path are commissioned. [Registration fields](registration.md) · [PIN delivery](../src/Baerbel/Runtime/Accounts.hs#L151) · [Current Pro roster](../src/Baerbel/Runtime/Asterisk.hs#L86)
+For a pending Pro signup, run `phone-assistant-server --stage-pro CONFIG REGISTRATION_ID DID SIP_FILE`. The private JSON file supplies the carrier `username` and `password`. Staging rejects shared numbers and numbers assigned to another account. Apply the Asterisk configuration during an idle window and verify the endpoint and route before running `phone-assistant-server --activate-pro CONFIG REGISTRATION_ID`. Leave the registration pending if the route fails verification. Restart the assistant during commissioning to load persistent handlers.
+
+[Pro provisioning](../src/Baerbel/Runtime/Store/Provisioning.hs) · [Pro roster](../src/Baerbel/Runtime/Asterisk.hs) · [Asterisk installer](../app/AsteriskMain.hs)
 
 ## Asterisk call routes
 
-Asterisk already asks Bärbel who is calling over `agi://127.0.0.1:4573/account`, passing the carrier-presented caller number and the shared or dedicated entry. Bärbel returns `PA_ACCOUNT` for an eligible owner call. The AudioSocket handler confirms the account and permission against the matching AMI channel before loading personal resources.
+For owner calls, Asterisk sends the caller number and entry to `agi://127.0.0.1:4573/account`. FastAGI checks the current roster and returns `PA_ACCOUNT`. The AudioSocket handler checks the AMI channel and loads the caller’s current account settings and services before opening a session.
 
 | Incoming call | Route |
 | --- | --- |
-| Shared number, caller ID matches an active Standard account's verified mobile | FastAGI returns the account ID and Bärbel opens the owner session. |
-| Shared number, any other caller | Reject the call under the existing shared-number rules. |
-| Active Pro number, caller ID matches the owner's verified mobile | FastAGI checks the caller against that specific account and opens the owner session. |
-| Active Pro number, outside caller | The authenticated endpoint and called number select the account. Open restricted screening and route handoff or messages only to that Pro account's configured destinations. |
-| Unassigned or inactive dedicated number | Reject before owner admission, screening or forwarding. |
+| Shared number | Admit a matching active Standard owner. Reject other callers. |
+| Dedicated number | Admit the matching active Pro owner on that account’s entry. |
+| Outside caller on the configured local Pro line | Use the site’s public forwarding and screening settings. |
+| Outside caller on an additional Pro line | The generated context enters the owner check. It has no separate public screening route yet. |
 
-FastAGI and AudioSocket load the active roster from SQLite at call entry. The account's current settings and connected tools are read when the session opens. The application lifecycle still owns persistent notification workers and Pro call handlers.
+The site handset and Telematica bindings belong to `localAccount`. Public screening and forwarding for additional lines still require per-account routing. Test an owner call and an outside call on each commissioned line.
 
-The current renderer generates extra Pro SIP endpoints, but its extra Pro contexts enter the owner route and the existing public forwarding setup is tied to `localAccount`. Add account-specific screening and forwarding before commissioning a second Pro line. Preserve the carrier authentication and presentation checks, and keep the existing site handset and Telematica bindings scoped to their configured account. [FastAGI handler](../src/Baerbel/Runtime/Accounts.hs#L59) · [Call dispatch](../src/Baerbel/Runtime/Application.hs#L166) · [Pro endpoint and context generation](../src/Baerbel/Core/Asterisk.hs#L64)
+[FastAGI handler](../src/Baerbel/Runtime/Accounts.hs) · [Call dispatch](../src/Baerbel/Runtime/Application.hs) · [Pro endpoint and context generation](../src/Baerbel/Core/Asterisk.hs) · [Dialplan](../config/asterisk/extensions.conf.in)
 
 ## HTTP routes
 
-All account actions use the account ID resolved from the verified browser session. Registration status is scoped to the browser that started the challenge or to the authenticated owner. Use secure, HTTP-only session cookies and protect state-changing requests against cross-site requests. Return `429` when verification limits are reached and use generic public responses when a number is already registered.
+The [portal](../src/Baerbel/Runtime/Portal.hs) binds registrations to the initiating browser or verified owner. Account actions use the session phone. Flow and session cookies are HTTP-only, use SameSite Lax and carry the Secure flag on HTTPS. Browser POST and DELETE requests require the configured origin. Revolut signs its webhook separately. Verification limits return HTTP 429.
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /api/registration-options` | Return Standard and Pro, phone countries and current availability. |
-| `POST /api/registrations` | Validate signup fields, create or resume a pending signup and send a phone verification challenge. |
-| `GET /api/registrations/{id}` | Return the registration status and the shared or dedicated access number when active. |
-| `POST /api/registrations/{id}/resend` | Replace the pending code subject to resend limits. |
-| `POST /api/registrations/{id}/verify` | Consume the code, create a browser session and activate Standard or queue Pro for manual setup. Verified interest stays pending country availability. |
-| `POST /api/sign-in/challenges` | Send a sign-in code to a previously verified number for an active account or pending Pro registration. Use this route again for a resend. |
-| `POST /api/sign-in/challenges/{id}/verify` | Consume the code and establish an authenticated session. |
-| `DELETE /api/session` | Invalidate the browser session. |
-| `GET /api/me` | Return the signed-in user's profile, registration status and access number, when available. |
-| `POST /api/me/email/challenge` | Request an SES verification code for the active account's proposed personal email. |
-| `POST /api/me/email/verify` | Confirm the code in the same session and save the personal email. |
+| `GET /api/registration-options` | Return `countries`, `proCountries`, `plans` and `prices`. |
+| `GET /api/region` | Return the landing page currency and prices for the viewer’s country. |
+| `POST /api/registrations` | Start a signup and send a phone code. Return the ID, status and channel. |
+| `GET /api/registrations/{id}` | Return the registration ID and status. |
+| `POST /api/registrations/{id}/resend` or `POST /api/registrations/{id}/call` | Replace a pending code using the default channel or request a spoken code. |
+| `POST /api/registrations/{id}/verify` | Verify the phone and start a session. |
+| `POST /api/sign-in/challenges` | Send a code to a registered number. Customers retain portal access after expiry. |
+| `POST /api/sign-in/challenges/{id}/call` | Request a new spoken code for that challenge. |
+| `POST /api/sign-in/challenges/{id}/verify` | Consume the code and establish a session. |
+| `DELETE /api/session` | Sign out. |
+| `POST /api/me/signup-email` and `POST /api/me/signup-email/verify` | Send and verify the signup email code before checkout. |
+| `POST /api/me/payment` and `GET /api/me/payment` | Start or resume checkout and check the registration status. |
+| `POST /api/revolut/webhook` | Verify the event and read the subscription state from Revolut. |
+| `GET /api/me` | Return profile, status, access number or requested prefix, preferences, `subscriptionState`, `serviceEndsAt`, `canCancelSubscription` and `canDeleteAccount`. |
+| `POST /api/me/subscription/cancel` | Stop renewal and return `serviceEndsAt` in Unix seconds. The session stays open. |
+| `DELETE /api/me` | Stop billing, delete the account and sign out immediately. |
+| `POST /api/me/email/challenge` and `POST /api/me/email/verify` | Send an SES code and confirm a new personal email in the same session. |
+| `POST /api/me/email/username` | Replace the generated Bärbel mailbox username once. |
+| `POST /api/me/phone/challenge` and `POST /api/me/phone/verify` | Verify a replacement phone by SMS for an active account without a dedicated number. |
+| `GET /api/voices` and `GET /api/languages` | Return the portal voice and language choices. |
+| `POST /api/me/voice` and `POST /api/me/default-language` | Save an active account’s voice and default language independently. |
+| `GET /api/me/contacts`, `POST /api/me/contacts` and `DELETE /api/me/contacts` | List, add or remove [address book](address-book.md) entries. |
+| `POST /api/me/contacts/import` | Import a vCard file. |
 | `GET /api/me/services` | Return Gmail, Calendar and Contacts status for an active Enterprise account. |
 | `POST /api/me/services/{service}/connect` | Start Google consent for `gmail`, `calendar` or `contacts` and return the authorization URL. |
-| `GET /api/oauth/google/callback` | Validate and consume the OAuth attempt, exchange the code, save the grant and redirect back to the service settings. |
-| `DELETE /api/me/services/{service}` | Remove the account's service connection and delete its local grant once the last connection using it is removed. |
-| `POST /api/me/services/gmail/pin` | Issue or reissue the separate telephone keypad PIN to the verified mobile after recent phone authentication and a usable Gmail grant. |
-
-The operator stages and activates Pro accounts with local commands. Handle carrier credentials and Asterisk configuration through those commands and the existing installer.
+| `GET /api/oauth/google/callback` | Check and consume the OAuth attempt, exchange the code, save the grant and redirect to the service settings. |
+| `DELETE /api/me/services/{service}` | Remove a connection and prune its grant when the last link is gone. |
+| `POST /api/me/services/gmail/pin` | Send a keypad PIN to the verified phone after recent phone authentication and a usable Gmail grant. |
 
 ## Connected services
 
-The Google connection routes and phone tools require an active Enterprise account. Enable Enterprise for an existing account with `phone-assistant-server --enable-enterprise CONFIG ACCOUNT`.
+The operator enables Enterprise with `phone-assistant-server --enable-enterprise CONFIG ACCOUNT`. Google consent and disconnection are separate for Gmail, Calendar and Contacts. Gmail shows `pin_required` until the account has a four-digit keypad PIN. The server saves its hash after SMS acceptance. The six-digit portal codes are independent.
 
-- **Gmail** uses the existing read and send scopes. The service status shows `pin_required` after consent until a PIN has been provisioned. Reuse the current SMS transport and PIN hash format. Track delivery separately so a failed or uncertain issuance can be recovered. Signup codes and the Gmail keypad PIN have separate lifecycles.
-- **Calendar** uses the existing calendar-list and event scopes. It becomes available on the next call after the grant is saved.
-- **Contacts** uses the existing read-only scope. It becomes available on the next call after the grant is saved, including caller lookup under the existing screening permissions.
+The public portal uses a web OAuth client with the registered HTTPS callback. The private loopback portal can reuse a single stored desktop client. Each consent attempt binds a single-use state and PKCE verifier to the account, service and session. The portal validates the returned scopes before replacing a working connection. The next call reads the updated credentials. Disconnecting Gmail leaves self-notes available through the owner’s Bärbel mailbox.
 
-Use a web OAuth client with a fixed HTTPS callback. Reuse the existing scope and token validation code. Bind a short-lived, single-use `state` and PKCE verifier to the account, service and browser session. Request offline access and validate the scopes Google actually granted. Save through the existing transactional credential store, which updates the grant, scopes and service connection together. Preserve a working connection if new consent fails or returns insufficient scopes. Reuse a still-valid refresh token only when it covers the requested service and belongs to the same Google authorization. Report a revoked grant as requiring reconnection. The next call sees a connection or disconnection directly from SQLite. Confirm the production Google consent setup and any required verification before public signup. [Existing credential store](../src/Baerbel/Runtime/UserDatabase.hs#L47) · [Google web-server OAuth](https://developers.google.com/identity/protocols/oauth2/web-server)
+[PIN delivery](../src/Baerbel/Runtime/Accounts.hs) · [Google consent](../src/Baerbel/Runtime/Portal/Google.hs) · [Credential store](../src/Baerbel/Runtime/Store/Accounts.hs) · [Google web-server OAuth](https://developers.google.com/identity/protocols/oauth2/web-server)
 
-Keep the owner session usable if an optional connection disappears. Disconnecting Gmail disables its inbox tools. Emailed notes use the account’s Bärbel mailbox and its verified destination.
+## Operator and customer emails
 
-## Operator emails
+The portal uses SES and the [portal email templates](../config/instructions/en.yaml). The operator notice goes to `rules.mail_forwarding.to` with the name, plan, masked phone and registration ID. Pending Pro setup also includes the requested prefix. The customer welcome gives the Bärbel address and either the active number or the requested Pro prefix.
 
-Queue one email when the mobile is verified. Use **New Bärbel Standard registration** for an activated Standard account and **New Bärbel Pro registration — setup required** for a pending Pro account. Label verified country-interest requests separately. Include the name, country, plan, masked mobile, registration ID and current status. The configured private recipient can use the registration ID to look up the full record locally.
-
-A worker sends from a configured transactional mailbox to the operator address. Record acceptance and retry definite transient failures using the same event ID. For an uncertain submission, reconcile with the provider or flag it for operator review before resending. Activation and telephone access proceed independently of email delivery.
-
-## Delivery order and checks
-
-1. Add the SQLite migration, phone verification, Standard activation, live account lookup and registration email. Check that a newly verified Standard user reaches the shared number on the next call, and that duplicate submissions create one account and one notification.
-2. Add browser sessions and the Gmail, Calendar and Contacts activators. Check consent rejection, duplicate and wrong-account callbacks, partial scopes, disconnection, PIN delivery and the tool set on the next call.
-3. Add the manual Pro provisioning commands and per-account public routing. Check that a pending Pro account cannot take calls, two Pro numbers keep their owners and forwarding destinations separate, and a failed configuration apply leaves the registration available for retry.
+The mail worker marks each queue item `submitting` before sending. SES acceptance records `sent`. A definite failure returns the item to `pending`. An uncertain submission goes to `needs_review`. Billing notices give the end time in UTC and distinguish a stopped renewal from a failed payment. Deletion sends a separate confirmation directly after the account is removed.
 
 ## Revolut card payments
 
-Paid UK signups move to `awaiting_payment` after phone verification. `POST /api/me/payment` creates a Revolut customer and a subscription on the plan's variation (`rules.revolut.variations`) with the registration ID as external reference, and returns the setup order's card field token; it resumes that subscription while its setup order is payable. `web_subscriptions` links the registration to its subscription. Revolut's signed webhook (`POST /api/revolut/webhook`, HMAC-SHA256, five-minute window) only names a subscription; the portal reads its state back from Revolut, and an active subscription runs the same step that verification used to: activate Standard or queue Pro, plus the operator email. `GET /api/me/payment` asks Revolut itself after 20 quiet seconds. The secret key and webhook signing secret are private installation settings (`REVOLUT_SECRET_KEY`, `REVOLUT_WEBHOOK_SECRET`).
+Phone and email verification lead to `awaiting_payment`. `POST /api/me/payment` creates or resumes the Revolut subscription for the chosen plan. The first successful payment activates Standard or queues Pro for setup. `GET /api/me/payment` checks Revolut after 20 quiet seconds. The secret key and webhook signing secret are private installation settings.
+
+For cancellation the portal reads `current_cycle_id`, then fetches `/api/subscriptions/{subscription_id}/cycles/{cycle_id}` and saves the paid cutoff from `end_date`. It checks the cycle before asking Revolut to stop renewal. An overdue renewal starts an unpaid cycle, so its `start_date` is the last paid boundary. If cancellation arrives before payment confirmation, the cycle order distinguishes a paid signup from an abandoned checkout. See the [Merchant API schema](https://developer.revolut.com/docs/api/merchant/2026-10-06.yaml) and [subscription lifecycle](https://developer.revolut.com/docs/guides/merchant/billing-subscriptions/subscription-lifecycle).
+
+The signed webhook and the daily check both read the subscription from Revolut. They use the same database transition as a portal cancellation. PostgreSQL stores the deadline in `web_service_ends` and queues the notice in `web_subscription_mail`. A local worker checks for due deadlines at startup and every five seconds, independently of the daily provider check. It marks the registration `expired` and saves the previous status. A successful retry restores that status, including a pending Pro setup, without creating another account or welcome email.
+
+Expiry stops paid calls, tasks, mail and SMS. Customers keep their account, settings and assigned number until they explicitly delete the account. The English and German pages display the cutoff in local time. Email notices give the time in UTC. Enterprise and operator-created accounts remain operator-managed.
 
 ## Passkey sign-in (deferred)
 
-The first release uses SMS for browser sign-in. The design below is for a later release.
+The portal uses phone codes for sign-in. The following passkey routes and tables are proposals.
 
 Offer **Add a passkey** after phone verification and account activation. Standard users can enroll immediately. Pro users can enroll once their dedicated number is active. On later visits, a discoverable passkey lets the user sign in without typing a phone number. Both passkey and SMS sign-in issue the same browser session. Use SMS for recovery. Asterisk matches callers by verified mobile. Gmail's telephone PIN has its own phone authentication route.
 
@@ -106,7 +114,7 @@ Give each enrolled user a stable, random WebAuthn user handle. Store each unique
 | Method and path | Purpose |
 | --- | --- |
 | `POST /api/me/passkeys/options` | Start enrollment for a recently authenticated user and return creation options. |
-| `POST /api/me/passkeys/verify` | Verify the browser's WebAuthn registration response and save the public credential in SQLite. |
+| `POST /api/me/passkeys/verify` | Verify the browser's WebAuthn registration response and save the public credential in PostgreSQL. |
 | `POST /api/sign-in/passkey/options` | Issue a sign-in challenge for the browser and return request options for discoverable credentials. |
 | `POST /api/sign-in/passkey/verify` | Resolve the account from the credential and user handle, verify the signed response, and issue a browser session. |
 | `GET /api/me/passkeys` | List the signed-in user's passkeys with their creation and last-used dates. |

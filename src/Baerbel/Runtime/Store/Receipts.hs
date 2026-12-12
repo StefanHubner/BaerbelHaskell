@@ -5,25 +5,25 @@ module Baerbel.Runtime.Store.Receipts
 
 import Baerbel.Core.Error (Result)
 import Baerbel.Core.Events (Cursor(..))
-import Baerbel.Core.SMS (Delivery, Kind, kindText, resumeReservation)
+import Baerbel.Core.SMS (Delivery(Skipped), Kind, kindText, resumeReservation)
 import Baerbel.Runtime.Store.Database (AccountStore(..), transact)
 import Baerbel.Runtime.Store.Tables
-import Control.Monad (when)
-import Data.Maybe (isNothing)
 import Data.Text (Text)
 import Database.Beam
     ( QExpr, (&&.), (<-.), (==.), all_, default_, filter_, insertExpressions, insertValues, primaryKey, runInsert, runSelectReturningList
-    , runUpdate, select, update, val_ )
+    , runSelectReturningOne, runUpdate, select, update, val_ )
 import Database.Beam.Backend.SQL.BeamExtensions (anyConflict, conflictingFields, onConflictDoNothing, onConflictUpdateAll)
 import Database.Beam.Postgres (Pg, Postgres)
 import Database.Beam.Postgres.Full (insert, insertReturning, onConflict, runPgInsertReturningList)
 
 -- Reserves a mutation, or returns the fingerprint and result already saved under its request.
 reserveDelivery :: AccountStore -> Text -> Text -> Text -> Text -> IO (Result [(Text, Text)])
-reserveDelivery store service ident digest pending = transact "send_state_unavailable" (accountDatabase store) $ do
-  added <- runPgInsertReturningList (insertReturning (dbDeliveryReceipts schema) row (onConflict anyConflict onConflictDoNothing) (Just deliveryRequestId))
-  if null added then deliveries store service ident else pure []
-  where row = insertExpressions [Delivery (val_ (accountStoreId store)) (val_ service) (val_ ident) (val_ digest) (val_ pending) default_]
+reserveDelivery store service ident digest pending = transact "send_state_unavailable" (accountDatabase store) (added >>= existing)
+  where
+    added = runPgInsertReturningList (insertReturning (dbDeliveryReceipts schema) row (onConflict anyConflict onConflictDoNothing) (Just deliveryRequestId))
+    existing [] = deliveries store service ident
+    existing _ = pure []
+    row = insertExpressions [Delivery (val_ (accountStoreId store)) (val_ service) (val_ ident) (val_ digest) (val_ pending) default_]
 
 readDelivery :: AccountStore -> Text -> Text -> IO (Result [(Text, Text)])
 readDelivery store service ident = transact "send_state_unavailable" (accountDatabase store) (deliveries store service ident)
@@ -43,16 +43,21 @@ delivery store service ident row =
 -- Reserves a text, or resumes one already reserved: Nothing means send it. An outcome text whose message failed
 -- outright is sent as the fallback.
 reserveText :: AccountStore -> Text -> Text -> Kind -> IO (Result (Maybe Delivery))
-reserveText store ident digest kind = transact "sms_state_unavailable" (accountDatabase store) $ do
-  added <- runPgInsertReturningList (insertReturning (dbSmsReceipts schema) row (onConflict anyConflict onConflictDoNothing) (Just textRequestId))
-  if null added then resume else pure Nothing
+reserveText store ident digest kind = transact "sms_state_unavailable" (accountDatabase store) (active >>= reserve)
   where
+    -- The PBX event reader can outlive a subscription.
+    active = runSelectReturningOne (select (userId <$> serviceUser user))
+    reserve Nothing = pure (Just Skipped)
+    reserve (Just _) = added >>= existing
+    added = runPgInsertReturningList (insertReturning (dbSmsReceipts schema) row (onConflict anyConflict onConflictDoNothing) (Just textRequestId))
     row = insertExpressions [TextReceipt (val_ user) (val_ ident) (val_ digest) (val_ "uncertain") default_ (val_ (kindText kind)) (val_ False)]
-    resume = do
-      rows <- runSelectReturningList (select (fmap (\saved -> (textStatus saved, textKind saved, textFallback saved)) (filter_ mine (all_ (dbSmsReceipts schema)))))
-      let resumed = resumeReservation kind rows
-      when (isNothing resumed) (runUpdate (update (dbSmsReceipts schema) fallback mine))
-      pure resumed
+    existing [] = runSelectReturningList (select receipts) >>= resume . resumeReservation kind
+    existing _ = pure Nothing
+    receipts = details <$> filter_ mine (all_ (dbSmsReceipts schema))
+    details saved = (textStatus saved, textKind saved, textFallback saved)
+    resume Nothing = Nothing <$ runUpdate (update (dbSmsReceipts schema) fallback mine)
+    resume status = pure status
+
     fallback saved = mconcat
       [textStatus saved <-. val_ "uncertain", textKind saved <-. val_ "outcome", textFallback saved <-. val_ True, textFingerprint saved <-. val_ digest]
     mine saved = textUserId saved ==. val_ user &&. textRequestId saved ==. val_ ident

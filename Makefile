@@ -9,9 +9,10 @@ prepare:
 test: prepare
 	stack test
 
-check: test
+check: prepare
 	.tools/hlint src app test
-	haskell-language-server-wrapper typecheck src app test --cwd "$(CURDIR)"
+	stack test
+	find src app test -type f -name '*.hs' -exec haskell-language-server-wrapper typecheck {} +
 
 stage:
 	./scripts/package-release.sh ../frontend

@@ -33,10 +33,9 @@ contacts :: ContactsRules -> Send -> IO Execute
 contacts rules send = contactTool rules <$> googleContactSearch rules send
 
 googleContactSearch :: ContactsRules -> Send -> IO ContactSearch
-googleContactSearch rules send = do
-  ready <- onceSuccess (warm rules send)
-  pure (\query -> runExceptT (ExceptT ready >> ExceptT (retrieve query)))
+googleContactSearch rules send = lookupReady <$> onceSuccess (warm rules send)
   where
+    lookupReady ready query = runExceptT (ExceptT ready *> ExceptT (retrieve query))
     retrieve query = requestJSON send request parse
       where
         requested = searchLimit query + 1

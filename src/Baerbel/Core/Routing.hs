@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Baerbel.Core.Routing
   ( Permission(..), Provider(..), Route(..), RouteSettings(..)
-  , NumberValidator, normalizeDestination, isE164, parseRoutes, selectRoute, providerLabel, providerName
+  , NumberValidator, normalizeDestination, isE164, parseRoutes, domestic, selectRoute, providerLabel, providerName
   , RoutePhrases(..), announcement, routeValue
   ) where
 
@@ -26,9 +26,8 @@ data RouteSettings = RouteSettings
   -- The calling code of the account's own number, without its plus.
   { lineCode :: Text
   , telematicaEnabled :: Bool
-  , telematicaAvailable :: Bool
   , homeEnabled :: Bool
-  -- Calls to a country other than the outgoing line's (PHONE_ASSISTANT_CALLS_ABROAD).
+  -- Direct calls to a country other than the outgoing line's.
   , abroadAllowed :: Bool
   } deriving (Eq, Show)
 
@@ -67,19 +66,19 @@ isE164 number = normalizeDestination number == Right number
 
 -- The routing switches of an account whose own number has the given calling code.
 parseRoutes :: Text -> Settings -> Result RouteSettings
-parseRoutes code settings = RouteSettings code <$> switch "TELEMATICA_OUTBOUND_ENABLED" <*> pure True
+parseRoutes code settings = RouteSettings code <$> switch "TELEMATICA_OUTBOUND_ENABLED"
   <*> switch "HOME_PHONE_ENABLED" <*> switch "PHONE_ASSISTANT_CALLS_ABROAD"
   where switch = booleanSetting settings
+
+domestic :: RouteSettings -> Text -> Bool
+domestic settings = T.isPrefixOf ("+" <> lineCode settings)
 
 selectRoute :: NumberValidator -> RouteSettings -> Permission -> Text -> Result Route
 selectRoute _ _ Screening _ = Left (failure "owner_required")
 selectRoute _ settings Owner "home"
   | homeEnabled settings = Right (Route "home" Home False)
   | otherwise = Left (failure "home_phone_disabled")
-selectRoute validate settings Owner value = do
-  candidate <- normalizeDestination value
-  canonical <- validate candidate
-  chooseProvider settings canonical
+selectRoute validate settings Owner value = normalizeDestination value >>= validate >>= chooseProvider settings
 
 chooseProvider :: RouteSettings -> Text -> Result Route
 chooseProvider settings number
@@ -91,9 +90,9 @@ chooseProvider settings number
     austrian :: Bool
     austrian = T.isPrefixOf "+43" number
     available :: Bool
-    available = telematicaEnabled settings && telematicaAvailable settings
+    available = telematicaEnabled settings
     international :: Bool
-    international = not (T.isPrefixOf ("+" <> lineCode settings) number)
+    international = not (domestic settings number)
 
 providerLabel :: Provider -> Text
 providerLabel AA = "A&A"

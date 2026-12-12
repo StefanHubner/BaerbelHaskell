@@ -1,29 +1,33 @@
-# Architecture source
+# Bärbel function map
 
-The diagram shows the live Asterisk YAML and PostgreSQL-backed SIP layout
-activated at 2026-11-25T22:58:48Z. The loaded FastAGI listener matched both
-users. A repeat `make config` left Asterisk and Bärbel on the same
-processes while archiving the superseded inputs. See the [migration
-record](../docs/migration.md) for deployment and real-call evidence.
+[Open the linked SVG](BAERBEL_SYSTEM_ARCHITECTURE.svg) · [Full-size PNG](BAERBEL_SYSTEM_ARCHITECTURE.png) · [Editable Graphviz source](BAERBEL_SYSTEM_ARCHITECTURE.dot)
 
-Edit `BAERBEL_SYSTEM_ARCHITECTURE.dot`, then run `./architecture/render.sh`. The source uses explicit coordinates; preserve the owner/public columns and use Graphviz `neato -n2`. Use DejaVu Sans and inspect both generated views for clipping and crossing labels. Commit the DOT, SVG and PNG together. Do not edit generated views by hand.
+[![Owner calls, screening, tasks and the web portal share one PostgreSQL database](BAERBEL_SYSTEM_ARCHITECTURE.png)](BAERBEL_SYSTEM_ARCHITECTURE.svg)
 
-The implementation is divided by feature between `src/Baerbel/Core/` and `src/Baerbel/Runtime/`. **Functional Core** modules contain immutable values, parsing, decisions and state transitions. **Imperative Shell** modules own capabilities, mutable state, resource lifetimes and external operations. Runtime imports Core; Core never imports Runtime. Some Runtime modules re-export their feature's pure symbols, but the old module paths have been removed.
+Open the SVG directly from the checkout to follow its relative source links. Each box opens the main module for that step. The solid arrows follow selected call and data paths. Branches to notes and SMS are optional. All three call roles write dialogue events independently of delivery. The dashed arrow shows the permitted Haskell import direction.
 
-Solid diagram arrows show call or data flow. The dashed arrow shows the module dependency from `Baerbel.Runtime.*` to `Baerbel.Core.*`; it does not represent a network operation. The core receives values and returns values or decisions. It does not call providers, read files or obtain timestamps.
+## Where to start
 
-The architecture tests guard module placement, the Core import boundary and forbidden effect types/operations. Core's reviewed external imports are listed in [core-imports.txt](core-imports.txt). The compiler treats missing top-level signatures as errors. These checks support the boundary; changes to permitted external APIs still require review.
+[Main.hs](../app/Main.hs) selects the server mode. Both services read settings through [`loadInstallation`](../src/Baerbel/Runtime/Accounts.hs). [`withDatabase`](../src/Baerbel/Runtime/Store/Database.hs) applies [the PostgreSQL schema](../config/schema.sql) using `transact`. [`runAccounts`](../src/Baerbel/Runtime/Application.hs) starts the phone service. [`runPortal`](../src/Baerbel/Runtime/Portal.hs) starts the HTTP listener, email worker and billing worker.
 
-Phone-number validation now belongs to `Core.PhoneNumber`: `config/phone-numbers.json` holds the shared reference metadata, and startup constructs a pure validator shared by calls. Live cleanup stops bridge workers before a bounded provider close exchange, then reports whether closure was acknowledged. The existing PIN gate informs Live of successful local keypad verification before releasing its waiting protected tool.
+| Follow this path | Functions and decisions |
+| --- | --- |
+| Asterisk configuration | [`asteriskconfig`](../app/AsteriskMain.hs) calls [`preview`, `install` or `restore`](../src/Baerbel/Runtime/Asterisk.hs). The site settings, templates and [`sipLines`](../src/Baerbel/Runtime/Store/Accounts.hs) determine the installed routes. |
+| Account admission | [`accountIngress`](../src/Baerbel/Runtime/Accounts.hs) uses `identifyCaller` for owner access through FastAGI and `findAccount` to check the AMI channel. The [dialplan](../config/asterisk/extensions.conf.in) sets the account for public calls. |
+| Call dispatch | [`startAccounts`](../src/Baerbel/Runtime/Application.hs) checks for a pending outbound call before dispatching an inbound owner call. `accountCallHandler` loads `currentAccount` and opens [`withServices`](../src/Baerbel/Runtime/Services.hs). |
+| Owner tools | [`ownerSession`](../src/Baerbel/Runtime/Session.hs) assembles tools for [`runLiveSession`](../src/Baerbel/Runtime/Live.hs). [`selectRoute`](../src/Baerbel/Core/Routing.hs) chooses the direct-call provider and confirmation rule. |
+| Screening | [`incomingSession`](../src/Baerbel/Runtime/IncomingSession.hs) starts a restricted session. Its `workflow` uses `lookupKnown` to choose `forwardKnown` or `screenUnknown`. `submitDecision` calls [`evaluateDecision`](../src/Baerbel/Core/Incoming.hs), which uses `screenDecision` for screening responses. |
+| SMS notifications | [`accountSMS`](../src/Baerbel/Runtime/SMS.hs) uses [`reserveText`](../src/Baerbel/Runtime/Store/Receipts.hs) before sending an owner notification. |
+| Task intake | [`emailCommand` and `phoneCommand`](../src/Baerbel/Runtime/MailTasks.hs) both enter `runTask`. `runMailTurn` executes the selected action. For a call, `destination` resolves a contact or validates a number. |
+| Errands and reports | [`forErrand`](../src/Baerbel/Core/Call.hs) applies the [plan limits](../docs/task-matrix.md#call-policy) and calls `forParty` for language selection. [`placeOutboundCall`](../src/Baerbel/Runtime/OutboundCall.hs) originates an errand or report call. `claimOutbound` matches its returning audio socket. |
+| Self-notes | [`executeNote`](../src/Baerbel/Runtime/Notes.hs) manages the selected transcript. [`sendNote`](../src/Baerbel/Runtime/Mail.hs) packages the supplied summary with a [text attachment](../src/Baerbel/Core/MIME.hs). `sendFromOwner` submits through [`submitAccountMail`](../src/Baerbel/Runtime/MailAWS.hs) using the owner's Bärbel address. |
+| Transcripts | [`observeCall`](../src/Baerbel/Runtime/Trace.hs) applies [`projectSpeech`](../src/Baerbel/Core/Logging.hs). The `withTrace` worker batches events for [`saveTrace`](../src/Baerbel/Runtime/Store/Trace.hs). The admin view uses `transcriptCalls` and `callTranscript`, scoped by account and call ID. |
+| Portal and checkout | [`application` and `route`](../src/Baerbel/Runtime/Portal.hs) dispatch the [HTTP requests](../docs/interfaces.md#website-and-portal-api). [`startCheckout`](../src/Baerbel/Runtime/Portal/Payments.hs) starts payment. Explicit account deletion uses `closeAccount`. |
+| Subscription changes | For ending subscriptions, [`cancelSubscription` and `settleSubscription`](../src/Baerbel/Runtime/Portal/Payments.hs) use [`cycleRequest` and `paidUntil`](../src/Baerbel/Core/Portal/Revolut.hs) to resolve the paid period. [`confirmSubscription`](../src/Baerbel/Runtime/Store/Portal.hs) uses `scheduleEnd` to store the cutoff. |
+| Expiry and recovery | [`billingWorker`](../src/Baerbel/Runtime/Portal.hs) reconciles daily. [`expireServices` and `restoreService`](../src/Baerbel/Runtime/Store/Portal.hs) preserve setup state. [`serviceActive`](../src/Baerbel/Runtime/Store/Tables.hs) restricts paid operations while portal sign-in remains available. |
 
-The corrective source now calculates continuous audio deadlines in `Core.Concurrent`; Runtime reads the clock, waits and preserves pause/preview suppression before delivery. Tool logs add only the failure code to their existing metadata. These changes preserve the diagram topology. Their local and focused target-provider checks passed; they remain included in active release `559d2cdf…` as recorded in [the release record](../docs/migration.md#live-only-release-activated).
+## Maintaining the diagram
 
-The source now has one production speech path: Live WebSocket audio with its delegated response backend. The unused STT/chat/TTS pipeline is removed. Production combines the shared policy and credentials in one private `global.yaml`. The database schema in `config/users.sql` covers account types, users, OAuth clients and grants, connections, memory, receipts and cursors. The reference metadata and development TTS fixtures remain separate. The latest route check exercised the running FastAGI listener.
+Edit the DOT file, keeping the owner and screening paths separate. From the backend root run `./architecture/render.sh`. The renderer uses Graphviz `neato -n2`, explicit positions and DejaVu Sans. Check the SVG source links and inspect both views for label overlap. Keep the DOT, SVG and PNG together. These files are outside the deployment archive.
 
-The design preserves existing call paths and owner/public permissions; deployment reuses the existing service. The detailed module and effect boundaries are described in [architecture.md](../docs/architecture.md). Keep policy, call flow and deployment claims consistent across those files. No private numbers, credentials or tokens belong here.
-
-The account deployment adds a shared Standard entry number and a dedicated Pro route on the existing Asterisk service. The diagram shows the deployed routes. FastAGI matches the registered caller number, and AMI supplies the account for each authorized or restricted call. The Bristol owner route has been exercised on a real call.
-
-The Bristol correction gives the shared number and dedicated Pro number separate Asterisk SIP credentials. The routing trace records only the selected route and outcome.
-
-The `asteriskconfig` installer combines the private site YAML, checked-in Asterisk templates and SIP account rows in PostgreSQL. It applies generated files and module includes to an existing or stock Asterisk installation. The site YAML, shared instructions and tool catalogue are installed beside `global.yaml` under `/etc/phone-assistant/`.
+[Architecture and boundaries](../docs/architecture.md) · [Network interfaces](../docs/interfaces.md) · [Source inventory](../docs/source-inventory.md) · [Release evidence](../docs/migration.md)

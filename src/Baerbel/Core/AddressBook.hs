@@ -1,5 +1,6 @@
 module Baerbel.Core.AddressBook where
 
+import qualified Data.Bifunctor as Bifunctor
 import Baerbel.Core.Contacts (Candidate(..), Phone(..), Search(..), SearchResult(..))
 import Baerbel.Core.Error (Result, failure)
 import Baerbel.Core.JSON (jsonOptions)
@@ -39,10 +40,9 @@ validateContact :: [Text] -> NumberValidator -> Text -> Contact -> Result Contac
 validateContact prefixes validate account contact
   | T.length name > 120 || not (T.any isAlpha name) || T.any isControl name = Left (failure "invalid_contact_name")
   | T.length label > 40 || T.any isControl label = Left (failure "invalid_contact_label")
-  | otherwise = do
-      phone <- either (const (Left (failure "invalid_contact_number"))) Right (validate international)
-      pure (Contact name phone label)
+  | otherwise = contactWith <$> Bifunctor.first (const (failure "invalid_contact_number")) (validate international)
   where
+    contactWith phone = Contact name phone label
     name = T.unwords (T.words (contactName contact))
     label = T.unwords (T.words (contactLabel contact))
     original = T.strip (contactNumber contact)

@@ -193,10 +193,10 @@ bounds zones selected event = case (eventStart event, eventEnd event) of
       (Just first, Just lastDay, _, _) -> (,, True) <$> midnightFor first <*> midnightFor lastDay
       (_, _, Just first, Just lastTime) -> (,, False) <$> parseInstant first <*> parseInstant lastTime
       _ -> Left (failure "calendar_invalid_event")
-    midnightFor dayText = do
-      name <- orFailure "calendar_unknown_time_zone" selected
-      day <- parseDay dayText
-      either (const (Left (failure "calendar_unknown_time_zone"))) Right (localInstant zones name (LocalTime day midnight))
+    midnightFor dayText = ((,) <$> zone <*> parseDay dayText) >>= local
+      where
+        zone = orFailure "calendar_unknown_time_zone" selected
+        local (name, day) = Bifunctor.first (const (failure "calendar_unknown_time_zone")) (localInstant zones name (LocalTime day midnight))
     ordered result@(first, lastTime, _)
       | lastTime <= first = Left (failure "calendar_invalid_event")
       | otherwise = Right result
@@ -208,13 +208,10 @@ visible event = eventStatus event /= Just "cancelled" && not declined
     declined = any (\item -> attendeeSelf item == Just True && attendeeResponseStatus item == Just "declined") attendees
 
 summarizeEvent :: CalendarRules -> TimeZones -> CalendarEntry -> Event -> (UTCTime, UTCTime, Bool) -> Result EventSummary
-summarizeEvent rules zones entry event (start, end, allDay) = do
-  first <- zonedInstant zones selected start
-  lastTime <- zonedInstant zones selected end
-  let beginning = format first
-      finish = format lastTime
-  Right (EventSummary (entryId entry) (entryName rules entry) selected ident title beginning finish allDay location busy)
+summarizeEvent rules zones entry event (start, end, allDay) = summary <$> display start <*> display end
   where
+    display = fmap format . zonedInstant zones selected
+    summary beginning finish = EventSummary (entryId entry) (entryName rules entry) selected ident title beginning finish allDay location busy
     selected | allDay = fromMaybe (calendarZone rules) (entryTimeZone entry)
              | otherwise = calendarZone rules
     format :: ZonedTime -> Text
@@ -234,7 +231,13 @@ entryName :: CalendarRules -> CalendarEntry -> Text
 entryName rules entry = Text.take (calendarTitleChars rules) chosen
   where chosen = nonempty (nonempty (calendarUnnamed rules) (entrySummary entry)) (entrySummaryOverride entry)
 
-data Discovery = Discovery {discoveredEntries :: [CalendarEntry], discoveredComplete :: Bool, discoveredError :: Maybe Text}
+data CoverageEnd = Complete | PageLimit | PageFailure Failure
+
+data Pages a = Pages [a] CoverageEnd
+
+data PageStep a = Continue (PageState a) | Finished (Pages a)
+
+type PageItems a = Either (Failure, [a]) (Int, [a], Set.Set Text, Bool)
 
 data PageState a = PageState
   { pageNumber :: Int, pageScanned :: Int, pageItems :: [a]
@@ -257,20 +260,19 @@ calendarPageRequest rules state = get (calendarHttp rules) (calendarCalendarUrl 
     params = [textParam "showDeleted" "false", textParam "showHidden" "true", textParam "maxResults" (Text.pack (show (calendarListPageSize rules))), textParam "fields" (calendarListFields rules)]
       <> maybe [] (pure . textParam "pageToken") token
 
-calendarPage :: CalendarRules -> PageState CalendarEntry -> Result CalendarPage -> Either Discovery (PageState CalendarEntry)
-calendarPage _ state (Left issue) = Left (Discovery (pageItems state) False (Just (failureCode issue)))
-calendarPage rules state (Right response) = case collected of
-  Left (issue, entries) -> Left (Discovery entries False (Just (failureCode issue)))
-  Right (count, entries, known, cut) -> advanceCalendars rules updated cut (listNextPageToken response)
-    where updated = state {pageScanned = count, pageItems = entries, pageIds = known}
+calendarPage :: CalendarRules -> PageState CalendarEntry -> CalendarPage -> PageStep CalendarEntry
+calendarPage rules state response = finishPage rules state (listNextPageToken response) collected
   where collected = collectCalendars rules (pageScanned state) (pageItems state) (pageIds state) (fromMaybe [] (listItems response))
 
-advanceCalendars :: CalendarRules -> PageState CalendarEntry -> Bool -> Maybe Text -> Either Discovery (PageState CalendarEntry)
-advanceCalendars _ state True _ = Left (Discovery (pageItems state) False Nothing)
-advanceCalendars rules state False token = case nextPage rules token state of
-  Left issue -> Left (Discovery (pageItems state) False (Just (failureCode issue)))
-  Right Nothing -> Left (Discovery (pageItems state) True Nothing)
-  Right (Just next) -> Right next
+finishPage :: CalendarRules -> PageState a -> Maybe Text -> PageItems a -> PageStep a
+finishPage _ _ _ (Left (issue, found)) = Finished (Pages found (PageFailure issue))
+finishPage rules state token (Right (count, found, known, cut))
+  | cut = Finished (Pages found PageLimit)
+  | otherwise = case nextPage rules token updated of
+      Left issue -> Finished (Pages found (PageFailure issue))
+      Right Nothing -> Finished (Pages found Complete)
+      Right (Just next) -> Continue next
+  where updated = state {pageScanned = count, pageItems = found, pageIds = known}
 
 data CalendarIdentity = CalendarIdentity
   { identityCalendarId :: Text, identityCalendarName :: Text, identityAccessRole :: Text
@@ -293,7 +295,7 @@ normalizeEntry rules entry = entry {entryAccessRole = Just role, entryTimeZone =
       | Text.length name <= calendarZoneChars rules = Just name
       | otherwise = Nothing
 
-collectCalendars :: CalendarRules -> Int -> [CalendarEntry] -> Set.Set Text -> [Value] -> Either (Failure, [CalendarEntry]) (Int, [CalendarEntry], Set.Set Text, Bool)
+collectCalendars :: CalendarRules -> Int -> [CalendarEntry] -> Set.Set Text -> [Value] -> PageItems CalendarEntry
 collectCalendars _ scanned found ids [] = Right (scanned, found, ids, False)
 collectCalendars rules scanned found ids (value : rest)
   | scanned >= calendarCalendarLimit rules = Right (scanned, found, ids, True)
@@ -301,7 +303,7 @@ collectCalendars rules scanned found ids (value : rest)
       Left issue -> Left (issue, found)
       Right entry -> collectCalendar rules scanned found ids rest (normalizeEntry rules entry)
 
-collectCalendar :: CalendarRules -> Int -> [CalendarEntry] -> Set.Set Text -> [Value] -> CalendarEntry -> Either (Failure, [CalendarEntry]) (Int, [CalendarEntry], Set.Set Text, Bool)
+collectCalendar :: CalendarRules -> Int -> [CalendarEntry] -> Set.Set Text -> [Value] -> CalendarEntry -> PageItems CalendarEntry
 collectCalendar rules scanned found ids rest entry
   | entryDeleted entry == Just True = next found ids
   | Text.null ident || Text.length ident > calendarIdChars rules || Text.any (< ' ') ident = Left (failure "calendar_invalid_calendar_list", found)
@@ -325,42 +327,33 @@ eventPageRequest rules first lastTime query entry state = get (calendarHttp rule
       textParam "maxResults" (Text.pack (show (calendarEventPageSize rules))), textParam "maxAttendees" (Text.pack (show (calendarMaxAttendees rules)))] <> optionalQuery <> maybe [] (pure . textParam "pageToken") token
     optionalQuery = [textParam "q" query | not (Text.null query)]
 
-eventPage :: CalendarRules -> TimeZones -> UTCTime -> UTCTime -> CalendarEntry -> PageState CalendarEvent -> Result EventPage -> Either (Result ([CalendarEvent], Bool)) (PageState CalendarEvent)
-eventPage _ _ _ _ _ _ (Left issue) = Left (Left issue)
-eventPage rules zones first lastTime entry state (Right response) = case collected of
-  Left issue -> Left (Left issue)
-  Right (count, values, known, cut) -> advanceEvents rules updated cut (eventsNextPageToken response)
-    where updated = state {pageScanned = count, pageItems = values, pageIds = known}
+eventPage :: CalendarRules -> TimeZones -> UTCTime -> UTCTime -> CalendarEntry -> PageState CalendarEvent -> EventPage -> PageStep CalendarEvent
+eventPage rules zones first lastTime entry state response = finishPage rules state (eventsNextPageToken response) collected
   where collected = collectEvents rules zones first lastTime entry (pageScanned state) (pageItems state) (pageIds state) (fromMaybe [] (eventsItems response))
 
-advanceEvents :: CalendarRules -> PageState CalendarEvent -> Bool -> Maybe Text -> Either (Result ([CalendarEvent], Bool)) (PageState CalendarEvent)
-advanceEvents _ state True _ = Left (Right (pageItems state, True))
-advanceEvents rules state False token = case nextPage rules token state of
-  Left issue -> Left (Left issue)
-  Right Nothing -> Left (Right (pageItems state, False))
-  Right (Just next) -> Right next
-
-collectEvents :: CalendarRules -> TimeZones -> UTCTime -> UTCTime -> CalendarEntry -> Int -> [CalendarEvent] -> Set.Set Text -> [Value] -> Result (Int, [CalendarEvent], Set.Set Text, Bool)
+collectEvents :: CalendarRules -> TimeZones -> UTCTime -> UTCTime -> CalendarEntry -> Int -> [CalendarEvent] -> Set.Set Text -> [Value] -> PageItems CalendarEvent
 collectEvents _ _ _ _ _ scanned found ids [] = Right (scanned, found, ids, False)
 collectEvents rules zones first lastTime entry scanned found ids (value : rest)
   | scanned >= calendarEventScanLimit rules = Right (scanned, found, ids, True)
-  | otherwise = decodeValue "calendar_invalid_response" value >>= collectEvent rules zones first lastTime entry scanned found ids rest
+  | otherwise = Bifunctor.first (, found) (decodeValue "calendar_invalid_response" value) >>= collectEvent rules zones first lastTime entry scanned found ids rest
 
-collectEvent :: CalendarRules -> TimeZones -> UTCTime -> UTCTime -> CalendarEntry -> Int -> [CalendarEvent] -> Set.Set Text -> [Value] -> Event -> Result (Int, [CalendarEvent], Set.Set Text, Bool)
+collectEvent :: CalendarRules -> TimeZones -> UTCTime -> UTCTime -> CalendarEntry -> Int -> [CalendarEvent] -> Set.Set Text -> [Value] -> Event -> PageItems CalendarEvent
 collectEvent rules zones first lastTime entry scanned found ids rest event
   | not (visible event) = next found ids
-  | otherwise = bounds zones (entryTimeZone entry) event >>= include
+  | otherwise = firstError (bounds zones (entryTimeZone entry) event) >>= include
   where
+    firstError :: Result a -> Either (Failure, [CalendarEvent]) a
+    firstError = Bifunctor.first (, found)
     ident = fromMaybe "" (eventId event)
-    next :: [CalendarEvent] -> Set.Set Text -> Result (Int, [CalendarEvent], Set.Set Text, Bool)
+    next :: [CalendarEvent] -> Set.Set Text -> PageItems CalendarEvent
     next values known = collectEvents rules zones first lastTime entry (scanned + 1) values known rest
-    include :: (UTCTime, UTCTime, Bool) -> Result (Int, [CalendarEvent], Set.Set Text, Bool)
+    include :: (UTCTime, UTCTime, Bool) -> PageItems CalendarEvent
     include period@(begin, end, _)
       | end <= first || begin >= lastTime = next found ids
-      | Text.null ident || Text.length ident > calendarIdChars rules = Left (failure "calendar_invalid_response")
+      | Text.null ident || Text.length ident > calendarIdChars rules = Left (failure "calendar_invalid_response", found)
       | Set.member ident ids = next found ids
-      | otherwise = summarizeEvent rules zones entry event period >>= appendSummary begin
-    appendSummary :: UTCTime -> EventSummary -> Result (Int, [CalendarEvent], Set.Set Text, Bool)
+      | otherwise = firstError (summarizeEvent rules zones entry event period) >>= appendSummary begin
+    appendSummary :: UTCTime -> EventSummary -> PageItems CalendarEvent
     appendSummary begin summaryValue = next (found <> [(begin, summaryValue)]) (Set.insert ident ids)
 
 row :: CalendarRules -> CalendarEntry -> Text -> Maybe Text -> CalendarRow
@@ -409,21 +402,27 @@ scheduleScans rules selectionError = snd . mapAccumL choose 0
       | count >= calendarCalendarsChecked rules = Just "calendar_limit"
       | otherwise = Nothing
 
-scannedCalendar :: CalendarRules -> CalendarEntry -> Result ([CalendarEvent], Bool) -> ScannedCalendar
-scannedCalendar rules entry result = case result of
-  Left issue -> ([], row rules entry "failed" (Just (failureCode issue)))
-  Right (events, True) -> (events, row rules entry "partial" (Just "event_scan_limit"))
-  Right (events, False) -> (events, row rules entry "complete" Nothing)
+scannedCalendar :: CalendarRules -> CalendarEntry -> Pages CalendarEvent -> ScannedCalendar
+scannedCalendar rules entry (Pages events end) = (events, row rules entry status reason)
+  where
+    (status, reason) = case end of
+      Complete -> ("complete", Nothing)
+      PageLimit -> ("partial", Just "event_scan_limit")
+      PageFailure issue | null events -> ("failed", Just (failureCode issue))
+                        | otherwise -> ("partial", Just (failureCode issue))
 
-scanResults :: Discovery -> Maybe Text -> [ScannedCalendar] -> ([CalendarEvent], Coverage)
-scanResults discovery selectionError results = (events, coverage)
+scanResults :: CoverageEnd -> Maybe Text -> [ScannedCalendar] -> ([CalendarEvent], Coverage)
+scanResults end selectionError results = (events, coverage)
   where
     rows = map snd results
     events = concatMap fst results
-    complete = discoveredComplete discovery && isNothing selectionError && all ((== "complete") . rowStatus) rows
+    complete = listComplete && isNothing selectionError && all ((== "complete") . rowStatus) rows
     checkedCount = length (filter (\item -> rowStatus item `elem` ["complete", "partial"]) rows)
-    truncated = not (discoveredComplete discovery) && isNothing (discoveredError discovery)
-    coverage = Coverage complete (discoveredComplete discovery) (Nullable (discoveredError discovery)) truncated (length rows) checkedCount rows selectionError
+    (listComplete, truncated, issue) = case end of
+      Complete -> (True, False, Nothing)
+      PageLimit -> (False, True, Nothing)
+      PageFailure problem -> (False, False, Just (failureCode problem))
+    coverage = Coverage complete listComplete (Nullable issue) truncated (length rows) checkedCount rows selectionError
 
 agenda :: CalendarRules -> AgendaRequest -> ([CalendarEvent], Coverage) -> Value
 agenda rules request (events, coverage) = combine [toJSON output, toJSON changed]
@@ -490,68 +489,59 @@ confirmReceipt rules zones expected resource response = case bounds zones (Just 
     entry = CalendarEntry "primary" (Just (calendarPrimaryName rules)) Nothing (Just "owner") (Just True) Nothing (Just (calendarZone rules))
     recipients = map emailEmail (resourceAttendees resource)
     render :: (UTCTime, UTCTime, Bool) -> Result Value
-    render actual = do
-      summaryValue <- summarizeEvent rules zones entry response actual
-      let created = Created "ok" True summaryValue recipients (not (null recipients)) False
-      Right (toJSON created)
+    render = fmap (toJSON . created) . summarizeEvent rules zones entry response
+    created summaryValue = Created "ok" True summaryValue recipients (not (null recipients)) False
 
 prepareCreate :: CalendarRules -> TimeZones -> CreateArgs -> Result CreateRequest
 prepareCreate rules zones args
   | length (createAttendees args) > calendarAttendeeLimit rules = Left (failure "invalid_calendar_attendees")
-  | otherwise = do
-      title <- textValue (calendarCreateTitleChars rules) True (createSummary args)
-      description <- optionalText (calendarDescriptionChars rules) False (createDescription args)
-      location <- optionalText (calendarCreateLocationChars rules) True (createLocation args)
-      period <- parsePeriod (createStart args) (createEnd args)
-      recipients <- traverse address (createAttendees args)
-      start <- zonedInstant zones (calendarZone rules) (periodStart period)
-      end <- zonedInstant zones (calendarZone rules) (periodEnd period)
-      let normalized = CreateArgs title (isoZoned start) (isoZoned end) description location (nub recipients) (createAllowConflicts args)
-      Right (CreateRequest normalized period)
+  | otherwise = fields >>= schedule
+  where
+    fields = (,,,) <$> textValue (calendarCreateTitleChars rules) True (createSummary args)
+                   <*> optionalText (calendarDescriptionChars rules) False (createDescription args)
+                   <*> optionalText (calendarCreateLocationChars rules) True (createLocation args)
+                   <*> parsePeriod (createStart args) (createEnd args)
+    local = fmap isoZoned . zonedInstant zones (calendarZone rules)
+    recipients = nub <$> traverse address (createAttendees args)
+    schedule (title, description, location, period) = build <$> recipients <*> local (periodStart period) <*> local (periodEnd period)
+      where
+        build people start end = CreateRequest normalized period
+          where normalized = CreateArgs title start end description location people (createAllowConflicts args)
 
 parsePeriod :: Text -> Text -> Result Period
-parsePeriod start end = do
-  first <- parseInstant start
-  lastTime <- parseInstant end
-  case Period first lastTime of
-    period | lastTime > first -> Right period
-    _ -> Left (failure "calendar_end_must_follow_start")
+parsePeriod start end = (Period <$> parseInstant start <*> parseInstant end) >>= ordered
+  where
+    ordered period
+      | periodEnd period > periodStart period = Right period
+      | otherwise = Left (failure "calendar_end_must_follow_start")
 
 optionalText :: Int -> Bool -> Text -> Result Text
 optionalText _ _ "" = Right ""
 optionalText cap header value = textValue cap header value
 
 prepareSearch :: CalendarRules -> TimeZones -> SearchArgs -> Result AgendaRequest
-prepareSearch rules zones args = do
-  first <- parseDay (searchStartDate args)
-  lastDay <- parseDay (searchEndDate args)
-  prepareDateRange rules zones args first lastDay
+prepareSearch rules zones args = days >>= uncurry (prepareDateRange rules zones args)
+  where days = (,) <$> parseDay (searchStartDate args) <*> parseDay (searchEndDate args)
 
 prepareDateRange :: CalendarRules -> TimeZones -> SearchArgs -> Day -> Day -> Result AgendaRequest
 prepareDateRange rules zones args first lastDay
   | lastDay < first || lastDay >= fromGregorian 9999 12 31 = Left (failure "invalid_calendar_date_range")
-  | otherwise = do
-      query <- optionalText (calendarFilterChars rules) True (searchQuery args)
-      selection <- optionalText (calendarFilterChars rules) True (searchCalendar args)
-      period <- datePeriod rules zones first lastDay
-      let normalized = args {searchQuery = query, searchCalendar = selection}
-      Right (AgendaRequest DateRange normalized period)
+  | otherwise = AgendaRequest DateRange <$> normalized <*> datePeriod rules zones first lastDay
+  where
+    validate = optionalText (calendarFilterChars rules) True
+    normalized = filters <$> validate (searchQuery args) <*> validate (searchCalendar args)
+    filters query selection = args {searchQuery = query, searchCalendar = selection}
 
 prepareAgenda :: CalendarRules -> TimeZones -> AgendaArgs -> Result AgendaRequest
-prepareAgenda rules zones args = do
-  day <- parseDay (agendaDate args)
-  period <- datePeriod rules zones day day
-  let normalized = SearchArgs (agendaDate args) (agendaDate args) "" ""
-  Right (AgendaRequest SingleDay normalized period)
+prepareAgenda rules zones args = AgendaRequest SingleDay normalized <$> (parseDay date >>= single)
+  where
+    date = agendaDate args
+    normalized = SearchArgs date date "" ""
+    single day = datePeriod rules zones day day
 
 datePeriod :: CalendarRules -> TimeZones -> Day -> Day -> Result Period
-datePeriod rules zones firstDay lastDay = do
-  let following = addDays 1 lastDay
-      beginning = LocalTime firstDay midnight
-      end = LocalTime following midnight
-  first <- localInstant zones (calendarZone rules) beginning
-  lastTime <- localInstant zones (calendarZone rules) end
-  Right (Period first lastTime)
+datePeriod rules zones firstDay lastDay = Period <$> start firstDay <*> start (addDays 1 lastDay)
+  where start day = localInstant zones (calendarZone rules) (LocalTime day midnight)
 
 prepareCommand :: CalendarRules -> TimeZones -> Text -> Value -> Result CalendarCommand
 prepareCommand rules zones name arguments = case name of

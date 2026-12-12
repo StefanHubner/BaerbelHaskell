@@ -54,30 +54,29 @@ validateSize kind size
   | otherwise = Right ()
 
 encodePacket :: Packet -> Result ByteString
-encodePacket (Packet kind payload) = do
-  let size = B.length payload
-  validateSize kind size
-  let upper = fromIntegral (size `div` 256)
-      lower = fromIntegral (size `mod` 256)
-      header = B.pack [kindByte kind, upper, lower]
-  pure (header <> payload)
+encodePacket (Packet kind payload) = header <> payload <$ validateSize kind size
+  where
+    size = B.length payload
+    upper = fromIntegral (size `div` 256)
+    lower = fromIntegral (size `mod` 256)
+    header = B.pack [kindByte kind, upper, lower]
 
 parseHeader :: ByteString -> Result (PacketKind, Int)
 parseHeader bytes = case B.unpack bytes of
-  [tag, upper, lower] -> do
-    kind <- parseKind tag
-    let size = fromIntegral upper * 256 + fromIntegral lower
-    validateSize kind size
-    pure (kind, size)
+  [tag, upper, lower] -> parseKind tag >>= checked
+    where
+      size = fromIntegral upper * 256 + fromIntegral lower
+      checked kind = (kind, size) <$ validateSize kind size
   _ -> Left (failure "audiosocket_incomplete_header")
 
 decodePacket :: ByteString -> Result (Packet, ByteString)
-decodePacket bytes = do
-  let (header, body) = B.splitAt 3 bytes
-  (kind, size) <- parseHeader header
-  case B.splitAt size body of
-    (payload, remaining) | B.length payload == size -> Right (Packet kind payload, remaining)
-    _ -> Left (failure "audiosocket_incomplete_payload")
+decodePacket bytes = parseHeader header >>= split
+  where
+    (header, body) = B.splitAt 3 bytes
+    split (kind, size)
+      | B.length body < size = Left (failure "audiosocket_incomplete_payload")
+      | otherwise = Right (Packet kind payload, remaining)
+      where (payload, remaining) = B.splitAt size body
 
 uuidText :: ByteString -> Result Text
 uuidText bytes

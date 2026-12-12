@@ -1,5 +1,28 @@
 # Migration evidence
 
+## Release 8a412acf
+
+On 11 December 2026, the local archive, the miniserver's `staged` link
+and the working directories of both active services (`phone-assistant` and
+`baerbel-portal`) matched the same SHA-256 digest.
+
+```text
+8a412acf256148edd1bd6083f7ba07db0cbe233b54fb7916419639047c19b0e0
+```
+
+Asterisk was active. The three stripped executables matched the local build.
+All 25 configuration files and 72 packaged frontend files matched the workspace.
+`BUILD.txt` records a modified checkout based on `61cfc75`. The commit alone
+does not reproduce the release.
+
+HLint reported no hints, 486 Haskell examples passed and HLS checked all
+184 Haskell files. The frontend suite passed 22 tests. Call and subscription
+tests used simulations. Live verification still needs a German-language errand
+to a UK number, a check for repeated questions and delivery of a self-note
+with its text attachment. No live subscription was cancelled for testing.
+
+[Deployment checks](deployment.md#install-the-staged-release) · [Source inventory](source-inventory.md#release-8a412acf) · [Function map](../architecture/README.md)
+
 ## Provider tool files and shared outcome messages
 
 On 2026-11-25 at 23:51 UTC, the miniserver ran release

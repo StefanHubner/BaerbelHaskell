@@ -13,49 +13,42 @@ import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import Data.Aeson hiding (Result)
 import Data.Text ( Text )
-import Data.Time ( UTCTime )
 
-listCalendars :: CalendarRules -> Send -> IO Discovery
-listCalendars rules send = loop initialPage
+readPages :: Int -> Int -> (PageState a -> IO (Result page)) -> (PageState a -> page -> PageStep a) -> IO (Pages a)
+readPages pageLimit itemLimit fetch advance = loop initialPage
   where
-  loop :: PageState CalendarEntry -> IO Discovery
-  loop state
-    | pageNumber state >= calendarListPages rules || pageScanned state >= calendarCalendarLimit rules = pure (Discovery (pageItems state) False Nothing)
-    | otherwise = do
-      let request = calendarPageRequest rules state
-      response <- requestJSON send request (decodeValue "calendar_invalid_calendar_list")
-      either pure loop (calendarPage rules state response)
+    loop state
+      | pageNumber state >= pageLimit || pageScanned state >= itemLimit = pure (Pages (pageItems state) PageLimit)
+      | otherwise = fetch state >>= either (pure . Pages (pageItems state) . PageFailure) (step . advance state)
+    step (Continue next) = loop next
+    step (Finished results) = pure results
 
-listEvents :: CalendarRules -> Send -> TimeZones -> UTCTime -> UTCTime -> Text -> CalendarEntry -> IO (Result ([CalendarEvent], Bool))
-listEvents rules send zones first lastTime query entry = loop initialPage
+listCalendars :: CalendarRules -> Send -> IO (Pages CalendarEntry)
+listCalendars rules send = readPages (calendarListPages rules) (calendarCalendarLimit rules) fetch (calendarPage rules)
+  where fetch state = requestJSON send (calendarPageRequest rules state) (decodeValue "calendar_invalid_calendar_list")
+
+listEvents :: CalendarRules -> Send -> TimeZones -> Period -> Text -> CalendarEntry -> IO (Pages CalendarEvent)
+listEvents rules send zones period query entry = readPages (calendarEventPages rules) (calendarEventScanLimit rules) fetch advance
   where
-  loop :: PageState CalendarEvent -> IO (Result ([CalendarEvent], Bool))
-  loop state
-    | pageNumber state >= calendarEventPages rules || pageScanned state >= calendarEventScanLimit rules = pure (Right (pageItems state, True))
-    | otherwise = do
-      let request = eventPageRequest rules first lastTime query entry state
-      response <- requestJSON send request (decodeValue "calendar_invalid_response")
-      either pure loop (eventPage rules zones first lastTime entry state response)
+    first = periodStart period
+    lastTime = periodEnd period
+    advance = eventPage rules zones first lastTime entry
+    fetch state = requestJSON send (eventPageRequest rules first lastTime query entry state) (decodeValue "calendar_invalid_response")
 
 scan :: CalendarRules -> Send -> TimeZones -> Period -> Text -> Text -> IO ([CalendarEvent], Coverage)
-scan rules send zones period query selection = do
-  discovery <- listCalendars rules send
-  let (entries, selectionError) = selectCalendars rules selection (discoveredEntries discovery)
-      tasks = scheduleScans rules selectionError entries
-  results <- boundedMap (calendarConcurrency rules) scanOne tasks
-  pure (scanResults discovery selectionError results)
+scan rules send zones period query selection = listCalendars rules send >>= scanDiscovered
   where
-    scanOne :: (CalendarEntry, Maybe Text) -> IO ScannedCalendar
+    scanDiscovered (Pages calendars end) = scanResults end selectionError <$> boundedMap (calendarConcurrency rules) scanOne tasks
+      where
+        (entries, selectionError) = selectCalendars rules selection calendars
+        tasks = scheduleScans rules selectionError entries
     scanOne (entry, Just reason) = pure ([], row rules entry "skipped" (Just reason))
-    scanOne (entry, Nothing) = do
-      result <- listEvents rules send zones (periodStart period) (periodEnd period) query entry
-      pure (scannedCalendar rules entry result)
+    scanOne (entry, Nothing) = scannedCalendar rules entry <$> listEvents rules send zones period query entry
 
 createEvent :: CalendarRules -> Send -> Durable -> Existing -> TimeZones -> Text -> CreateRequest -> IO (Result Value)
-createEvent rules send durable existing zones requestId request = runExceptT $ do
-  previous <- ExceptT (existing requestId "calendar_create" normalized)
-  maybe create pure previous
+createEvent rules send durable existing zones requestId request = runExceptT (previous >>= maybe create pure)
   where
+    previous = ExceptT (existing requestId "calendar_create" normalized)
     args = createArguments request
     normalized = toJSON args
     resource = creationResource rules requestId args
@@ -65,20 +58,18 @@ createEvent rules send durable existing zones requestId request = runExceptT $ d
       | createAllowConflicts args = commit
       | otherwise = checkConflicts
     checkConflicts :: Run Value
-    checkConflicts = do
-      result <- lift (scan rules send zones (createPeriod request) "" "")
-      maybe commit pure (conflictResult rules result)
-    operation = do
-      let wire = creationRequest rules resource
-      requestJSON send wire (creationReceipt rules zones (createPeriod request) resource)
+    checkConflicts = lift inspection >>= maybe commit pure . conflictResult rules
+    inspection = scan rules send zones (createPeriod request) "" ""
+    operation = requestJSON send wire (creationReceipt rules zones (createPeriod request) resource)
+      where wire = creationRequest rules resource
 
 calendar :: CalendarRules -> Send -> Durable -> Existing -> TimeZones -> Execute
 calendar rules send durable existing zones name arguments requestId = runExceptT (except prepared >>= execute)
   where
     prepared = prepareCommand rules zones name arguments
     execute :: CalendarCommand -> Run Value
-    execute (ReadAgenda request) = do
-      let args = agendaArguments request
-      result <- lift (scan rules send zones (agendaPeriod request) (searchQuery args) (searchCalendar args))
-      pure (agenda rules request result)
+    execute (ReadAgenda request) = agenda rules request <$> lift events
+      where
+        args = agendaArguments request
+        events = scan rules send zones (agendaPeriod request) (searchQuery args) (searchCalendar args)
     execute (CreateEvent request) = ExceptT (createEvent rules send durable existing zones requestId request)

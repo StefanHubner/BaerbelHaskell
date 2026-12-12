@@ -187,10 +187,8 @@ data AreaResolution = ResolvedArea Geocode | AreaChoices [AreaCandidate]
 
 resolveArea :: MapsRules -> (Text -> Text) -> [Geocode] -> Result AreaResolution
 resolveArea rules redact values = case values of
-  [value] | geoPartialMatch value /= Just True -> do
-    valid <- validateAreaViewport value
-    _ <- geoCandidate rules redact valid
-    Right (ResolvedArea valid)
+  [value] | geoPartialMatch value /= Just True -> validateAreaViewport value >>= resolve
+    where resolve valid = ResolvedArea valid <$ geoCandidate rules redact valid
   _ -> AreaChoices . map areaCandidate <$> traverse (geoCandidate rules redact) selected
   where
     selected = take (mapsCandidateLimit rules) values
@@ -250,17 +248,18 @@ detailsRequest rules place = withHeader "X-Goog-FieldMask" fields (get (mapsHttp
 placeDetails :: MapsRules -> (Text -> Text) -> UTCTime -> Text -> Place -> DetailResponse -> Result Value
 placeDetails rules redact now reference place value
   | detailId value /= placeId place = Left (failure "maps_place_details_mismatch")
-  | otherwise = do
-    offset <- traverse (decodeOffset rules) (detailUtcOffsetMinutes value)
-    rawCurrent <- traverse (decodeValue "maps_invalid_hours_response") (detailCurrentOpeningHours value)
-    rawRegular <- traverse (decodeValue "maps_invalid_hours_response") (detailRegularOpeningHours value)
-    current <- openingHours rules redact rawCurrent
-    regular <- openingHours rules redact rawRegular
-    let (status, reason) = hoursStatus [current, regular]
-        output = Details "ok" reference name address "Google Maps Places API" (isoUtc now) status (Nullable current) (Nullable regular)
-          (Nullable business) (Nullable zone) (Nullable offset) (Nullable phone) (Nullable number) True reason
-    Right (toJSON output)
+  | otherwise = ((,,) <$> offset <*> current <*> regular) >>= render
   where
+    offset = traverse (decodeOffset rules) (detailUtcOffsetMinutes value)
+    decodeHours = traverse (decodeValue "maps_invalid_hours_response")
+    current = decodeHours (detailCurrentOpeningHours value)
+    regular = decodeHours (detailRegularOpeningHours value)
+    render (minutes, today, normal) = details minutes <$> openingHours rules redact today <*> openingHours rules redact normal
+    details minutes today normal = toJSON output
+      where
+        (status, reason) = hoursStatus [today, normal]
+        output = Details "ok" reference name address "Google Maps Places API" (isoUtc now) status (Nullable today) (Nullable normal)
+          (Nullable business) (Nullable zone) (Nullable minutes) (Nullable phone) (Nullable number) True reason
     label = fromMaybe "" (detailDisplayName value >>= labelText)
     name
       | Text.null label = placeLabel place
@@ -299,12 +298,11 @@ data ApiEnvelope = ApiEnvelope {apiStatus :: Maybe Value, apiError :: Maybe Valu
 instance FromJSON ApiEnvelope where parseJSON = genericParseJSON (camelOptions 3)
 
 apiResponse :: MapsRules -> Value -> Result Value
-apiResponse rules value = do
-  envelope <- decodeValue "maps_invalid_response" value
-  case apiError envelope of
-    Just issue | truthy issue -> Left (failure "maps_api_error")
-    _ -> check (apiStatus envelope)
+apiResponse rules value = decodeValue "maps_invalid_response" value >>= validate
   where
+    validate envelope = case apiError envelope of
+      Just issue | truthy issue -> Left (failure "maps_api_error")
+      _ -> check (apiStatus envelope)
     check Nothing = Right value
     check (Just (String status)) | status `elem` ["OK", "ZERO_RESULTS"] = Right value
     check (Just (String status)) | status `elem` mapsApiStatuses rules = Left (failure ("maps_api_" <> Text.toLower status))

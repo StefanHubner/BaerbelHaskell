@@ -74,65 +74,56 @@ serve cfg = withSocketsDo (raceWorkers listeners)
     listeners = owner : incoming ++ home
 
 identified :: SocketRules -> CallHandler -> Socket -> IO (Result ())
-identified rules handler client = runExceptT $ do
-  packet <- ExceptT (Effects.within (failure "audiosocket_identity_timeout") (socketIdentityMicros rules) (readPacket client))
-  identity <- except (readCallId packet)
-  ExceptT (handler identity client)
+identified rules handler client = runExceptT (ExceptT packet >>= except . readCallId >>= ExceptT . (`handler` client))
+  where
+    deadline = failure "audiosocket_identity_timeout"
+    packet = Effects.within deadline (socketIdentityMicros rules) (readPacket client)
 
 runListener :: ServerConfig -> ServiceName -> (Socket -> IO (Result ())) -> IO (Result ())
 runListener cfg port handler = Effects.attempt "listener_failed" (openListener cfg port handler)
 
 openListener :: ServerConfig -> ServiceName -> (Socket -> IO (Result ())) -> IO (Result ())
-openListener cfg port handler = do
-  let hints = defaultHints { addrSocketType = Stream }
-  addresses <- getAddrInfo (Just hints) (Just (serverHost cfg)) (Just port)
-  case addresses of
-    [] -> pure (Left (failure "listener_address_unavailable"))
-    address : _ -> bracket (openSocket address) close (runAccept cfg address handler)
+openListener cfg port handler = getAddrInfo (Just hints) (Just (serverHost cfg)) (Just port) >>= open
+  where
+    hints = defaultHints {addrSocketType = Stream}
+    open [] = pure (Left (failure "listener_address_unavailable"))
+    open (address : _) = bracket (openSocket address) close (runAccept cfg address handler)
 
 runAccept :: ServerConfig -> AddrInfo -> (Socket -> IO (Result ())) -> Socket -> IO (Result ())
-runAccept cfg address handler listener = do
-  setSocketOption listener ReuseAddr 1
-  bind listener (addrAddress address)
-  listen listener (connectionLimit cfg)
-  children <- newTVarIO Set.empty
-  finally (acceptLoop cfg handler listener children) (stopChildren children)
+runAccept cfg address handler listener = setup *> newTVarIO Set.empty >>= serveChildren
+  where
+    setup = setSocketOption listener ReuseAddr 1 *> bind listener (addrAddress address) *> listen listener (connectionLimit cfg)
+    serveChildren children = acceptLoop cfg handler listener children `finally` stopChildren children
 
 stopChildren :: TVar (Set.Set ThreadId) -> IO ()
-stopChildren children = do
-  active <- readTVarIO children
-  mapM_ killThread active
-  atomically (readTVar children >>= check . Set.null)
+stopChildren children = (readTVarIO children >>= mapM_ killThread) *> atomically drained
+  where drained = readTVar children >>= check . Set.null
 
 acceptLoop :: ServerConfig -> (Socket -> IO (Result ())) -> Socket -> TVar (Set.Set ThreadId) -> IO (Result ())
-acceptLoop cfg handler listener children = mask $ \restore -> do
-  (client, _) <- restore (accept listener)
-  count <- Set.size <$> readTVarIO children
-  admit count client
-  restore (acceptLoop cfg handler listener children)
+acceptLoop cfg handler listener children = mask $ \restore ->
+  (restore (accept listener) >>= admit . fst) *> restore (acceptLoop cfg handler listener children)
   where
-    admit count client
-      | count >= connectionLimit cfg = close client
-      | otherwise = startChild cfg handler client children
+    admit client = readTVarIO children >>= dispatch
+      where
+        dispatch active
+          | Set.size active >= connectionLimit cfg = close client
+          | otherwise = startChild cfg handler client children
 
 startChild :: ServerConfig -> (Socket -> IO (Result ())) -> Socket -> TVar (Set.Set ThreadId) -> IO ()
-startChild cfg handler client children = do
-  gate <- newEmptyMVar
-  tid <- forkIOWithUnmask $ \unmask -> do
-    ident <- takeMVar gate
-    let remove = atomically (modifyTVar' children (Set.delete ident))
-    finally (finally (unmask (handleClient cfg handler client)) (close client)) remove
-  atomically (modifyTVar' children (Set.insert tid))
-  putMVar gate tid
+startChild cfg handler client children = newEmptyMVar >>= start
+  where
+    start gate = forkIOWithUnmask (\unmask -> takeMVar gate >>= run (unmask action)) >>= register gate
+    action = handleClient cfg handler client
+    run work ident = finally (finally work (close client)) (update (Set.delete ident))
+    register gate ident = update (Set.insert ident) *> putMVar gate ident
+    update = atomically . modifyTVar' children
 
 handleClient :: ServerConfig -> (Socket -> IO (Result ())) -> Socket -> IO ()
-handleClient cfg handler client = do
-  result <- Effects.attempt "call_transport_failed" (handler client)
-  either (reportFailure cfg) (const (pure ())) result
+handleClient cfg handler client = Effects.attempt "call_transport_failed" (handler client) >>= either (reportFailure cfg) pure
 
-socketMedia :: SocketRules -> Socket -> (ByteString -> IO ()) -> (Value -> IO ()) -> Media
-socketMedia rules client keypad observer = Media
-  { receiveAudio = readAudio client keypad
+socketMedia :: SocketRules -> Socket -> (Value -> IO ()) -> Media
+socketMedia rules client observer = Media
+  { receiveAudio = readAudio client
   , sendAudio = fmap (fmap (const Delivered)) . boundedWritePacket rules client . Packet Audio
   , finishCall = boundedWritePacket rules client (Packet Hangup mempty)
   , observeEvent = observer
@@ -144,13 +135,11 @@ socketMedia rules client keypad observer = Media
   , mediaEpoch = pure 0, progressSuppressed = pure False
   }
 
-readAudio :: Socket -> (ByteString -> IO ()) -> IO (Result (Maybe ByteString))
-readAudio client keypad = do
-  packet <- readPacketOrEOF client
-  case packet of
-    Left err -> pure (Left err)
-    Right Nothing -> pure (Right Nothing)
-    Right (Just (Packet Hangup _)) -> pure (Right Nothing)
-    Right (Just (Packet Audio bytes)) -> pure (Right (Just bytes))
-    Right (Just (Packet Dtmf digit)) -> keypad digit >> readAudio client keypad
-    Right _ -> pure (Left (failure "unexpected_audiosocket_packet"))
+readAudio :: Socket -> IO (Result (Maybe ByteString))
+readAudio client = readPacketOrEOF client >>= either (pure . Left) audio
+  where
+    audio Nothing = pure (Right Nothing)
+    audio (Just (Packet Hangup _)) = pure (Right Nothing)
+    audio (Just (Packet Audio bytes)) = pure (Right (Just bytes))
+    audio (Just (Packet Dtmf _)) = readAudio client
+    audio _ = pure (Left (failure "unexpected_audiosocket_packet"))

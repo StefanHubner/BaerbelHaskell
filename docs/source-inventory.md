@@ -1,8 +1,29 @@
 # Source inventory
 
-Counts compare the current working tree with `50ad8a9` using the same file scope on both sides. Physical source lines include comments and blank lines. The scope is `src/**/*.hs`, `app/**/*.hs`, `Setup.hs`, `Makefile`, `scripts/**/*.sh`, `scripts/**/*.py` and first-party C/C++ headers/sources under `cbits/`. New untracked source files are included, and deleted source files are included in the baseline. Tests—including `test/live`—fixtures, configuration/phone metadata, documentation/rendering helpers, generated Cabal metadata and third-party source/build trees are excluded.
+## Release 8a412acf
 
-| Scope | Baseline files | Baseline lines | Current files | Current lines |
+The [11 December release](migration.md#release-8a412acf) has **19,202 lines of Haskell** across 152 production modules and entry points. See the [function map](../architecture/README.md) for their roles.
+
+| Production source | Files | Lines |
+|---|---:|---:|
+| [Core](../src/Baerbel/Core/) | 73 | 9,708 |
+| [Runtime](../src/Baerbel/Runtime/) | 76 | 9,357 |
+| [Executable entry points](../app/) | 3 | 137 |
+| [Makefile](../Makefile) and [shell scripts](../scripts/) | 6 | 417 |
+| [PostgreSQL schema](../config/schema.sql) | 1 | 343 |
+| Packaged HTML, CSS and JavaScript | 35 | 6,587 |
+| **Total excluding tests** | **194** | **26,549** |
+
+Counts include blank lines and comments. The frontend scope follows
+[`package-release.sh`](../scripts/package-release.sh) and excludes the development
+design desk. Tests, fixtures, YAML, phone metadata, media, generated files,
+documentation and diagram rendering are excluded.
+
+## Historical comparison with `50ad8a9`
+
+This earlier snapshot used a narrower scope. It counted `src/**/*.hs`, `app/**/*.hs`, `Setup.hs`, `Makefile`, shell and Python helpers in `scripts/` and first-party C/C++ files in `cbits/`. Both sides included blank lines and comments. New untracked sources counted toward the snapshot and deleted files toward the baseline.
+
+| Scope | Baseline files | Baseline lines | Snapshot files | Snapshot lines |
 |---|---:|---:|---:|---:|
 | Pure Haskell core (`src/Baerbel/Core`) | 59 | 7,862 | 60 | 7,987 |
 | Haskell imperative shell (`src/Baerbel/Runtime`) | 52 | 6,846 | 51 | 6,873 |
@@ -11,13 +32,13 @@ Counts compare the current working tree with `50ad8a9` using the same file scope
 | First-party native bridge (`cbits`) | 1 | 17 | 0 | 0 |
 | **Production source total, excluding tests** | **122** | **15,088** | **123** | **15,568** |
 
-The current change affects **22 production/build files**: **623 added, 143 removed and 84 changed lines**, a net increase of **480 lines**. Raw diff totals are **707 insertions and 227 deletions**. “Changed” pairs one old and one new line within each zero-context replacement hunk; only excess lines count as added or removed. These are line-edit measures, not semantic statements. Rename detection is disabled for this comparison, so the removed runtime parser/native build and their replacements remain visible.
+The change affected **22 production/build files** with **623 added, 143 removed and 84 changed lines**, a net increase of **480 lines**. The raw diff had **707 insertions and 227 deletions**. Each changed line pairs one old and one new line within a replacement hunk. Only excess lines count as added or removed. Rename detection was disabled.
 
 Pure phone validation replaces the FFI module and C++ bridge. Its reference patterns are shared configuration data and do not inflate source counts. The typed metadata refresh utility is included as a build/maintenance helper; the live-check executable is a test harness and is excluded. Other production changes cover bounded Live shutdown, the verified-PIN handoff, provider transport fixes, private configuration conversion, and release/install verification.
 
 The Python runtime (`src/phone_assistant`) was **50 files and 10,809 lines**, separate from the Haskell total. Older inventory totals included the five-line documentation renderer `architecture/render.sh`; the explicit scope above excludes it from both sides of this comparison.
 
-To recompute at the final freeze, enumerate baseline paths with `git ls-tree -r --name-only 50ad8a9` and current paths with `git ls-files --cached --others --exclude-standard`, filter both lists to the scope above, and count existing file contents with `splitlines()`. Read baseline contents with `git show 50ad8a9:PATH`. Compare those two source snapshots with `git diff --no-index --no-renames --unified=0`; sum additions/deletions inside each hunk, then pair their minimum as changed lines. This includes files not yet staged and avoids counting the live harness or metadata as production source.
+The comparison used `git ls-tree -r --name-only 50ad8a9` for the baseline and `git ls-files --cached --others --exclude-standard` for the working tree. It counted lines with `splitlines()` and compared the snapshots with `git diff --no-index --no-renames --unified=0`.
 
 The private configuration/install update since `9475338` affects four production/build files: **116 added, 23 removed and 26 changed lines** (raw **142 insertions and 49 deletions**), a net **+93 lines**. Haskell runtime/core source is unchanged in that update; configuration aliases remain shared data.
 
@@ -73,8 +94,8 @@ The remaining effectful functions read or write sockets, HTTP responses, files, 
 
 ## Module boundary
 
-At `50ad8a9`, all 68 original production modules had been relocated or split into 59 Core and 52 Runtime modules. Pure phone validation now moves that runtime feature into Core, giving 60 Core and 51 Runtime modules. There are no compatibility modules at the old paths. Core modules contain immutable domain/protocol values, parsing, calculations, state transitions, request construction and result interpretation. Runtime modules own effect capabilities, mutable/native handles, resource lifetimes, observations and execution. A runtime module may re-export its feature's core values; each definition still exists in only one place.
+At `50ad8a9`, the original 68 production modules had been split into 59 Core and 52 Runtime modules. Moving phone validation into Core brought that snapshot to 60 Core and 51 Runtime modules. See [the architecture overview](architecture.md#functional-core-and-imperative-shell) for the current division of responsibilities.
 
 Core imports only other Core modules and reviewed external modules from `architecture/core-imports.txt`. The architecture regressions recursively check the source layout and reject runtime imports, effect/native-handle types, unsafe execution, effect-generating extensions and clock reads in Core. Compilation rejects missing top-level signatures. Pure higher-order functions and pure function-valued records remain permitted.
 
-The normal `make test` and `make check` targets both run these boundary regressions. The project `AGENTS.md` and the global `~/agents.md` record the same functional-core/imperative-shell rule. Existing behavior fixtures remain unchanged; this separation does not change the deployment boundary.
+Both `make test` and `make check` run the [boundary tests](../test/ArchitectureSpec.hs).

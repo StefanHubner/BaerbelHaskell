@@ -6,7 +6,6 @@ import Baerbel.Core.Error ( Failure(..), Result, failure )
 import Baerbel.Runtime.Concurrent ( stateMVar, updateMVar )
 import Baerbel.Runtime.Effects (Run, attempt, within)
 import Control.Monad (unless, void)
-import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
 import Data.ByteString ( ByteString )
 import Data.Maybe (isNothing)
@@ -70,12 +69,12 @@ readNext :: Socket -> ByteString -> Int -> [ByteString] -> ByteString -> Int -> 
 readNext connection delimiter limit chunks ending size
   | ending == delimiter = pure (Right (B.concat (reverse chunks)))
   | size >= limit = pure (Left (failure "ami_event_limit"))
-  | otherwise = do
-    byte <- N.recv connection 1
-    let next = B.takeEnd (B.length delimiter) (ending <> byte)
-    case B.uncons byte of
-      Nothing -> pure (Left (failure "ami_disconnected"))
-      Just _ -> readNext connection delimiter limit (byte : chunks) next (size + 1)
+  | otherwise = N.recv connection 1 >>= consume
+  where
+    consume byte
+      | B.null byte = pure (Left (failure "ami_disconnected"))
+      | otherwise = readNext connection delimiter limit (byte : chunks) next (size + 1)
+      where next = B.takeEnd (B.length delimiter) (ending <> byte)
 
 readMessage :: AMIRules -> Socket -> IO (Result Message)
 readMessage rules connection = fmap parseMessage <$> attempt "ami_disconnected" readRaw
@@ -122,44 +121,34 @@ readEvents rules connection requests observe = loop `finally` closed
     loop = readMessage rules connection >>= receive
     receive :: Result Message -> IO ()
     receive (Left _) = pure ()
-    receive (Right message) = do
-      modifyMVar_ requests (update message)
-      unless (T.null (field "Event" message)) (observe message)
-      loop
+    receive (Right message) = modifyMVar_ requests (update message) *> publish *> loop
+      where publish = unless (T.null (field "Event" message)) (observe message)
     update :: Message -> Map Text Pending -> IO (Map Text Pending)
-    update message pending = do
-      let (updated, completed) = notify rules message pending
-      maybe (pure ()) (uncurry finish) completed
-      pure updated
+    update message pending = updated <$ mapM_ (uncurry finish) completed
+      where (updated, completed) = notify rules message pending
+
     closed :: IO ()
     closed = disconnect requests >> observe (Message (M.singleton "Event" "AMIConnectionClosed") M.empty)
 
 request :: AMIRules -> Socket -> Requests -> MVar Int -> Text -> [(Text, Text)] -> Maybe Text -> IO (Result [Message])
-request rules connection requests sequenceId action fields complete = runExceptT $ do
-  identifier <- lift (stateMVar sequenceId nextId)
-  payload <- except (encodeAction rules action identifier fields)
-  ExceptT (submit rules connection requests identifier complete payload)
+request rules connection requests sequenceId action fields complete = stateMVar sequenceId nextId >>= send
   where
+    send identifier = either (pure . Left) transmit (encodeAction rules action identifier fields)
+      where transmit = submit rules connection requests identifier complete
+
     nextId :: Int -> (Int, Text)
     nextId current = (current + 1, T.pack (show current))
 
 submit :: AMIRules -> Socket -> Requests -> Text -> Maybe Text -> ByteString -> IO (Result [Message])
-submit rules connection requests identifier complete payload = do
-  result <- newEmptyMVar
-  let pending = Pending complete [] result
-  updateMVar requests (M.insert identifier pending)
-  sendWait result `finally` remove
+submit rules connection requests identifier complete payload = newEmptyMVar >>= register
   where
-    uncertain :: Failure
+    register result = updateMVar requests (M.insert identifier entry) *> finally (sendWait result) remove
+      where entry = Pending complete [] result
     uncertain = Failure "ami_action_outcome_unknown" True
-    sendWait :: MVar (Result [Message]) -> IO (Result [Message])
-    sendWait result = runExceptT $ do
-      let write = ioResult "ami_action_outcome_unknown" (N.sendAll connection payload)
-      ExceptT (within uncertain (amiWriteMicros rules) write)
-      ExceptT (await result)
-    await :: MVar (Result [Message]) -> IO (Result [Message])
+    write = ioResult "ami_action_outcome_unknown" (N.sendAll connection payload)
+    send = within uncertain (amiWriteMicros rules) write
+    sendWait result = runExceptT (ExceptT send *> ExceptT (await result))
     await result = within uncertain (amiActionMicros rules) (takeMVar result)
-    remove :: IO ()
     remove = updateMVar requests (M.delete identifier)
 
 openSocket :: AMIRules -> IO Socket
@@ -168,50 +157,41 @@ openSocket rules = bracketOnError create close establish
     create :: IO Socket
     create = socket AF_INET Stream defaultProtocol
     establish :: Socket -> IO Socket
-    establish connection = do
-      let address = SockAddrInet (fromIntegral (amiPort rules)) (tupleToHostAddress (127, 0, 0, 1))
-      connect connection address
-      pure connection
+    establish connection = connection <$ connect connection address
+    address = SockAddrInet (fromIntegral (amiPort rules)) (tupleToHostAddress (127, 0, 0, 1))
 
 closeAMI :: Socket -> Async () -> IO ()
-closeAMI connection reader = do
-  cancel reader
-  void (ioResult "ami_disconnected" (close connection))
+closeAMI connection reader = cancel reader *> void (ioResult "ami_disconnected" (close connection))
 
 startAMI :: AMIRules -> Socket -> Text -> Text -> (Message -> IO ()) -> IO (Result AMI)
-startAMI rules connection username password observe = do
-  requests <- newMVar M.empty
-  sequenceId <- newMVar 1
-  reader <- async (readEvents rules connection requests observe)
-  let client = AMI (request rules connection requests sequenceId) (closeAMI connection reader)
-  logged <- amiAction client "Login" [("Username", username), ("Secret", password), ("Events", "on")] Nothing `onException` amiClose client
-  case logged of
-    Left problem -> amiClose client >> pure (Left problem)
-    Right _ -> pure (Right client)
+startAMI rules connection username password observe = controls >>= uncurry start >>= login
+  where
+    controls = (,) <$> newMVar M.empty <*> newMVar 1
+    start requests sequenceId = client <$> async (readEvents rules connection requests observe)
+      where client reader = AMI (request rules connection requests sequenceId) (closeAMI connection reader)
+    fields = [("Username", username), ("Secret", password), ("Events", "on")]
+    login client = (amiAction client "Login" fields Nothing `onException` amiClose client) >>= signedIn
+      where
+        signedIn (Left problem) = Left problem <$ amiClose client
+        signedIn (Right _) = pure (Right client)
 
 connectAMI :: AMIRules -> Text -> Text -> (Message -> IO ()) -> IO (Result AMI)
-connectAMI rules username password observe = runExceptT $ do
-  let deadline = failure "ami_connection_timeout"
-      open = ioResult "ami_disconnected" (openSocket rules)
-  connection <- ExceptT (within deadline (amiConnectMicros rules) open)
-  ExceptT (verify connection `onException` close connection)
+connectAMI rules username password observe = within deadline (amiConnectMicros rules) open >>= either (pure . Left) verify
   where
-    verify :: Socket -> IO (Result AMI)
-    verify connection = do
-      let bound = amiMessageBytes rules + 1
-          readBanner = attempt "ami_disconnected" (readDelimited connection "\n" bound)
-          deadline = failure "ami_invalid_banner"
-      banner <- within deadline (amiBannerMicros rules) readBanner
-      case banner of
-        Right bytes | B.isPrefixOf "Asterisk Call Manager/" bytes -> startAMI rules connection username password observe
-        _ -> reject connection
-    reject :: Socket -> IO (Result AMI)
-    reject connection = close connection >> pure (Left (failure "ami_invalid_banner"))
+    deadline = failure "ami_connection_timeout"
+    open = ioResult "ami_disconnected" (openSocket rules)
+    verify connection = (banner >>= accept) `onException` close connection
+      where
+        bound = amiMessageBytes rules + 1
+        readBanner = attempt "ami_disconnected" (readDelimited connection "\n" bound)
+        invalid = failure "ami_invalid_banner"
+        banner = within invalid (amiBannerMicros rules) readBanner
+        accept (Right bytes) | B.isPrefixOf "Asterisk Call Manager/" bytes = startAMI rules connection username password observe
+        accept _ = Left invalid <$ close connection
 
 checkVariable :: AMI -> Channel -> (Text, Text) -> Run ()
-checkVariable ami channel (name, expected) = do
-  actual <- ExceptT (getVariable ami channel name)
-  unless (actual == expected) (except (Left (failure "owner_call_required")))
+checkVariable ami channel (name, expected) = ExceptT (getVariable ami channel name) >>= verify
+  where verify actual = unless (actual == expected) (except (Left (failure "owner_call_required")))
 
 setVariables :: AMI -> Channel -> [(Text, Text)] -> IO (Result ())
 setVariables ami channel variables = runExceptT (mapM_ set variables)

@@ -10,8 +10,8 @@ import Data.Int (Int64)
 import Data.Text (Text)
 import Data.Time (Day, UTCTime)
 import Database.Beam
-    ( Beamable, Columnar, Database, DatabaseSettings, Generic, QExpr, Table(..), TableEntity, (&&.), (==.), all_, dbModification
-    , defaultDbSettings, exists_, fieldNamed, filter_, isJust_, modifyTableFields, tableModification, withDbModification )
+    ( Beamable, Columnar, Database, DatabaseSettings, Generic, Q, QExpr, Table(..), TableEntity, (&&.), (/=.), (==.), all_, dbModification
+    , defaultDbSettings, exists_, fieldNamed, filter_, isJust_, modifyTableFields, not_, tableModification, val_, withDbModification )
 import Database.Beam.Postgres (PgJSONB, Postgres)
 import Database.Beam.Schema.Tables (ViewEntity)
 
@@ -206,6 +206,14 @@ instance Table PaidT where
   newtype PrimaryKey PaidT f = PaidKey (Columnar f Text) deriving (Generic, Beamable)
   primaryKey = PaidKey . paidRegistration
 
+data EndingT f = Ending
+  { endingRegistration :: Columnar f Text, endingEndsAt :: Columnar f Int64, endingResumeStatus :: Columnar f (Maybe Text) }
+  deriving (Generic, Beamable)
+
+instance Table EndingT where
+  newtype PrimaryKey EndingT f = EndingKey (Columnar f Text) deriving (Generic, Beamable)
+  primaryKey = EndingKey . endingRegistration
+
 -- A mail a settled signup sends, waiting or sent.
 data QueuedT f = Queued {queuedId :: Columnar f Text, queuedStatus :: Columnar f Text}
   deriving (Generic, Beamable)
@@ -288,6 +296,16 @@ instance Table OutgoingT where
   data PrimaryKey OutgoingT f = OutgoingKey (Columnar f Text) (Columnar f Text) deriving (Generic, Beamable)
   primaryKey row = OutgoingKey (outgoingUserId row) (outgoingActionId row)
 
+-- A forward is addressed to an installation alias, independently of any account inbox.
+data ForwardT f = Forward
+  { forwardBucket :: Columnar f Text, forwardMessageId :: Columnar f Text, forwardOutcome :: Columnar f Text
+  , forwardExpires :: Columnar f UTCTime }
+  deriving (Generic, Beamable)
+
+instance Table ForwardT where
+  data PrimaryKey ForwardT f = ForwardKey (Columnar f Text) (Columnar f Text) deriving (Generic, Beamable)
+  primaryKey row = ForwardKey (forwardBucket row) (forwardMessageId row)
+
 data Schema f = Schema
   { dbUsers :: f (TableEntity UserT), dbEnterpriseAccounts :: f (TableEntity EnterpriseT)
   , dbUserSettings :: f (TableEntity PreferenceT), dbOauthClients :: f (TableEntity OauthClientT)
@@ -302,11 +320,13 @@ data Schema f = Schema
   , dbUserSipAccounts :: f (ViewEntity AssignedT)
   , dbWebRegistrations :: f (TableEntity SignupT), dbWebProPrefixes :: f (TableEntity ChosenT)
   , dbWebSubscriptions :: f (TableEntity PaidT), dbWebRegistrationMail :: f (TableEntity QueuedT)
+  , dbWebServiceEnds :: f (TableEntity EndingT), dbWebSubscriptionMail :: f (TableEntity QueuedT)
   , dbWebWelcomeMail :: f (TableEntity QueuedT), dbWebCodes :: f (TableEntity PendingT), dbWebSmsSends :: f (TableEntity SentT)
   , dbWebSessions :: f (TableEntity LoginT), dbWebOauth :: f (TableEntity FlowT)
   , dbWebEmailAccounts :: f (TableEntity MailboxT), dbWebPhoneCodes :: f (TableEntity ConfirmT)
   , dbWebEmailCodes :: f (TableEntity ConfirmT), dbWebSignupEmailCodes :: f (TableEntity ConfirmT)
-  , dbWebMailInbox :: f (TableEntity InboxT), dbWebMailSends :: f (TableEntity OutgoingT) }
+  , dbWebMailInbox :: f (TableEntity InboxT), dbWebMailSends :: f (TableEntity OutgoingT)
+  , dbMailForwards :: f (TableEntity ForwardT) }
   deriving (Generic, Database Postgres)
 
 -- The columns whose names the field rule cannot give.
@@ -327,3 +347,11 @@ registered state user = exists_ (filter_ (\signup -> signupPhone signup ==. user
 
 verified :: SignupT (QExpr Postgres s) -> QExpr Postgres s Bool
 verified = isJust_ . signupVerifiedAt
+
+-- Operator accounts have no signup. Portal accounts can use the service only while active.
+serviceActive :: UserT (QExpr Postgres s) -> QExpr Postgres s Bool
+serviceActive = not_ . registered inactive
+  where inactive signup = verified signup &&. signupStatus signup /=. val_ "active"
+
+serviceUser :: Text -> Q Postgres Schema s (UserT (QExpr Postgres s))
+serviceUser ident = filter_ (\user -> userId user ==. val_ ident &&. serviceActive user) (all_ (dbUsers schema))

@@ -25,9 +25,9 @@ import Baerbel.Runtime.Messages ( Messages(..), Context )
 import Baerbel.Runtime.Provider ( Execute )
 import Baerbel.Runtime.SMS ( Receipt(..), Delivery(..) )
 import Baerbel.Core.Wording ( Wording(..) )
-import Baerbel.Runtime.Session ( runAnnouncement, playHandoff )
+import Baerbel.Runtime.Session ( runAnnouncement, withHandoff )
 import Baerbel.Core.Telephony (TelephonyConfig, IncomingEnd(..))
-import Baerbel.Runtime.Telephony.Handoff (Handoffs, claimHandoff)
+import Baerbel.Runtime.Telephony.Handoff (Handoffs)
 import Baerbel.Runtime.Telephony.Incoming (IncomingControl(..), openIncoming)
 import Control.Concurrent.Async ( Async, async, race, wait )
 import Control.Concurrent.MVar ( newMVar, withMVar )
@@ -47,8 +47,7 @@ import Data.Word ( Word64 )
 import GHC.Clock ( getMonotonicTimeNSec )
 import Network.Socket ( Socket )
 import System.Timeout ( timeout )
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (except, ExceptT(..), runExceptT)
+import Baerbel.Runtime.Effects (withResult)
 
 data IncomingServices = IncomingServices
   { lookupIncomingCaller :: Text -> IO (Maybe Text)
@@ -64,27 +63,25 @@ data IncomingScope = IncomingScope
 data Selected = Selected Decision (Maybe (Async Receipt))
 
 incomingSession :: Call -> IncomingServices -> Report -> Registry -> Handoffs -> Text -> Socket -> IO (Result ())
-incomingSession call services output registry handoffs identifier connection = runExceptT $ do
-  claimed <- ExceptT (claimHandoff native handoffs identifier)
-  let screen = withManaged registry identifier connection (bindSession call services output native handoffs identifier)
-  ExceptT (maybe screen (playHandoff call connection (observeScreening services identifier)) claimed)
-  where native = callTelephony call
+incomingSession call services output registry handoffs identifier connection =
+  withHandoff call handoffs identifier connection (observeScreening services identifier) screen
+  where
+    screen = withManaged registry identifier connection (bindSession call services output (callTelephony call) handoffs identifier)
 
 bindSession :: Call -> IncomingServices -> Report -> TelephonyConfig -> Handoffs -> Text -> ManagedCall -> IO (Result ())
-bindSession call services output native handoffs identifier managed = runExceptT $ do
-  control <- ExceptT (openIncoming native handoffs identifier (pauseManaged managed))
-  ExceptT (run control)
+bindSession call services output native handoffs identifier managed = withResult open closeIncoming run
   where
-    run :: IncomingControl -> IO (Result ())
-    run control = boundSession call services output identifier control (managedMedia managed) `finally` closeIncoming control
+    open = openIncoming native handoffs identifier (pauseManaged managed)
+    run control = boundSession call services output identifier control (managedMedia managed)
 
 boundSession :: Call -> IncomingServices -> Report -> Text -> IncomingControl -> Media -> IO (Result ())
-boundSession call services output identifier native transport = do
-  context <- maybe (pure Nothing) (\service -> beginContext service (eventIdentifier native)) (incomingMessages services)
-  let allows = isJust (incomingMessages services) && incomingMessagesEnabled native && messages (callAccount call)
-      caller = forParty (maybeToList (incomingCallback native)) call
-      scope = IncomingScope caller services identifier native transport context allows output call
-  boundedWorkflow scope `finally` finishScope scope
+boundSession call services output identifier native transport = context >>= run . scope
+  where
+    context = maybe (pure Nothing) (`beginContext` eventIdentifier native) (incomingMessages services)
+    allows = isJust (incomingMessages services) && incomingMessagesEnabled native && messages (callAccount call)
+    caller = forParty Nothing (maybeToList (incomingCallback native)) call
+    scope active = IncomingScope caller services identifier native transport active allows output call
+    run current = boundedWorkflow current `finally` finishScope current
 
 finishScope :: IncomingScope -> IO ()
 finishScope scope = withContext scope finishContext
@@ -93,25 +90,27 @@ eventIdentifier :: IncomingControl -> Text
 eventIdentifier = channelUniqueId . incomingNativeChannel
 
 boundedWorkflow :: IncomingScope -> IO (Result ())
-boundedWorkflow scope = do
-  let longest = fromIntegral (workflowSeconds (incomingRules (callRules (scopeCall scope))))
-      micros = secondsToMicros (min longest (incomingSeconds (scopeNative scope)))
-  result <- timeout micros (workflow scope)
-  maybe (terminateIncoming (scopeNative scope) ScreeningTimeout) pure result
+boundedWorkflow scope = timeout micros (workflow scope) >>= maybe expire pure
+  where
+    longest = fromIntegral (workflowSeconds (incomingRules (callRules (scopeCall scope))))
+    micros = secondsToMicros (min longest (incomingSeconds (scopeNative scope)))
+    expire = terminateIncoming (scopeNative scope) ScreeningTimeout
 
 workflow :: IncomingScope -> IO (Result ())
-workflow scope = do
-  started <- getMonotonicTimeNSec
-  name <- lookupKnown scope
-  let messageOnly = channelMessageOnly (incomingNativeChannel (scopeNative scope))
-  case (messageOnly && not (scopeAllowsMessages scope), name) of
-    (True, _) -> speak scope unavailableMessage [] >> terminateIncoming (scopeNative scope) MessageFailed
-    (False, Just known) -> forwardKnown scope known
-    (False, Nothing) -> screenUnknown scope started
+workflow scope
+  | messageOnly scope && not (scopeAllowsMessages scope) =
+      speak scope unavailableMessage [] *> terminateIncoming (scopeNative scope) MessageFailed
+  | otherwise = ((,) <$> getMonotonicTimeNSec <*> lookupKnown scope) >>= route
+  where
+    route (_, Just name) = forwardKnown scope name
+    route (started, Nothing) = screenUnknown scope started
+
+messageOnly :: IncomingScope -> Bool
+messageOnly = channelMessageOnly . incomingNativeChannel . scopeNative
 
 lookupKnown :: IncomingScope -> IO (Maybe Text)
 lookupKnown scope
-  | channelMessageOnly (incomingNativeChannel native) = pure Nothing
+  | messageOnly scope = pure Nothing
   | otherwise = maybe (pure Nothing) lookupNumber (incomingCallback native)
   where
     native :: IncomingControl
@@ -123,46 +122,39 @@ lookupKnown scope
     joinName candidate = candidate >>= callerDisplayName False
 
 forwardKnown :: IncomingScope -> Text -> IO (Result ())
-forwardKnown scope name = do
-  let short = fromMaybe name (callerDisplayName True name)
-  observeKnown scope short
-  scopeReport scope "incoming_classified" ["call_id" .= scopeIdentifier scope, "caller_class" .= ("known" :: Text)]
-  speak scope knownGreeting [("{name}", short)]
-  forwardWithFacts scope name "" True
+forwardKnown scope name = observeKnown scope short *> classify scope "known"
+  *> speak scope knownGreeting [("{name}", short)] *> forwardWithFacts scope name "" True
+  where short = fromMaybe name (callerDisplayName True name)
+
+classify :: IncomingScope -> Text -> IO ()
+classify scope category = scopeReport scope "incoming_classified" fields
+  where fields = ["call_id" .= scopeIdentifier scope, "caller_class" .= category]
 
 observeKnown :: IncomingScope -> Text -> IO ()
 observeKnown scope name = withContext scope (\service context -> knownContext service context name)
 
 screenUnknown :: IncomingScope -> Word64 -> IO (Result ())
-screenUnknown scope started = do
-  now <- getMonotonicTimeNSec
-  let callerClass | channelMessageOnly (incomingNativeChannel (scopeNative scope)) = "message"
-                  | otherwise = "unknown"
-  scopeReport scope "incoming_classified" ["call_id" .= scopeIdentifier scope, "caller_class" .= (callerClass :: Text)]
-  let elapsed = fromIntegral (now - started) / 1000
-  case screenBudget (scopeCall scope) (scopeAllowsMessages scope) (incomingSeconds (scopeNative scope)) elapsed of
-    micros | micros <= 0 -> terminateIncoming (scopeNative scope) ScreeningTimeout
-    micros -> decideUnknown scope micros
-
-decideUnknown :: IncomingScope -> Int -> IO (Result ())
-decideUnknown scope micros = runExceptT $ do
-  selected <- ExceptT (selectDecision scope micros (restrictedSettings (scopeCall scope) (scopeAllowsMessages scope) messageOnly))
-  ExceptT (completeDecision scope selected)
+screenUnknown scope started = (getMonotonicTimeNSec <* classify scope category) >>= screen . budget
   where
-    messageOnly :: Bool
-    messageOnly = channelMessageOnly (incomingNativeChannel (scopeNative scope))
+    category | messageOnly scope = "message"
+             | otherwise = "unknown"
+    budget now = screenBudget (scopeCall scope) (scopeAllowsMessages scope) (incomingSeconds (scopeNative scope)) elapsed
+      where elapsed = fromIntegral (now - started) / 1000
+    screen micros
+      | micros <= 0 = terminateIncoming (scopeNative scope) ScreeningTimeout
+      | otherwise = selectDecision scope micros cfg >>= either (pure . Left) (completeDecision scope)
+    cfg = restrictedSettings (scopeCall scope) (scopeAllowsMessages scope) (messageOnly scope)
 
 selectDecision :: IncomingScope -> Int -> LiveConfig -> IO (Result Selected)
-selectDecision scope micros cfg = do
-  selected <- newEmptyTMVarIO
-  lock <- newMVar ()
-  let execute :: Execute
-      execute name arguments _ = withMVar lock (const (submitDecision scope selected name arguments))
-      transport = (scopeMedia scope) {observeEvent = observeIncoming scope}
-      live = runLiveSession cfg execute transport
-      decision = atomically (readTMVar selected)
-  result <- timeout micros (race live decision)
-  pure (selectedResult result)
+selectDecision scope micros cfg = ((,) <$> newEmptyTMVarIO <*> newMVar ()) >>= run
+  where
+    transport = (scopeMedia scope) {observeEvent = observeIncoming scope}
+    run (selected, lock) = selectedResult <$> timeout micros (race live decision)
+      where
+        execute :: Execute
+        execute name arguments _ = withMVar lock (const (submitDecision scope selected name arguments))
+        live = runLiveSession cfg execute transport
+        decision = atomically (readTMVar selected)
 
 selectedResult :: Maybe (Either (Result ()) Selected) -> Result Selected
 selectedResult Nothing = Right (Selected (Decline "timeout" "" "") Nothing)
@@ -171,15 +163,12 @@ selectedResult (Just (Left (Left problem))) = Left problem
 selectedResult (Just (Left (Right ()))) = Left (failure "incoming_screening_ended_without_decision")
 
 submitDecision :: IncomingScope -> TMVar Selected -> Text -> Value -> IO (Result Value)
-submitDecision scope selected name arguments = runExceptT $ do
-  previous <- lift (atomically (tryReadTMVar selected))
-  let prior = fmap (\(Selected decision _) -> decision) previous
-      messageOnly = channelMessageOnly (incomingNativeChannel (scopeNative scope))
-  decision <- except (evaluateDecision (scopeAllowsMessages scope) messageOnly prior name arguments)
-  delivery <- lift (startDelivery scope decision)
-  lift (observeDecision scope decision)
-  lift (atomically (putTMVar selected (Selected decision delivery)))
-  pure (resultValue "decision_received")
+submitDecision scope selected name arguments = atomically (tryReadTMVar selected) >>= either (pure . Left) start . decide
+  where
+    decide previous = evaluateDecision (scopeAllowsMessages scope) (messageOnly scope) (choice <$> previous) name arguments
+    choice (Selected decision _) = decision
+    start decision = (startDelivery scope decision <* observeDecision scope decision) >>= commit . Selected decision
+    commit result = Right (resultValue "decision_received") <$ atomically (putTMVar selected result)
 
 startDelivery :: IncomingScope -> Decision -> IO (Maybe (Async Receipt))
 startDelivery scope (LeaveMessage name body) = case incomingMessages (scopeServices scope) of
@@ -196,10 +185,8 @@ observeDecision :: IncomingScope -> Decision -> IO ()
 observeDecision scope decision = withContext scope (\service context -> decideContext service context decision)
 
 observeIncoming :: IncomingScope -> Value -> IO ()
-observeIncoming scope event = do
-  observeScreening (scopeServices scope) (scopeIdentifier scope) event
-  let append delta = withContext scope (\service context -> observeContext service context delta)
-  maybe (pure ()) append (speechFrom Caller event)
+observeIncoming scope event = observeScreening (scopeServices scope) (scopeIdentifier scope) event *> mapM_ append (speechFrom Caller event)
+  where append delta = withContext scope (\service context -> observeContext service context delta)
 
 withContext :: IncomingScope -> (Messages -> Context -> IO ()) -> IO ()
 withContext scope action = case (incomingMessages (scopeServices scope), scopeContext scope) of
@@ -207,29 +194,24 @@ withContext scope action = case (incomingMessages (scopeServices scope), scopeCo
   _ -> pure ()
 
 completeDecision :: IncomingScope -> Selected -> IO (Result ())
-completeDecision scope (Selected decision delivery) = do
-  observeDecision scope decision
-  let (selected, reason) = decisionLabels decision
-  scopeReport scope "incoming_decision" ["call_id" .= scopeIdentifier scope, "decision" .= selected, "reason" .= reason]
-  complete decision
+completeDecision scope (Selected decision delivery) = observeDecision scope decision *> report *> complete decision
   where
-    complete :: Decision -> IO (Result ())
-    complete (Forward _ name summary) = speak scope forwardAnnouncement [] >> forwardWithFacts scope name summary False
-    complete (Decline reason _ _) = do
-      speak scope declineAnnouncement []
-      let outcome | reason == "timeout" = ScreeningTimeout
-                  | otherwise = Declined
-      terminateIncoming (scopeNative scope) outcome
+    (selected, label) = decisionLabels decision
+    fields = ["call_id" .= scopeIdentifier scope, "decision" .= selected, "reason" .= label]
+    report = scopeReport scope "incoming_decision" fields
+    complete (Forward _ name summary) = speak scope forwardAnnouncement [] *> forwardWithFacts scope name summary False
+    complete (Decline reason _ _) = speak scope declineAnnouncement [] *> terminateIncoming (scopeNative scope) outcome
+      where outcome | reason == "timeout" = ScreeningTimeout
+                    | otherwise = Declined
     complete (LeaveMessage _ _) = finishMessage scope delivery
 
 finishMessage :: IncomingScope -> Maybe (Async Receipt) -> IO (Result ())
-finishMessage scope delivery = do
-  result <- awaitMessage (scopeCall scope) delivery
-  let status = maybe Uncertain receiptStatus result
-      (closing, reason) = messageCompletion status
-  scopeReport scope "incoming_message_result" ["call_id" .= scopeIdentifier scope, "status" .= status]
-  speak scope closing []
-  terminateIncoming (scopeNative scope) reason
+finishMessage scope delivery = awaitMessage (scopeCall scope) delivery >>= complete . maybe Uncertain receiptStatus
+  where
+    complete status = report *> speak scope closing [] *> terminateIncoming (scopeNative scope) reason
+      where
+        (closing, reason) = messageCompletion status
+        report = scopeReport scope "incoming_message_result" ["call_id" .= scopeIdentifier scope, "status" .= status]
 
 awaitMessage :: Call -> Maybe (Async Receipt) -> IO (Maybe Receipt)
 awaitMessage _ Nothing = pure (Just (Receipt Failed Nothing Nothing))

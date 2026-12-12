@@ -60,7 +60,7 @@ tools:
           description: The exact opening words of the owner's current spoken request for the errand.
         task:
           type: string
-          description: The complete errand in the owner's terms, including who to call and what to ask or say, or what to find out.
+          description: The complete errand in the owner's terms. Include who to call, what to ask or say and any language the owner requested for the call.
         report:
           type: [string, 'null']
           enum: [email, phone, null]
@@ -84,10 +84,14 @@ tools:
         brief:
           type: string
           description: The reason for the call and what Bärbel should ask or say.
+        language:
+          type: [string, 'null']
+          enum: "{{call_languages}}"
+          description: The language the owner explicitly requested for speaking to the person called, including the greeting and farewell. Use null when unspecified.
         report:
           type: [string, 'null']
           enum: [email, phone, null]
           description: How the owner asked to hear the outcome; null when they did not say, which means the channel of their request.
-      required: [number, contact, brief, report]
+      required: [number, contact, brief, language, report]
       additionalProperties: false
 providers: {}

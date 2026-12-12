@@ -1,34 +1,12 @@
 # Bärbel in Haskell
 
-A functional telephone assistant, built with GHCup and Stack. See [the module overview](docs/architecture.md), [the editable diagram](architecture/README.md), [migration and call verification](docs/migration.md), and [deployment](docs/deployment.md).
+Bärbel handles owner calls, screens callers, and runs errands from email or phone. The phone service and the account portal use the same Haskell library and PostgreSQL database.
 
-## Build
-
-Use the GHC version selected by `stack.yaml` through GHCup. The test target prepares build directories outside Dropbox and runs the Stack test suite.
-
-```sh
-make test
-```
-
-The build uses the tested LTS package set. Package requirements specify minimum supported versions. Native source/metadata versions and checksums preserve the reference implementation's behavior; see [native/README.md](native/README.md).
-
-## Configuration and execution
-
-Shared defaults and runtime policy live in `config/global.yaml`. Prompts live in `config/instructions/<language>.yaml`, and provider settings live in `config/tools/`. Per-user settings live in the user database, and the server's private keys in the `installation` block of the installed `/etc/phone-assistant/global.yaml`. Local checks validate the repository configuration with placeholder keys. See [configuration](docs/configuration.md) for the production layout.
-
-```sh
-make check
-```
-
-`--check` validates the installed configuration, every account and the native dependencies without making provider requests. Production uses Live speech; the unused alternate STT/chat/TTS pipeline has been removed from the current source. The deployed backend settings are `gpt-6.2-sol`, `low` reasoning and `priority` service tier (reported as `fast` by the provider); the Live speech model is unchanged.
-
-The service loads the installed configuration and every account from the user database; models, voice and policy stay in the shared configuration. See the [configuration reference](docs/configuration.md).
-
-Haskell now runs in the existing `phone-assistant.service` on the miniserver. Process and listener checks passed. Real tests on an earlier release verified the owner Gmail path and known-caller forwarding/ringing, followed by caller hangup and an accepted outcome SMS. Answered bridging and other call paths remain unverified. See the [migration record](docs/migration.md) for the calls exercised.
+[Function map](architecture/README.md) · [Linked SVG](architecture/BAERBEL_SYSTEM_ARCHITECTURE.svg) · [Module overview](docs/architecture.md) · [Network interfaces](docs/interfaces.md) · [Features](docs/features.md)
 
 ## Development checks
 
-The Stack cradle in `hie.yaml` selects the library, runtime commands and tests. Use the GHCup HLS matching the selected GHC. Compiler warnings are enabled in `package.yaml`; no warning categories are suppressed.
+Use GHCup and the Stack resolver in `stack.yaml`. The tests create a temporary PostgreSQL cluster using the installed server tools and a local socket. The Stack cradle in `hie.yaml` covers the library, the three executables and the tests. Use HLS for the project's GHC version. Compiler warnings are configured in `package.yaml`.
 
 ```sh
 make prepare
@@ -36,26 +14,27 @@ stack install hlint --local-bin-path .tools
 make check
 ```
 
-`make check` runs the test suite, HLint and Haskell Language Server diagnostics.
+`make check` runs HLint first, then the Stack suite and HLS diagnostics for the Haskell files present in `src`, `app` and `test`. Use `make test` for the suite alone. The [architecture checks](test/ArchitectureSpec.hs) enforce the Core and Runtime boundary. Write Haskell without `do` notation and keep pure decisions in Core.
+
+## Configuration and execution
+
+The [configuration reference](docs/configuration.md) covers shared settings in `config/global.yaml`, wording in `config/instructions/`, provider definitions in `config/tools/` and reference data in `config/phone-numbers.json`. Private installation settings live on the server. PostgreSQL holds accounts and service state. Startup applies [the shared schema](config/schema.sql).
+
+- `phone-assistant-server CONFIG` runs the phone service. Its `--portal CONFIG FRONTEND` mode serves the account pages and API and runs the billing and email workers. `--check CONFIG` checks configuration, account settings and audio dependencies without contacting providers.
+- `asteriskconfig` prepares, installs or restores Asterisk configuration. See [Asterisk settings](docs/deployment.md#install-asterisk-settings).
+- `phone-assistant-gmail-auth GLOBAL_CONFIG --client-secrets FILE` starts a real Google consent flow.
+
+See [registration and billing](docs/registration-backend.md#revolut-card-payments), [task call limits](docs/task-matrix.md#call-policy), [telephone metadata](native/README.md) and the [source inventory](docs/source-inventory.md).
 
 ## Release and deployment
 
-The desktop Google authorization command is `phone-assistant-gmail-auth GLOBAL_CONFIG --client-secrets FILE`; its existing integration selection, browser, port and timeout options remain available. Authorization performs a real consent flow and is separate from offline validation.
-
-Deployment uses the existing SSH account `stefan@192.168.50.83`. Prepare the
-archive first, then run the install target when the release is ready.
+From this directory, build the archive and then install it during an idle window.
 
 ```sh
 make stage
 make install
 ```
 
-`make stage` builds the release with the sibling `frontend/` directory and writes
-the archive to `.portal-release/`. `make install` uploads and checks the ready
-archive under `/home/stefan/apps/baerbel`, then requests sudo for activation.
-Activation requires idle Asterisk, switches `phone-assistant.service` to the
-selected release and starts `baerbel-portal.service`.
+`make stage` packages the current backend and sibling `frontend/` into `.portal-release/baerbel-linux-x86_64.tar.gz`. `make install` uploads and checks that archive, then requests sudo to activate the phone service and portal. Documentation and diagram changes alone need no deployment.
 
-The server supplies Asterisk and libsoxr. See [deployment.md](docs/deployment.md) for the workflow and [migration.md](docs/migration.md) for what has actually been exercised. Installation, target checks and activation passed on 2026-11-25. The Haskell process is active with zero restarts, its three loopback listeners are bound, Asterisk is active and the old Python process has exited. Real owner Gmail and known-caller forwarding/ringing checks passed; the forwarded caller ended before answer. Answered bridging and other call paths still need verification.
-
-Release `559d2cdf…` from `95bae182…` is active as of 2026-11-25T19:48:47Z. Verification confirmed the exact executable, zero restarts, all three loopback listeners and active Asterisk. A focused synthetic Live tool check on the miniserver verified the new backend, tool round trip and provider finalization. No real Asterisk call or latency benchmark has been performed for this release. See [the release record](docs/migration.md#live-only-release-activated).
+[Deployment procedure](docs/deployment.md) · [Release and call verification](docs/migration.md)

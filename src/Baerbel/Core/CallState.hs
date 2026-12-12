@@ -36,7 +36,7 @@ data CallState = CallState
   } deriving (Eq, Show)
 data Effect
   = Announce Route (Maybe Text) | DialNative Route Text | ResumeAssistant
-  | ReleaseAssistant | HangupChannel Text | RedirectChannel Text Text
+  | ReleaseAssistant | HangupChannel Text
   deriving (Eq, Show)
 
 initialCall :: Text -> Permission -> Channel -> CallState
@@ -171,13 +171,13 @@ finishCall explicit pending farewellInterrupted state
   | farewellInterrupted = Right (state, [])
   | otherwise = Right (state { callPhase = Ended }, [HangupChannel (channelName (callChannel state))])
 
-requestForward :: Bool -> CallState -> Result (CallState, [Effect])
+requestForward :: Bool -> CallState -> Result (CallState, Maybe Text)
 requestForward owned state
   | callPermission state /= Screening = Left (failure "incoming_call_not_owned")
   | channelMessageOnly (callChannel state) = Left (failure "incoming_message_only")
-  | callPhase state `elem` [RedirectPending, Forwarded, Ended] = Right (state, [])
+  | callPhase state `elem` [RedirectPending, Forwarded, Ended] = Right (state, Nothing)
   | not owned = Left (failure "incoming_call_not_owned")
-  | otherwise = Right (state { callPhase = RedirectPending }, [RedirectChannel (channelName (callChannel state)) screenedForwardContext])
+  | otherwise = Right (state { callPhase = RedirectPending }, Just screenedForwardContext)
 
 forwardResult :: Result a -> CallState -> CallState
 forwardResult (Right _) state = state { callPhase = Forwarded }
@@ -185,8 +185,7 @@ forwardResult (Left problem) state
   | failureCode problem == "ami_action_rejected" = state { callPhase = Conversing }
   | otherwise = state
 
-requestTerminate :: Bool -> CallState -> (CallState, [Effect])
-requestTerminate owned state
-  | callPhase state `elem` [RedirectPending, Forwarded, Ended] = (state, [])
-  | owned = (state { callPhase = Ended }, [HangupChannel (channelName (callChannel state))])
-  | otherwise = (state { callPhase = Ended }, [])
+requestTerminate :: CallState -> (CallState, Maybe Channel)
+requestTerminate state
+  | callPhase state `elem` [RedirectPending, Forwarded, Ended] = (state, Nothing)
+  | otherwise = (state {callPhase = Ended}, Just (callChannel state))

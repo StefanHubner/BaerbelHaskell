@@ -2,7 +2,7 @@
 -- Sign-up and sign-in codes read out by a phone call, for anyone who asks for
 -- one. Asterisk's [baerbel-code-dial] places the call on the shared line and
 -- [baerbel-code-say] reads the digits; no assistant session.
-module Baerbel.Runtime.CodeCall (callCode, codeCallFields) where
+module Baerbel.Runtime.Portal.CodeCall (callCode, codeCallFields) where
 
 import Baerbel.Core.Asterisk (codeDialContext, codeSayContext)
 import Baerbel.Core.Error (Result)
@@ -14,11 +14,10 @@ import Data.Text (Text)
 import qualified Data.Text as T
 
 callCode :: TelephonyConfig -> Int -> Text -> Text -> IO (Result Delivery)
-callCode cfg ring phone code = withResult connect amiClose $ \client -> do
-  -- Async: Asterisk accepts the call and dials on; whether it is answered is not known here.
-  accepted <- amiAction client "Originate" (codeCallFields ring phone code) Nothing
-  pure (Right (either (const Uncertain) (const Sent) accepted))
-  where connect = connectAMI (amiRules cfg) (amiUsername cfg) (amiPassword cfg) (const (pure ()))
+callCode cfg ring phone code = withResult connect amiClose originate
+  where
+    originate client = Right . either (const Uncertain) (const Sent) <$> amiAction client "Originate" (codeCallFields ring phone code) Nothing
+    connect = connectAMI (amiRules cfg) (amiUsername cfg) (amiPassword cfg) (const (pure ()))
 
 -- Asterisk takes the ring time in milliseconds.
 codeCallFields :: Int -> Text -> Text -> [(Text, Text)]

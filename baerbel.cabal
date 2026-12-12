@@ -104,6 +104,7 @@ library
       Baerbel.Core.Live
       Baerbel.Core.Logging
       Baerbel.Core.Mail
+      Baerbel.Core.Mailbox
       Baerbel.Core.MailConfig
       Baerbel.Core.MailContent
       Baerbel.Core.MailTask
@@ -120,13 +121,13 @@ library
       Baerbel.Core.PhoneNumber
       Baerbel.Core.Pin
       Baerbel.Core.Portal
-      Baerbel.Core.PortalConfig
+      Baerbel.Core.Portal.Config
+      Baerbel.Core.Portal.Revolut
       Baerbel.Core.Profile
       Baerbel.Core.Protocol
       Baerbel.Core.Provider
       Baerbel.Core.ProviderConfig
       Baerbel.Core.PutThrough
-      Baerbel.Core.Revolut
       Baerbel.Core.Ringback
       Baerbel.Core.Routing
       Baerbel.Core.Server
@@ -151,7 +152,6 @@ library
       Baerbel.Runtime.Cache
       Baerbel.Runtime.Calendar
       Baerbel.Runtime.CLI
-      Baerbel.Runtime.CodeCall
       Baerbel.Runtime.Concurrent
       Baerbel.Runtime.Config
       Baerbel.Runtime.ConfigPaths
@@ -180,7 +180,6 @@ library
       Baerbel.Runtime.Notes
       Baerbel.Runtime.OAuth
       Baerbel.Runtime.OutboundCall
-      Baerbel.Runtime.Payments
       Baerbel.Runtime.Pin
       Baerbel.Runtime.Port.AGI
       Baerbel.Runtime.Port.AMI
@@ -189,9 +188,12 @@ library
       Baerbel.Runtime.Port.Media
       Baerbel.Runtime.Port.WebSocket
       Baerbel.Runtime.Portal
-      Baerbel.Runtime.PortalGoogle
+      Baerbel.Runtime.Portal.CodeCall
+      Baerbel.Runtime.Portal.Google
+      Baerbel.Runtime.Portal.Payments
       Baerbel.Runtime.Profile
       Baerbel.Runtime.Provider
+      Baerbel.Runtime.Provisioning
       Baerbel.Runtime.Random
       Baerbel.Runtime.Ringback
       Baerbel.Runtime.Server
@@ -205,7 +207,9 @@ library
       Baerbel.Runtime.Store.AddressBook
       Baerbel.Runtime.Store.Database
       Baerbel.Runtime.Store.Mail
+      Baerbel.Runtime.Store.Mailbox
       Baerbel.Runtime.Store.Portal
+      Baerbel.Runtime.Store.Provisioning
       Baerbel.Runtime.Store.Receipts
       Baerbel.Runtime.Store.Tables
       Baerbel.Runtime.Store.Trace

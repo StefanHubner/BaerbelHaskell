@@ -25,45 +25,45 @@ configured rule values = resolveSettings global (User (Map.fromList values))
     global = Global Map.empty sections Map.empty Nothing
 
 expandedPath :: Expectation
-expandedPath = do
-  home <- getHomeDirectory
-  let settings = configured (pathRule False Null []) [("DATA", "~/baerbel-path-check/nonexistent")]
-      expected = Text.pack (home </> "baerbel-path-check/nonexistent")
-  result <- validatePaths "/tmp/global.json" "/tmp/user.json" settings
-  fmap (`setting` "DATA") result `shouldBe` Right expected
-  fmap (Map.member "$global" . settingsValues) result `shouldBe` Right False
-  fmap (Map.member "$user" . settingsValues) result `shouldBe` Right False
+expandedPath = getHomeDirectory >>= check
+  where
+    check home = observed `shouldReturn` Right (Text.pack (home </> "baerbel-path-check/nonexistent"), False, False)
+    settings = configured (pathRule False Null []) [("DATA", "~/baerbel-path-check/nonexistent")]
+    observed = fmap inspect <$> validatePaths "/tmp/global.json" "/tmp/user.json" settings
+    inspect parsed = (setting parsed "DATA", Map.member "$global" values, Map.member "$user" values)
+      where values = settingsValues parsed
 
 separatePaths :: Expectation
-separatePaths = withSystemTempDirectory "baerbel-paths" $ \directory -> do
+separatePaths = withSystemTempDirectory "baerbel-paths" $ \directory ->
   let target = directory </> "data"
       alias = directory </> "alias"
       settings = configured (pathRule True Null ["OTHER"]) [("DATA", Text.pack target), ("OTHER", Text.pack alias)]
-  writeFile target "data"
-  createFileLink target alias
-  result <- validatePaths "/tmp/global.json" "/tmp/user.json" settings
-  void result `shouldBe` Left (failure "invalid_setting_path:DATA")
+  in sequence_
+    [ writeFile target "data"
+    , createFileLink target alias
+    , void <$> validatePaths "/tmp/global.json" "/tmp/user.json" settings `shouldReturn` Left (failure "invalid_setting_path:DATA")
+    ]
 
 missingPath :: Expectation
-missingPath = withSystemTempDirectory "baerbel-paths" $ \directory -> do
+missingPath = withSystemTempDirectory "baerbel-paths" $ \directory ->
   let missing = Text.pack (directory </> "missing")
       settings = configured (pathRule True Null []) [("DATA", missing)]
-  result <- validatePaths "/tmp/global.json" "/tmp/user.json" settings
-  void result `shouldBe` Left (failure "invalid_setting_path:DATA")
+  in void <$> validatePaths "/tmp/global.json" "/tmp/user.json" settings `shouldReturn` Left (failure "invalid_setting_path:DATA")
 
 conditionalPath :: Expectation
-conditionalPath = do
+conditionalPath =
   let rules = pathRule True (String "ENABLED") []
       disabled = configured rules [("DATA", "relative/path"), ("ENABLED", "false")]
       enabled = configured rules [("DATA", "relative/path"), ("ENABLED", "true")]
-  unchecked <- validatePaths "/tmp/global.json" "/tmp/user.json" disabled
-  fmap (`setting` "DATA") unchecked `shouldBe` Right "relative/path"
-  checked <- validatePaths "/tmp/global.json" "/tmp/user.json" enabled
-  void checked `shouldBe` Left (failure "invalid_setting_path:DATA")
+  in sequence_
+    [ fmap (`setting` "DATA") <$> validatePaths "/tmp/global.json" "/tmp/user.json" disabled `shouldReturn` Right "relative/path"
+    , void <$> validatePaths "/tmp/global.json" "/tmp/user.json" enabled `shouldReturn` Left (failure "invalid_setting_path:DATA")
+    ]
 
 spec :: Spec
-spec = describe "Configuration filesystem boundary" $ do
-  it "expands user paths without exposing comparison-only configuration keys" expandedPath
-  it "rejects distinct settings that resolve to the same file" separatePaths
-  it "rejects a missing required file" missingPath
-  it "checks path syntax only when the configured feature is active" conditionalPath
+spec = describe "Configuration filesystem boundary" $ sequence_
+  [ it "expands user paths without exposing comparison-only configuration keys" expandedPath
+  , it "rejects distinct settings that resolve to the same file" separatePaths
+  , it "rejects a missing required file" missingPath
+  , it "checks path syntax only when the configured feature is active" conditionalPath
+  ]

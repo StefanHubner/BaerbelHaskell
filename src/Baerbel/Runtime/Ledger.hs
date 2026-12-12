@@ -17,16 +17,17 @@ accountLedger :: AccountStore -> Text -> Ledger
 accountLedger = Ledger
 
 durable :: Ledger -> Text -> Text -> Value -> IO (Result Value) -> IO (Result Value)
-durable ledger ident name arguments operation = runExceptT $ do
-  previous <- ExceptT (reserve ledger ident name arguments)
-  maybe (ExceptT (deliver ledger ident operation)) pure previous
+durable ledger ident name arguments operation = runExceptT (ExceptT reservation >>= maybe submit pure)
+  where
+    reservation = reserve ledger ident name arguments
+    submit = ExceptT (deliver ledger ident operation)
 
 deliver :: Ledger -> Text -> IO (Result Value) -> IO (Result Value)
-deliver ledger ident operation = do
-  result <- operation
-  let stored = either failureValue id result
-  remembered <- remember ledger ident stored
-  pure (either (const (Left (Failure "send_receipt_storage_failed" True))) (const result) remembered)
+deliver ledger ident operation = operation >>= store
+  where
+    store result = either lost (const result) <$> remember ledger ident stored
+      where stored = either failureValue id result
+    lost _ = Left (Failure "send_receipt_storage_failed" True)
 
 reserve :: Ledger -> Text -> Text -> Value -> IO (Result (Maybe Value))
 reserve (Ledger store service) ident name arguments = fmap (>>= resolve digest) (reserveDelivery store service ident digest pending)

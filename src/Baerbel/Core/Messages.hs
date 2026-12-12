@@ -122,14 +122,8 @@ unsubmitted Outcome = Receipt Failed Nothing (Just True)
 unsubmitted _ = Receipt Failed Nothing Nothing
 
 normalizeReceipt :: Receipt -> Receipt
-normalizeReceipt receipt = receipt {receiptStatus = status, receiptRetryable = retryable}
-  where
-    status = case receiptStatus receipt of
-      Skipped -> Uncertain
-      value -> value
-    retryable = case receiptRetryable receipt of
-      Just True -> Just True
-      _ -> Nothing
+normalizeReceipt receipt@Receipt{receiptRetryable = Just False} = receipt {receiptRetryable = Nothing}
+normalizeReceipt receipt = receipt
 
 -- The texts in flight during one call, per caller: the queued job, the screening context,
 -- how many are pending, and whether the call has closed.

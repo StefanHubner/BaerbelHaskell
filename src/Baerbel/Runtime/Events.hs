@@ -36,24 +36,21 @@ import qualified Data.Text as Text
 withAccountEvents :: EventRules -> Report -> Messages -> FilePath -> AccountStore -> IO (Result a) -> IO (Result a)
 withAccountEvents rules output messages source store action = withAsync (forever (poll >> threadDelay (eventPollMicros rules))) (const action)
   where
-    poll = do
-      result <- pollEvents rules output messages source store
-      either (const (output "incoming_events_unavailable" [])) (const (pure ())) result
+    poll = pollEvents rules output messages source store >>= either unavailable (const (pure ()))
+    unavailable _ = output "incoming_events_unavailable" []
 
 pollEvents :: EventRules -> Report -> Messages -> FilePath -> AccountStore -> IO (Result Int)
 pollEvents rules output messages source store = Effects.attempt "incoming_events_unavailable" (runExceptT (visit 0 paths))
   where
   paths = [source ++ "." ++ show number | number <- [eventRotations rules, eventRotations rules - 1 .. 1]] ++ [source]
   visit count [] = pure count
-  visit count (path : rest) = do
-    exists <- lift (doesFileExist path)
-    rows <- ExceptT (readPresent exists path)
-    consumed <- ExceptT (consumeRows output messages store count rows)
-    advance consumed rest
-  readPresent True path = readBatch rules store path
-  readPresent False _ = pure (Right [])
-  advance (count, True) rest = visit count rest
-  advance (count, False) _ = pure count
+  visit count (path : rest) = batch >>= ExceptT . consumeRows output messages store count >>= advance
+    where
+      batch = lift (doesFileExist path) >>= readPresent
+      readPresent True = ExceptT (readBatch rules store path)
+      readPresent False = pure []
+      advance (total, True) = visit total rest
+      advance (total, False) = pure total
 
 readBatch :: EventRules -> AccountStore -> FilePath -> IO (Result [Row])
 readBatch rules store path = either unavailable id <$> tryIOError opened
@@ -71,55 +68,43 @@ readBatch rules store path = either unavailable id <$> tryIOError opened
 readSource :: EventRules -> AccountStore -> System.Posix.Types.Fd -> System.Posix.Files.FileStatus -> IO (Result [Row])
 readSource rules store descriptor metadata = runExceptT (ExceptT (loadCursor store key) >>= ExceptT . resume)
   where
-  resume rows = do
-    copied <- System.Posix.IO.dup descriptor
-    bracket (fdToHandle copied) hClose (readFrom rows)
+  resume rows = bracket (System.Posix.IO.dup descriptor >>= fdToHandle) hClose (readFrom rows)
   key = Text.pack (show (deviceID metadata)) <> ":" <> Text.pack (show (fileID metadata))
-  readFrom rows handle = do
-    let size = fromIntegral (fileSize metadata)
-    position <- readPosition handle size rows
-    hSeek handle AbsoluteSeek position
-    readRows rules key handle (eventMaximumBatch rules) []
+  size = fromIntegral (fileSize metadata)
+  readFrom rows handle = (readPosition handle size rows >>= hSeek handle AbsoluteSeek) *> readRecords
+    where readRecords = readRows rules key handle (eventMaximumBatch rules) []
 
 readPosition :: Handle -> Integer -> [(Integer, Int, Text)] -> IO Integer
-readPosition handle size ((position, count, saved) : _) = do
-  prefixBytes <- Bytes.hGet handle count
-  let actual = digest prefixBytes
-  pure (resumePosition size position saved actual)
+readPosition handle size ((position, count, saved) : _) =
+  resumePosition size position saved . digest <$> Bytes.hGet handle count
+
 readPosition _ _ [] = pure 0
 
 readRows :: EventRules -> Text -> Handle -> Int -> [Row] -> IO (Result [Row])
 readRows _ _ _ 0 rows = pure (Right (reverse rows))
-readRows rules key handle remaining rows = do
-  start <- hTell handle
-  let maximumRead = eventMaximumLine rules + 1
-  bytes <- Bytes.hGet handle maximumRead
-  case Bytes.elemIndex 10 bytes of
-    Just offset -> do
-      let width = offset + 1
-          raw = Bytes.take width bytes
-          next = start + fromIntegral width
-          count = fromIntegral (min next (fromIntegral (eventAnchorBytes rules)))
-      hSeek handle AbsoluteSeek 0
-      anchor <- Bytes.hGet handle count
-      hSeek handle AbsoluteSeek next
-      let row = recordRow rules key next count raw anchor
-          rest = remaining - 1
-      readRows rules key handle rest (row : rows)
-    Nothing | Bytes.length bytes <= eventMaximumLine rules -> pure (Right (reverse rows))
-    _ -> pure (Left (failure "incoming_event_record_too_large"))
+readRows rules key handle remaining rows = ((,) <$> hTell handle <*> chunk) >>= parse
+  where
+    chunk = Bytes.hGet handle (eventMaximumLine rules + 1)
+    parse (start, bytes) = case Bytes.elemIndex 10 bytes of
+      Just offset -> advance start bytes (offset + 1)
+      Nothing | Bytes.length bytes <= eventMaximumLine rules -> pure (Right (reverse rows))
+      _ -> pure (Left (failure "incoming_event_record_too_large"))
+    advance start bytes width = anchor >>= continue
+      where
+        raw = Bytes.take width bytes
+        next = start + fromIntegral width
+        count = fromIntegral (min next (fromIntegral (eventAnchorBytes rules)))
+        anchor = hSeek handle AbsoluteSeek 0 *> Bytes.hGet handle count <* hSeek handle AbsoluteSeek next
+        continue prefix = readRows rules key handle (remaining - 1) (recordRow rules key next count raw prefix : rows)
 
 consumeRows :: Report -> Messages -> AccountStore -> Int -> [Row] -> IO (Result (Int, Bool))
 consumeRows _ _ _ count [] = pure (Right (count, True))
-consumeRows output messages store count (Row event cursor : rows) = do
-  receipt <- maybe invalid (fmap Just . deliver) event
-  case receipt >>= receiptRetryable of
-    Just True -> pure (Right (count, False))
-    _ -> advance
+consumeRows output messages store count (Row event cursor : rows) = receipt >>= advance
   where
-  invalid = output "incoming_event_invalid" [] >> pure Nothing
-  deliver value = deliverOutcome messages (eventIdentifier value) (eventReason value) (eventCallback value) (eventAnswered value)
-  advance = runExceptT $ do
-    ExceptT (saveCursor store cursor)
-    let next = count + maybe 0 (const 1) event
-    ExceptT (consumeRows output messages store next rows)
+    receipt = maybe invalid (fmap receiptRetryable . deliver) event
+    invalid = Nothing <$ output "incoming_event_invalid" []
+    deliver value = deliverOutcome messages (eventIdentifier value) (eventReason value) (eventCallback value) (eventAnswered value)
+    advance (Just True) = pure (Right (count, False))
+    advance _ = runExceptT (ExceptT (saveCursor store cursor) *> ExceptT rest)
+    next = count + maybe 0 (const 1) event
+    rest = consumeRows output messages store next rows

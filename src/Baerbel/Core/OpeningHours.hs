@@ -74,15 +74,14 @@ timestamp value = case parsed of
 
 openingHours :: MapsRules -> (Text -> Text) -> Maybe RawHours -> Result (Maybe Hours)
 openingHours _ _ Nothing = Right Nothing
-openingHours rules redact (Just value) = do
-  periods <- traverse (traverse period . take (mapsPeriodLimit rules)) (rawHoursPeriods value)
-  specials <- traverse (traverse (fmap Special . dateText . rawSpecialDate) . take (mapsSpecialDayLimit rules)) (rawHoursSpecialDays value)
-  nextOpen <- traverse (fmap redact . timestamp) (rawHoursNextOpenTime value)
-  nextClose <- traverse (fmap redact . timestamp) (rawHoursNextCloseTime value)
-  let descriptions = fmap (map (Text.take (mapsHoursDescriptionChars rules) . redact) . take (mapsWeekdayLimit rules)) (rawHoursWeekdayDescriptions value)
-      output = Hours (rawHoursOpenNow value) descriptions periods specials nextOpen nextClose truncatedFlag
-  Right (nonemptyHours output)
+openingHours rules redact (Just value) = build <$> periods <*> specials <*> nextOpen <*> nextClose
   where
+    periods = traverse (traverse period . take (mapsPeriodLimit rules)) (rawHoursPeriods value)
+    specials = traverse (traverse (fmap Special . dateText . rawSpecialDate) . take (mapsSpecialDayLimit rules)) (rawHoursSpecialDays value)
+    nextOpen = traverse (fmap redact . timestamp) (rawHoursNextOpenTime value)
+    nextClose = traverse (fmap redact . timestamp) (rawHoursNextCloseTime value)
+    descriptions = fmap (map (Text.take (mapsHoursDescriptionChars rules) . redact) . take (mapsWeekdayLimit rules)) (rawHoursWeekdayDescriptions value)
+    build times days opens closes = nonemptyHours (Hours (rawHoursOpenNow value) descriptions times days opens closes truncatedFlag)
     exceeds :: Int -> Maybe [a] -> Bool
     exceeds cap = maybe False ((> cap) . length)
     truncatedFlag | truncated = Just True

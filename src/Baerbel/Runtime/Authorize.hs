@@ -98,40 +98,32 @@ data AuthorizationEffects = AuthorizationEffects
   , openAuthorizationBrowser :: Text -> IO (), authorizationClock :: IO UTCTime }
 
 readClient :: AuthorizationRules -> FilePath -> IO (Result DesktopClient)
-readClient rules path = do
-  expanded <- expandPath path
-  let readBytes = ioResult "authorization_client_unreadable" (BS.readFile expanded)
-      decode = decodeBytes "authorization_client_invalid" >=> clientDocument rules
-  (>>= decode) <$> readBytes
+readClient rules path = (>>= decode) <$> (expandPath path >>= readBytes)
+  where
+    readBytes = ioResult "authorization_client_unreadable" . BS.readFile
+    decode = decodeBytes "authorization_client_invalid" >=> clientDocument rules
 
 callbackApplication :: AuthorizationRules -> Text -> TMVar (Result Text) -> Wai.Application
-callbackApplication rules state selected request respond = do
-  let result = callbackResult rules (T.encodeUtf8 state) (Wai.requestMethod request) (Wai.rawPathInfo request) (Wai.queryString request)
-  sent <- respond (Wai.responseLBS (callbackStatus result) headers (BL.fromStrict (T.encodeUtf8 (callbackMessage result))))
-  maybe (pure ()) (void . atomically . tryPutTMVar selected) (callbackDecision result)
-  pure sent
+callbackApplication rules state selected request respond = respond response <* mapM_ publish (callbackDecision result)
   where
+    result = callbackResult rules (T.encodeUtf8 state) (Wai.requestMethod request) (Wai.rawPathInfo request) (Wai.queryString request)
+    response = Wai.responseLBS (callbackStatus result) headers (BL.fromStrict (T.encodeUtf8 (callbackMessage result)))
+    publish = void . atomically . tryPutTMVar selected
+
     headers :: ResponseHeaders
     headers = [(hContentType, "text/plain; charset=utf-8"), (hCacheControl, "no-store"), ("Referrer-Policy", "no-referrer")]
 
 prepareTokenPath :: FilePath -> IO (Result FilePath)
-prepareTokenPath raw = do
-  path <- expandPath raw
-  attempt "authorization_token_directory_invalid" (prepare path)
+prepareTokenPath raw = expandPath raw >>= attempt "authorization_token_directory_invalid" . prepare
   where
-    prepare :: FilePath -> IO (Result FilePath)
-    prepare path = do
-      let parent = takeDirectory path
-      exists <- doesDirectoryExist parent
-      unless exists (createDirectoryIfMissing True parent >> setFileMode parent 0o700)
-      inspectPath path parent
+    prepare path = (doesDirectoryExist parent >>= ensureDirectory) *> inspectPath path parent
+      where
+        parent = takeDirectory path
+        ensureDirectory exists = unless exists (createDirectoryIfMissing True parent *> setFileMode parent 0o700)
 
 inspectPath :: FilePath -> FilePath -> IO (Result FilePath)
-inspectPath path parent = runExceptT $ do
-  metadata <- lift (getSymbolicLinkStatus parent)
-  owner <- lift getEffectiveUserID
-  except (privateDirectory owner metadata)
-  ExceptT (inspectToken path)
+inspectPath path parent = runExceptT (ExceptT directory *> ExceptT (inspectToken path))
+  where directory = flip privateDirectory <$> getSymbolicLinkStatus parent <*> getEffectiveUserID
 
 privateDirectory :: UserID -> FileStatus -> Result ()
 privateDirectory owner metadata
@@ -139,9 +131,7 @@ privateDirectory owner metadata
   | otherwise = Left (failure "authorization_token_directory_invalid")
 
 inspectToken :: FilePath -> IO (Result FilePath)
-inspectToken path = do
-  metadata <- try (getSymbolicLinkStatus path)
-  pure (checkedTokenPath path metadata)
+inspectToken path = checkedTokenPath path <$> try (getSymbolicLinkStatus path)
 
 checkedTokenPath :: FilePath -> Either IOException FileStatus -> Result FilePath
 checkedTokenPath path (Right info)
@@ -156,63 +146,56 @@ expandPath ('~':'/':rest) = (</> rest) <$> getHomeDirectory
 expandPath path = pure path
 
 authorize :: AuthorizationRules -> ScopeGroups -> AuthorizationOptions -> DesktopClient -> AuthorizationEffects -> IO (Result ())
-authorize rules groups options client effects = runExceptT $ do
-  scopes <- except (selectedScopes groups options)
-  path <- ExceptT (prepareTokenPath selected)
-  ExceptT (startAuthorization rules groups options client effects scopes path)
-  where selected = fromMaybe (defaultTokenPath options) (authTokenFile options)
+authorize rules groups options client effects = runExceptT (prepared >>= ExceptT . uncurry start)
+  where
+    selected = fromMaybe (defaultTokenPath options) (authTokenFile options)
+    prepared = (,) <$> except (selectedScopes groups options) <*> ExceptT (prepareTokenPath selected)
+    start = startAuthorization rules groups options client effects
 
 startAuthorization :: AuthorizationRules -> ScopeGroups -> AuthorizationOptions -> DesktopClient -> AuthorizationEffects -> [Text] -> FilePath -> IO (Result ())
-startAuthorization rules groups options client effects scopes tokenPath = do
-  verifier <- randomBase64 64
-  state <- randomBase64 32
-  let run = consent rules groups options client effects scopes tokenPath verifier state
-  attempt "authorization_callback_unavailable" (bracket (openCallback (authPort options)) close run)
+startAuthorization rules groups options client effects scopes tokenPath = callback >>= serve
+  where
+    callback = consent rules groups options client effects scopes tokenPath <$> randomBase64 64 <*> randomBase64 32
+    serve = attempt "authorization_callback_unavailable" . bracket (openCallback (authPort options)) close
 
 openCallback :: Int -> IO Socket
 openCallback port = bracketOnError (socket AF_INET Stream defaultProtocol) close configure
   where
     configure :: Socket -> IO Socket
-    configure connection = do
-      let address = SockAddrInet (fromIntegral port) (tupleToHostAddress (127, 0, 0, 1))
-      bind connection address
-      listen connection 5
-      pure connection
+    configure connection = connection <$ (bind connection address *> listen connection 5)
+    address = SockAddrInet (fromIntegral port) (tupleToHostAddress (127, 0, 0, 1))
 
 consent :: AuthorizationRules -> ScopeGroups -> AuthorizationOptions -> DesktopClient -> AuthorizationEffects -> [Text] -> FilePath -> Text -> Text -> Socket -> IO (Result ())
-consent rules groups options client effects scopes tokenPath verifier state connection = do
-  address <- getSocketName connection
-  case address of
-    SockAddrInet port _ -> consentAt redirect
-      where redirect = "http://127.0.0.1:" <> T.pack (show port) <> "/"
-    _ -> pure (Left (failure "authorization_callback_unavailable"))
+consent rules groups options client effects scopes tokenPath verifier state connection = getSocketName connection >>= consentAt
   where
-    consentAt :: Text -> IO (Result ())
-    consentAt redirect = runExceptT $ do
-      let challenge = pkceChallenge verifier
-          url = authorizationURL rules client scopes redirect state challenge
-      lift (announceAuthorization effects (T.replace "{url}" url (message rules "openURL")))
-      lift (unless (authNoBrowser options) (openAuthorizationBrowser effects url))
-      received <- ExceptT (awaitConsent rules options state connection)
-      ExceptT (exchangeAndSave rules groups client scopes verifier redirect effects tokenPath received)
+    consentAt (SockAddrInet port _) = announce *> browse *> runExceptT (receive >>= ExceptT . exchange)
+      where
+        redirect = "http://127.0.0.1:" <> T.pack (show port) <> "/"
+        url = authorizationURL rules client scopes redirect state (pkceChallenge verifier)
+        announce = announceAuthorization effects (T.replace "{url}" url (message rules "openURL"))
+        browse = unless (authNoBrowser options) (openAuthorizationBrowser effects url)
+        exchange = exchangeAndSave rules groups client scopes verifier redirect effects tokenPath
+    consentAt _ = pure (Left (failure "authorization_callback_unavailable"))
+    receive = ExceptT (awaitConsent rules options state connection)
 
 awaitConsent :: AuthorizationRules -> AuthorizationOptions -> Text -> Socket -> IO (Result Text)
-awaitConsent rules options state connection = do
-  selected <- newEmptyTMVarIO
-  let settings = Warp.setMaxTotalHeaderLength (authHeaderBytes rules) (Warp.setTimeout 1 (Warp.setOnException (\_ _ -> pure ()) Warp.defaultSettings))
-      server = Warp.runSettingsSocket settings connection (callbackApplication rules state selected)
-      waitCode = atomically (takeTMVar selected)
-      micros = secondsToMicros (authTimeout options)
-      deadline = failure "authorization_timeout"
-  within deadline micros (consentResult <$> race server waitCode)
+awaitConsent rules options state connection = newEmptyTMVarIO >>= waitForCode
+  where
+    settings = Warp.setMaxTotalHeaderLength (authHeaderBytes rules) (Warp.setTimeout 1 (Warp.setOnException (\_ _ -> pure ()) Warp.defaultSettings))
+    micros = secondsToMicros (authTimeout options)
+    deadline = failure "authorization_timeout"
+    waitForCode selected = within deadline micros (consentResult <$> race server waitCode)
+      where
+        server = Warp.runSettingsSocket settings connection (callbackApplication rules state selected)
+        waitCode = atomically (takeTMVar selected)
 
 exchangeAndSave :: AuthorizationRules -> ScopeGroups -> DesktopClient -> [Text] -> Text -> Text -> AuthorizationEffects -> FilePath -> Text -> IO (Result ())
-exchangeAndSave rules groups client scopes verifier redirect effects path code = runExceptT $ do
-  request <- except (codeRequest rules groups client scopes code verifier redirect)
-  response <- lift (authorizationSend effects request)
-  now <- lift (authorizationClock effects)
-  token <- except (exchangeCode rules client scopes now response)
-  _ <- ExceptT (prepareTokenPath path)
-  ExceptT (atomicWrite path (encodeBytes token <> "\n"))
-  lift (announceAuthorization effects saved)
-  where saved = T.replace "{path}" (T.pack path) (message rules "saved")
+exchangeAndSave rules groups client scopes verifier redirect effects path code =
+  runExceptT ((token >>= save) <* lift (announceAuthorization effects saved))
+  where
+    request = codeRequest rules groups client scopes code verifier redirect
+    token = except request >>= ExceptT . exchange
+    exchange wire = flip (exchangeCode rules client scopes) <$> authorizationSend effects wire <*> authorizationClock effects
+    save document = ExceptT (prepareTokenPath path) *> ExceptT (atomicWrite path bytes)
+      where bytes = encodeBytes document <> "\n"
+    saved = T.replace "{path}" (T.pack path) (message rules "saved")

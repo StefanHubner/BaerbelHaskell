@@ -20,10 +20,10 @@ import Text.Regex.TDFA (Regex, defaultCompOpt, defaultExecOpt, makeRegexOptsM, m
 
 newtype Pattern = Pattern Regex
 instance FromJSON Pattern where
-  parseJSON value = do
-    source <- parseJSON value
-    let compiled = makeRegexOptsM defaultCompOpt defaultExecOpt (source :: String) :: Maybe Regex
-    maybe (fail "invalid phone metadata pattern") (pure . Pattern) compiled
+  parseJSON value = parseJSON value >>= compile
+    where
+      compile source = maybe (fail "invalid phone metadata pattern") (pure . Pattern) compiled
+        where compiled = makeRegexOptsM defaultCompOpt defaultExecOpt (source :: String) :: Maybe Regex
 
 newtype PhoneMetadata = PhoneMetadata (Map String [Region])
 instance FromJSON PhoneMetadata where
@@ -32,9 +32,9 @@ instance FromJSON PhoneMetadata where
 -- The calling codes the phone data knows, without their plus; reading them compiles no patterns.
 newtype CallingCodes = CallingCodes (Set String)
 instance FromJSON CallingCodes where
-  parseJSON = withObject "PhoneMetadata" $ \metadata -> do
-    countries <- metadata .: "countries" :: Parser (Map String Value)
-    pure (CallingCodes (Map.keysSet countries))
+  parseJSON = withObject "PhoneMetadata" $ \metadata ->
+    let countries = metadata .: "countries" :: Parser (Map String Value)
+    in CallingCodes . Map.keysSet <$> countries
 
 data Description = Description {descPattern :: Pattern, descLengths :: [Int]} deriving (Generic)
 instance FromJSON Description where parseJSON = genericParseJSON (jsonOptions 4)
@@ -54,15 +54,13 @@ numberValidator :: Settings -> Result NumberValidator
 numberValidator settings = validateNumber <$> rule settings "phone_numbers" "metadata"
 
 validateNumber :: PhoneMetadata -> Text -> Result Text
-validateNumber (PhoneMetadata countries) input = do
-  canonical <- normalizeDestination input
-  let digits = Text.unpack (Text.drop 1 canonical)
-  (primary, regions, national) <- countryNumber countries digits
-  region <- maybe invalid Right (selectRegion regions national)
-  let classification = numberClass region national
-      canonicalPrefix = unchanged primary national
-  accept canonical classification canonicalPrefix
-  where invalid = Left (failure "invalid_e164_number")
+validateNumber (PhoneMetadata countries) input = normalizeDestination input >>= check
+  where
+    check canonical = countryNumber countries digits >>= classify canonical
+      where digits = Text.unpack (Text.drop 1 canonical)
+    classify canonical (primary, regions, national) = case selectRegion regions national of
+      Nothing -> Left (failure "invalid_e164_number")
+      Just region -> accept canonical (numberClass region national) (unchanged primary national)
 
 -- The calling code of an E.164 number, without its plus.
 callingCode :: CallingCodes -> Text -> Result Text
@@ -119,11 +117,11 @@ unchanged region number = maybe True keep (regionPrefix region >>= (`replacePref
       | otherwise = changed == number
 
 replacePrefix :: Prefix -> String -> Maybe String
-replacePrefix prefix number = do
-  let Pattern regex = prefixPattern prefix
-  (_, groups, suffix) <- matchOnceText regex number
-  let captures = map fst (toList groups)
-  pure (maybe suffix (replacement captures suffix) (prefixReplacement prefix))
+replacePrefix prefix number = replace <$> matchOnceText regex number
+  where
+    Pattern regex = prefixPattern prefix
+    replace (_, groups, suffix) = maybe suffix (replacement captures suffix) (prefixReplacement prefix)
+      where captures = map fst (toList groups)
 
 replacement :: [String] -> String -> (Int, Text) -> String
 replacement captures suffix (index, prefix) = case drop index captures of

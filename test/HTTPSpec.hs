@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 module HTTPSpec (spec) where
 
 import Control.Exception (bracket)
@@ -20,50 +21,55 @@ import Network.Wai.Handler.Warp (testWithApplication)
 import Test.Hspec
 
 spec :: Spec
-spec = describe "shared HTTP outcome boundary" $ do
-  it "does not silently replay a POST after a reused connection closes without a response" $
-    bracket openListener Socket.close checkNoReplay
-  it "ignores proxy environment variables like the original trust_env=False clients" $
-    withProxyEnvironment (compareRequests status200 "not-json" 64 "invalid_response" True)
-  it "keeps successful mutation replies uncertain when JSON is malformed" $
-    compareRequests status200 "invalid" 64 "invalid_response" True
-  it "keeps successful mutation replies uncertain when the bounded body is exceeded" $
-    compareRequests status200 "{\"value\":123}" 4 "response_too_large" True
-  it "classifies HTTP failures before parsing or reading their error body" $
-    compareRequests status503 "not-json-and-too-long" 1 "http_503" True
-  it "treats rejected mutations as definite failures" $
-    compareRequests status400 "invalid" 64 "http_400" False
-  it "treats an upstream timeout as an unknown mutation outcome" $
-    compareRequests status408 "invalid" 64 "http_408" True
-  it "rejects malformed URLs before transport, with a definite outcome" $ do
-    client <- newClient
-    let sender = sendWith mutationPolicy client
-        raw = rawSend client
-    let request = testRequest "POST" "not a URL" 64
-        rejected = Left (failure "connection_failed")
-    sender request `shouldReturn` rejected
-    raw request `shouldReturn` rejected
-  it "never marks a failed token refresh as an attempted mutation" $ do
-    let token = pure (Left (failure "refresh_scopes_rejected"))
-        unexpected :: Send
-        unexpected _ = expectationFailure "mutation transport was reached" >> pure (Left (failure "unexpected"))
-        request = testRequest "POST" "http://127.0.0.1/unused" 64
-    authenticated token unexpected request `shouldReturn` Left (failure "refresh_scopes_rejected")
+spec = describe "shared HTTP outcome boundary" $ sequence_
+  [ it "does not silently replay a POST after a reused connection closes without a response" $
+      bracket openListener Socket.close checkNoReplay
+  , it "ignores proxy environment variables like the original trust_env=False clients" $
+      withProxyEnvironment (compareRequests status200 "not-json" 64 "invalid_response" True)
+  , it "keeps successful mutation replies uncertain when JSON is malformed" $
+      compareRequests status200 "invalid" 64 "invalid_response" True
+  , it "keeps successful mutation replies uncertain when the bounded body is exceeded" $
+      compareRequests status200 "{\"value\":123}" 4 "response_too_large" True
+  , it "classifies HTTP failures before parsing or reading their error body" $
+      compareRequests status503 "not-json-and-too-long" 1 "http_503" True
+  , it "treats rejected mutations as definite failures" $
+      compareRequests status400 "invalid" 64 "http_400" False
+  , it "treats an upstream timeout as an unknown mutation outcome" $
+      compareRequests status408 "invalid" 64 "http_408" True
+  , it "rejects malformed URLs before transport, with a definite outcome" $
+      newClient >>= \client ->
+        let sender = sendWith mutationPolicy client
+            raw = rawSend client
+            request = testRequest "POST" "not a URL" 64
+            rejected = Left (failure "connection_failed")
+        in (sender request `shouldReturn` rejected) *> (raw request `shouldReturn` rejected)
+  , it "never marks a failed token refresh as an attempted mutation" $
+      let token = pure (Left (failure "refresh_scopes_rejected"))
+          unexpected :: Send
+          unexpected _ = expectationFailure "mutation transport was reached" >> pure (Left (failure "unexpected"))
+          request = testRequest "POST" "http://127.0.0.1/unused" 64
+      in authenticated token unexpected request `shouldReturn` Left (failure "refresh_scopes_rejected")
+  ]
 
 compareRequests :: Status -> Lazy.ByteString -> Int -> Text -> Bool -> Expectation
 compareRequests status body limit code uncertain = testWithApplication application check
   where
   application = pure (\_ respond -> respond (Wai.responseLBS status [] body))
-  check port = do
-    sender <- sendWith mutationPolicy <$> newClient
-    let url = "http://127.0.0.1:" <> Text.pack (show port)
-        readRequest = testRequest "GET" url limit
-        writeRequest = testRequest "POST" url limit
-    sender readRequest `shouldReturn` Left (Failure code False)
-    sender writeRequest `shouldReturn` Left (Failure code uncertain)
+  check port =
+    newSender >>= \sender ->
+      let url = "http://127.0.0.1:" <> Text.pack (show port)
+          readRequest = testRequest "GET" url limit
+          writeRequest = testRequest "POST" url limit
+      in sequence_
+        [ sender readRequest `shouldReturn` Left (Failure code False)
+        , sender writeRequest `shouldReturn` Left (Failure code uncertain)
+        ]
 
 testRequest :: ByteString -> Text -> Int -> Request
 testRequest method url limit = Request method url [] [] EmptyBody limit 2
+
+newSender :: IO Send
+newSender = sendWith mutationPolicy <$> newClient
 
 mutationPolicy :: Request -> Maybe (Int -> Bool)
 mutationPolicy request
@@ -71,48 +77,49 @@ mutationPolicy request
   | otherwise = Nothing
 
 openListener :: IO Socket.Socket
-openListener = do
-  listener <- Socket.socket Socket.AF_INET Socket.Stream Socket.defaultProtocol
-  Socket.bind listener (Socket.SockAddrInet 0 (Socket.tupleToHostAddress (127,0,0,1)))
-  Socket.listen listener 2
-  pure listener
+openListener =
+  Socket.socket Socket.AF_INET Socket.Stream Socket.defaultProtocol >>= \listener ->
+    listener <$ sequence_
+      [ Socket.bind listener (Socket.SockAddrInet 0 (Socket.tupleToHostAddress (127,0,0,1)))
+      , Socket.listen listener 2
+      ]
 
 checkNoReplay :: Socket.Socket -> Expectation
-checkNoReplay listener = do
-  address <- Socket.getSocketName listener
-  case address of
+checkNoReplay listener =
+  Socket.getSocketName listener >>= \case
     Socket.SockAddrInet port _ -> run port
     _ -> expectationFailure "unexpected listener address"
   where
-    run port = do
-      requests <- newMVar []
-      withAsync (serveStaleConnection listener requests) (const (check requests port))
-    check requests port = do
-      sender <- sendWith mutationPolicy <$> newClient
-      let url = "http://127.0.0.1:" <> Text.pack (show port)
-          warm = testRequest "GET" url 64
-          mutation = testRequest "POST" url 64
-      sender warm `shouldReturn` Right (Data.Aeson.object [])
-      sender mutation `shouldReturn` Left (Failure "connection_failed" True)
-      reverse <$> readMVar requests `shouldReturn` ["GET", "POST"]
+    run port =
+      newMVar [] >>= \requests ->
+        withAsync (serveStaleConnection listener requests) (const (check requests port))
+    check requests port =
+      newSender >>= \sender ->
+        let url = "http://127.0.0.1:" <> Text.pack (show port)
+            warm = testRequest "GET" url 64
+            mutation = testRequest "POST" url 64
+        in sequence_
+          [ sender warm `shouldReturn` Right (Data.Aeson.object [])
+          , sender mutation `shouldReturn` Left (Failure "connection_failed" True)
+          , reverse <$> readMVar requests `shouldReturn` ["GET", "POST"]
+          ]
 
 serveStaleConnection :: Socket.Socket -> MVar [ByteString] -> IO ()
-serveStaleConnection listener requests = do
-  bracket accepted Socket.close first
-  bracket accepted Socket.close repeated
+serveStaleConnection listener requests = bracket accepted Socket.close first *> bracket accepted Socket.close repeated
   where
     accepted = fst <$> Socket.accept listener
-    first connection = do
-      readRequestMethod connection requests
-      Socket.sendAll connection response
-      readRequestMethod connection requests
+    first connection = sequence_
+      [ readRequestMethod connection requests
+      , Socket.sendAll connection response
+      , readRequestMethod connection requests
+      ]
     repeated connection = readRequestMethod connection requests >> Socket.sendAll connection response
     response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"
 
 readRequestMethod :: Socket.Socket -> MVar [ByteString] -> IO ()
-readRequestMethod connection requests = do
-  header <- headers Bytes.empty
-  modifyMVar_ requests (pure . (Bytes.takeWhile (/= 32) header :))
+readRequestMethod connection requests =
+  headers Bytes.empty >>= \header ->
+    modifyMVar_ requests (pure . (Bytes.takeWhile (/= 32) header :))
   where
     headers bytes
       | "\r\n\r\n" `Bytes.isSuffixOf` bytes = pure bytes

@@ -31,18 +31,17 @@ managedName name = stripPrefix "phone-assistant-" name >>= valid
     allowed char = char `elem` ("abcdefghijklmnopqrstuvwxyz0123456789-." :: String)
 
 renderSite :: Site -> Roster -> Map FilePath Text -> Result (Map FilePath Text)
-renderSite site roster templates = do
-  local <- required account linesByUser
-  proTemplate <- required "pro-pjsip.conf" templates
-  carrier <- required "telematica" (siteSettings site)
-  carrierDid <- required "number" carrier
-  let extras = Map.delete account linesByUser
-      plan = localFields local ++ proRoutes account extras ++ siteFields site ++ [("@@ACCOUNT_LINES@@", accountLines linesByUser)]
-      fields = plan ++ sipFields "SHARED" (standardSip roster) ++ [("@@TELEMATICA_DIGITS@@", Text.drop 1 carrierDid)]
-      files = Map.map (replaceAll fields) templates
-      pro = Map.elems (Map.mapWithKey (renderPro fields proTemplate) linesByUser)
-  finishFiles (Map.insert "pro-pjsip.conf" (Text.intercalate "\n" pro) files)
+renderSite site roster templates = rendered >>= finishFiles
   where
+    rendered = build <$> required account linesByUser <*> required "pro-pjsip.conf" templates <*> carrierNumber
+    carrierNumber = required "telematica" (siteSettings site) >>= required "number"
+    extras = Map.delete account linesByUser
+    build local proTemplate carrierDid = Map.insert "pro-pjsip.conf" (Text.intercalate "\n" pro) files
+      where
+        plan = localFields local ++ proRoutes account extras ++ siteFields site ++ [("@@ACCOUNT_LINES@@", accountLines linesByUser)]
+        fields = plan ++ sipFields "SHARED" (standardSip roster) ++ [("@@TELEMATICA_DIGITS@@", Text.drop 1 carrierDid)]
+        files = Map.map (replaceAll fields) templates
+        pro = Map.elems (Map.mapWithKey (renderPro fields proTemplate) linesByUser)
     account = siteLocalAccount site
     linesByUser = proSip roster
     localFields local = [("@@LOCAL_ACCOUNT@@", account), ("@@LOCAL_PHONE@@", proLinePhone local)

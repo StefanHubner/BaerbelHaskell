@@ -69,10 +69,8 @@ nullableText key fields = case KM.lookup (K.fromText key) fields of
   _ -> Left (failure "invalid_arguments")
 
 parseDirect :: TelephonyRules -> Text -> Value -> Result (DirectMode, DirectArgs)
-parseDirect rules name arguments = do
-  mode <- directMode name
-  args <- directArguments rules mode arguments
-  pure (mode, args)
+parseDirect rules name arguments = directMode name >>= parse
+  where parse mode = (,) mode <$> directArguments rules mode arguments
 
 directMode :: Text -> Result DirectMode
 directMode "direct_call" = Right DialNumber
@@ -126,8 +124,8 @@ verifyHome route channel
   | routeProvider route == Home && T.isPrefixOf "PJSIP/phone-assistant-home-" (channelName channel) = Left (failure "already_on_home_phone")
   | otherwise = Right ()
 
-markDialing :: Maybe CallState -> (Maybe CallState, Result ())
-markDialing (Just state) | callPhase state == Announcing = (Just state {callPhase = Dialing}, Right ())
+markDialing :: CallState -> (CallState, Result ())
+markDialing state | callPhase state == Announcing = (state {callPhase = Dialing}, Right ())
 markDialing state = (state, Left (failure "call_cancelled"))
 
 dialVariables :: Int -> DialRequest -> [(Text, Text)]

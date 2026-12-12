@@ -1,13 +1,15 @@
 {-# LANGUAGE FlexibleContexts #-}
 -- The account log and usage rows: only ever added, and every total is computed when read.
 module Baerbel.Runtime.Store.Usage
-  (recordUsage, insertUsage, recordApiUsage, recordLogLine, monthlyUsage, usageReport, apiReport, accountLog, toolCounts) where
+  (recordUsage, insertUsage, recordApiUsage, recordLogLine, accountLabels, usageReport, apiReport, accountLog, toolCounts) where
 
 import Baerbel.Core.AccountLog (LogEntry(..), LogLine(..), ToolCount(..), levelRank)
 import Baerbel.Core.Error (Result)
-import Baerbel.Core.Usage (ApiRow(..), ApiUsage(..), Usage(..), UsageRow(..), UsageTotal(..))
+import Baerbel.Core.Usage (ApiRow(..), ApiUsage(..), Usage(..), UsageRow(..))
 import Baerbel.Runtime.Store.Database (AccountStore(..), Database, transact)
 import Baerbel.Runtime.Store.Tables
+import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe)
 import Data.Int (Int64)
 import Data.String (fromString)
 import Data.Text (Text)
@@ -37,39 +39,44 @@ recordLogLine :: AccountStore -> Text -> Maybe Text -> LogLine -> IO (Result ())
 recordLogLine store kind call (LogLine level event subject summary) = transact "account_log_unavailable" (accountDatabase store) $
   runInsert (insert (dbAccountLog schema) (insertExpressions [Log default_ (val_ (accountStoreId store)) default_ (val_ level) (val_ kind) (val_ call) (val_ event) (val_ subject) (val_ summary)]))
 
--- This calendar month's totals per kind.
-monthlyUsage :: AccountStore -> IO (Result [UsageTotal])
-monthlyUsage store = do
-  now <- getCurrentTime
-  let current row = meterUserId row ==. val_ (accountStoreId store) &&. meterAt row >=. val_ (monthStart 0 now)
-      totals row = (group_ (meterKind row), counted, total (meterSeconds row))
-  rows <- transact "usage_unavailable" (accountDatabase store) (runSelectReturningList (select (orderBy_ (\(kind, _, _) -> asc_ kind) (aggregate_ totals (filter_ current (all_ (dbUsageEvents schema)))))))
-  pure (fmap (\found -> [UsageTotal kind (fromIntegral count) (whole seconds) | (kind, count, seconds) <- found]) rows)
+-- Every account has an ID and a name, including accounts with no usage or mailbox.
+accountLabels :: Database -> IO (Result (Map.Map Text Text))
+accountLabels db = transact "account_labels_unavailable" db (Map.fromList . map label <$> runSelectReturningList (select accounts))
+  where
+    accounts = all_ (dbUsers schema) >>= \user ->
+      let chosen box = mailboxUserId box ==. userId user &&. mailboxPrefixChosen box
+          identity box = (userId user, userName user, mailboxPrefix box)
+      in identity <$> leftJoin_ (all_ (dbWebEmailAccounts schema)) chosen
+    label (ident, name, prefix) = (ident, fromMaybe name prefix)
 
 -- Every account's daily usage since the start of last month, for the admin overview; Enterprise is shown as a plan.
 usageReport :: Database -> IO (Result [UsageRow])
-usageReport database = do
-  now <- getCurrentTime
-  let days = aggregate_ totals $ do
-        event <- filter_ (\row -> meterAt row >=. val_ (monthStart (-1) now)) (all_ (dbUsageEvents schema))
-        user <- join_ (dbUsers schema) (\row -> userId row ==. meterUserId event)
-        enterprise <- leftJoin_ (all_ (dbEnterpriseAccounts schema)) (\row -> enterpriseUserId row ==. userId user)
-        pure (event, user, if_ [isJust_ (enterpriseUserId enterprise) `then_` val_ "Enterprise"] (else_ (userType user)))
-      totals (event, user, plan) =
-        (group_ (userId user), group_ (userName user), group_ plan, group_ (formatted "YYYY-MM-DD" (meterAt event)), group_ (meterKind event), counted, total (meterSeconds event))
-      newest (account, _, _, day, kind, _, _) = (desc_ day, asc_ account, asc_ kind)
-  rows <- transact "usage_unavailable" database (runSelectReturningList (select (orderBy_ newest days)))
-  pure (fmap (map (\(account, name, plan, day, kind, count, seconds) -> UsageRow account name plan day kind (fromIntegral count) (whole seconds))) rows)
+usageReport database = getCurrentTime >>= report . monthStart (-1)
+  where
+    report start = transact "usage_unavailable" database (map usage <$> runSelectReturningList (select rows))
+      where rows = orderBy_ newest (aggregate_ totals (recent start >>= account))
+    recent start = filter_ (\row -> meterAt row >=. val_ start) (all_ (dbUsageEvents schema))
+    account event = join_ (dbUsers schema) (\row -> userId row ==. meterUserId event) >>= withPlan event
+    withPlan event user = classify <$> leftJoin_ (all_ (dbEnterpriseAccounts schema)) (\row -> enterpriseUserId row ==. userId user)
+      where
+        classify enterprise = (event, user, plan enterprise)
+        plan enterprise = if_ [isJust_ (enterpriseUserId enterprise) `then_` val_ "Enterprise"] (else_ (userType user))
+    totals (event, user, plan) =
+      (group_ (userId user), group_ (userName user), group_ plan, group_ (formatted "YYYY-MM-DD" (meterAt event)), group_ (meterKind event), counted, total (meterSeconds event))
+    newest (accountId, _, _, day, kind, _, _) = (desc_ day, asc_ accountId, asc_ kind)
+    usage (ident, name, plan, day, kind, count, seconds) = UsageRow ident name plan day kind (fromIntegral count) (whole seconds)
 
 -- Requests and tokens per account, month and service since the start of last month.
 apiReport :: Database -> IO (Result [ApiRow])
-apiReport database = do
-  now <- getCurrentTime
-  let recent row = tokenAt row >=. val_ (monthStart (-1) now)
-      totals row = (group_ (tokenUserId row), group_ (formatted "YYYY-MM" (tokenAt row)), group_ (tokenService row), counted, total (tokenInputTokens row), total (tokenOutputTokens row))
-      newest (account, month, service, _, _, _) = (desc_ month, asc_ account, asc_ service)
-  rows <- transact "usage_unavailable" database (runSelectReturningList (select (orderBy_ newest (aggregate_ totals (filter_ recent (all_ (dbApiUsage schema)))))))
-  pure (fmap (map (\(account, month, service, count, input, output) -> ApiRow account month service (fromIntegral count) (whole input) (whole output))) rows)
+apiReport database = getCurrentTime >>= report . monthStart (-1)
+  where
+    report start = transact "usage_unavailable" database (map usage <$> runSelectReturningList (select rows))
+      where
+        rows = orderBy_ newest (aggregate_ totals (filter_ recent (all_ (dbApiUsage schema))))
+        recent row = tokenAt row >=. val_ start
+    totals row = (group_ (tokenUserId row), group_ (formatted "YYYY-MM" (tokenAt row)), group_ (tokenService row), counted, total (tokenInputTokens row), total (tokenOutputTokens row))
+    newest (account, month, service, _, _, _) = (desc_ month, asc_ account, asc_ service)
+    usage (account, month, service, count, input, output) = ApiRow account month service (fromIntegral count) (whole input) (whole output)
 
 -- The last 30 days, newest first, of one account (or all when empty), at or above a level.
 accountLog :: Database -> Text -> Text -> Maybe Int64 -> Int -> IO (Result [LogEntry])
@@ -89,13 +96,15 @@ accountLog database account level before limit = getCurrentTime >>= readPage
 
 -- How often each tool and destination was used in the last 30 days, per account.
 toolCounts :: Database -> IO (Result [ToolCount])
-toolCounts database = do
-  now <- getCurrentTime
-  let recent row = isJust_ (logSubject row) &&. logAt row >=. val_ (daysBefore 30 now)
-      totals row = (group_ (logUserId row), group_ (logEvent row), group_ (logSubject row), counted, counted `filterWhere_` (logLevel row /=. val_ "info"))
-      most (_, _, _, uses, _) = desc_ uses
-  rows <- transact "account_log_unavailable" database (runSelectReturningList (select (orderBy_ most (aggregate_ totals (filter_ recent (all_ (dbAccountLog schema)))))))
-  pure (fmap (\found -> [ToolCount user event subject (fromIntegral uses) (fromIntegral failures) | (user, event, Just subject, uses, failures) <- found]) rows)
+toolCounts database = getCurrentTime >>= report . daysBefore 30
+  where
+    report start = transact "account_log_unavailable" database (counts <$> runSelectReturningList (select rows))
+      where
+        rows = orderBy_ most (aggregate_ totals (filter_ recent (all_ (dbAccountLog schema))))
+        recent row = isJust_ (logSubject row) &&. logAt row >=. val_ start
+    totals row = (group_ (logUserId row), group_ (logEvent row), group_ (logSubject row), counted, counted `filterWhere_` (logLevel row /=. val_ "info"))
+    most (_, _, _, uses, _) = desc_ uses
+    counts found = [ToolCount user event subject (fromIntegral uses) (fromIntegral failures) | (user, event, Just subject, uses, failures) <- found]
 
 -- Postgres counts rows as a bigint.
 counted :: QGenExpr QAggregateContext Postgres s Int64

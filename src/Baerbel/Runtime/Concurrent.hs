@@ -1,4 +1,4 @@
-module Baerbel.Runtime.Concurrent (raceWorkers, awaitReady, hasElapsed, stateMVar, updateMVar, paceStream) where
+module Baerbel.Runtime.Concurrent (raceSame, raceWorkers, awaitReady, hasElapsed, stateMVar, updateMVar, paceStream) where
 
 import Baerbel.Core.Concurrent ( hasElapsed, frameSchedule )
 import Baerbel.Runtime.Error ( Result, failure )
@@ -13,19 +13,20 @@ import Data.Word ( Word64 )
 import GHC.Clock ( getMonotonicTimeNSec )
 import System.Timeout ( timeout )
 
+raceSame :: IO a -> IO a -> IO a
+raceSame left right = either id id <$> race left right
+
 raceWorkers :: [IO (Result ())] -> IO (Result ())
 raceWorkers [] = pure (Right ())
 raceWorkers [worker] = worker
-raceWorkers (worker : workers) = do
-  result <- race worker (raceWorkers workers)
-  pure (either id id result)
+raceWorkers (worker : workers) = raceSame worker (raceWorkers workers)
 
 awaitReady :: Text -> Int -> TVar Bool -> IO (Result ())
-awaitReady code duration started = do
-  result <- timeout duration (atomically (readTVar started >>= check))
-  case result of
-    Nothing -> pure (Left (failure code))
-    Just () -> atomically retry
+awaitReady code duration started = timeout duration ready >>= maybe timedOut wait
+  where
+    ready = atomically (readTVar started >>= check)
+    timedOut = pure (Left (failure code))
+    wait () = atomically retry
 
 stateMVar :: MVar s -> (s -> (s, a)) -> IO a
 stateMVar cell step = modifyMVar cell (pure . step)
@@ -34,8 +35,5 @@ updateMVar :: MVar s -> (s -> s) -> IO ()
 updateMVar cell step = modifyMVar_ cell (pure . step)
 
 paceStream :: Int -> Word64 -> IO Word64
-paceStream duration deadline = do
-  now <- getMonotonicTimeNSec
-  let (delay, next) = frameSchedule duration deadline now
-  when (delay > 0) (threadDelay delay)
-  pure next
+paceStream duration deadline = getMonotonicTimeNSec >>= pause . frameSchedule duration deadline
+  where pause (delay, next) = next <$ when (delay > 0) (threadDelay delay)

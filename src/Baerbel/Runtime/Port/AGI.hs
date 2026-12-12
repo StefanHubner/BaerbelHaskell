@@ -23,10 +23,9 @@ agiSession rules duration connection action = Effects.within (failure "agi_timeo
     receive = ExceptT (readAgiHeaders rules connection 0 0 M.empty) >>= action
 
 agiCommand :: TelephonyRules -> Socket -> Text -> Text -> IO (Result ())
-agiCommand rules connection command expected = do
-  N.sendAll connection (encodeUtf8 (command <> "\n"))
-  (>>= verify) <$> readAgiLine rules connection
+agiCommand rules connection command expected = N.sendAll connection payload *> ((>>= verify) <$> readAgiLine rules connection)
   where
+    payload = encodeUtf8 (command <> "\n")
     verify :: Text -> Result ()
     verify line
       | line == expected = Right ()
@@ -54,9 +53,10 @@ readAgiHeaders rules connection count size headers
   where
     consume :: Text -> Run (M.Map Text Text)
     consume "" = pure headers
-    consume line = do
-      (key, value) <- except (header line)
-      ExceptT (readAgiHeaders rules connection (count + 1) (size + T.length line) (M.insert key value headers))
+    consume line = except (header line) >>= next
+      where
+        next (key, value) = ExceptT (readAgiHeaders rules connection (count + 1) newSize (M.insert key value headers))
+        newSize = size + T.length line
     header :: Text -> Result (Text, Text)
     header line
       | validKey key && not (T.null rest) && M.notMember key headers = Right (key, T.drop 2 rest)

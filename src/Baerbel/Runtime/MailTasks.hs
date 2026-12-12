@@ -3,8 +3,8 @@ module Baerbel.Runtime.MailTasks
 
 import Baerbel.Core.AddressBook (contactDestination)
 import Baerbel.Core.Contacts (SearchResult)
-import Baerbel.Core.Accounts ( AccountConfig(..) )
-import Baerbel.Core.Call (Call(..), CallRules(..), CallTools(..), forParty, Models(..))
+import Baerbel.Core.Accounts (AccountConfig(..), TaskCalls(NoTaskCalls))
+import Baerbel.Core.Call (Call(..), CallRules(..), CallTools(..), forErrand, Models(..))
 import Baerbel.Core.CallTranscript (excerpt)
 import Baerbel.Core.Error (Failure(..), Result, failure)
 import Baerbel.Core.HTTP (Auth(Bearer), authorize, Body(..), decodeBody, HttpPolicy, httpRequest, Response(..), responseStatusResult)
@@ -16,13 +16,12 @@ import Baerbel.Core.MIME (File, transcriptFile)
 import Baerbel.Core.Protocol (functionOutput)
 import Baerbel.Core.Session (CallPurpose(..), hostedTools, timeContext)
 import Baerbel.Core.Wording (Wording(..))
-import Baerbel.Core.Routing (Permission(Owner), selectRoute)
-import Control.Monad (void)
+import Control.Monad (join)
 import Baerbel.Core.Telephony (CallReport(..))
 import Baerbel.Runtime.Port.HTTP (RawSend)
 import Baerbel.Runtime.InboundMime (Reader, TextPart(..))
 import Baerbel.Runtime.Logging (Report)
-import Baerbel.Runtime.MailAWS (MailAWS(..))
+import Baerbel.Runtime.MailAWS (MailAWS(..), submitAccountMail)
 import Baerbel.Runtime.MailContent (decodeWords)
 import Baerbel.Runtime.Store.Mail (mailReserved, reserveMail, taskContact, taskOwner)
 import Baerbel.Runtime.OutboundCall (PlaceCall)
@@ -69,33 +68,31 @@ emailCommand callFor contacts database domain limit report send aws place parse 
   where
     action = "mail-task:" <> mailId mail
     ignored reason = lift (report "mail_task_ignored" ["reason" .= (reason :: Text)])
-    readCommand (account, owner, phone) = do
-      let store = AccountStore database account
-      seen <- ExceptT (mailReserved store action)
-      call <- ExceptT (callFor account)
-      handle call (TaskOwner store (Just owner) phone) seen
-    handle _ _ True = ignored "mail_already_submitted"
-    handle call owner False = do
-      decoded <- lift (decodeWords (mailSubject mail))
-      let subject = metadata (fromRight (mailSubject mail) decoded)
-          context = TaskContext call domain limit report send aws place now contacts
-      body <- readBody
-      ExceptT (runTask context owner (TaskRequest action subject (mailInput subject body) (PreferredChannel ReportByEmail)))
+    readCommand (account, email, phone) = join (handle owner <$> reserved <*> ExceptT (callFor account))
+      where
+        store = AccountStore database account
+        owner = TaskOwner store (Just email) phone
+        reserved = ExceptT (mailReserved store action)
+    handle _ True _ = ignored "mail_already_submitted"
+    handle owner False call = (request <$> subject <*> readBody) >>= ExceptT . runTask context owner
+      where
+        raw = mailSubject mail
+        subject = metadata . fromRight raw <$> lift (decodeWords raw)
+        context = TaskContext call domain limit report send aws place now contacts
+        request title body = TaskRequest action title (mailInput title body) (PreferredChannel ReportByEmail)
     readBody = lift (fetchMail aws (mailKey mail)) >>= either unavailable readText
     readText bytes = lift (messageText parse bytes) >>= either unavailable (pure . Just)
     unavailable err
-      | failureCode err `elem` ["mail_plain_text_unavailable", "response_too_large", "mail_message_unavailable"] = do
-          lift (report "mail_task_message_unavailable" ["error" .= failureCode err])
-          pure Nothing
+      | failureCode err `elem` ["mail_plain_text_unavailable", "response_too_large", "mail_message_unavailable"] =
+          Nothing <$ lift (report "mail_task_message_unavailable" ["error" .= failureCode err])
       | otherwise = except (Left err)
 
 -- A message's plain text, or the text of its HTML part when it has no plain part.
 messageText :: Reader -> ByteString -> IO (Result Text)
-messageText parse bytes = do
-  plain <- parse PlainText bytes
-  case plain of
-    Left err | failureCode err == "mail_plain_text_unavailable" -> fmap (fmap mailHTMLText) (parse HTMLText bytes)
-    other -> pure other
+messageText parse bytes = parse PlainText bytes >>= fallback
+  where
+    fallback (Left err) | failureCode err == "mail_plain_text_unavailable" = fmap mailHTMLText <$> parse HTMLText bytes
+    fallback other = pure other
 
 -- The phone front door: same agent, same steps; reports by phone unless the
 -- owner asked for email.
@@ -106,12 +103,11 @@ phoneCommand callFor contacts domain limit report send aws place now (PhoneTask 
   where
     action = "call-task:" <> ident
     prepare True = lift (report "mail_task_ignored" ["reason" .= ("mail_already_submitted" :: Text)])
-    prepare False = do
-      (email, phone) <- ExceptT (taskContact store)
-      call <- ExceptT (callFor (accountStoreId store))
-      ExceptT (start call email phone)
-    start call email phone = runTask (TaskContext call domain limit report send aws place now contacts)
-      (TaskOwner store email phone) (request call)
+    prepare False = join (start <$> ExceptT (taskContact store) <*> ExceptT (callFor (accountStoreId store)))
+    start (email, phone) call = ExceptT (runTask context owner (request call))
+      where
+        context = TaskContext call domain limit report send aws place now contacts
+        owner = TaskOwner store email phone
     request call = TaskRequest action "" (mailInput "" (Just instruction)) delivery
       where
         (instruction, delivery) = case task of
@@ -121,12 +117,12 @@ phoneCommand callFor contacts domain limit report send aws place now (PhoneTask 
 
 -- Instruction -> agent (answer, or an errand call) -> report by the chosen channel.
 runTask :: TaskContext -> TaskOwner -> TaskRequest -> IO (Result ())
-runTask context owner request = converse (callOutcomes wording)
+runTask context owner request = chat tools (responsesHttp chosen) initial >>= either failed proceed
   where
     call = contextCall context
     wording = callWording call
     -- Bärbel placing phone calls for a task (errands, report calls) is a plan feature.
-    accountCalls = taskCalls (callAccount call)
+    accountCalls = taskCalls (callAccount call) /= NoTaskCalls
     permitted tool = accountCalls || textField "name" tool /= Just "mail_call"
     (channel, calls, files, tools) = case requestDelivery request of
       PreferredChannel selected -> (selected, accountCalls, [], hostedTools call <> filter permitted (taskTools (callTools (callRules call))))
@@ -135,30 +131,29 @@ runTask context owner request = converse (callOutcomes wording)
     store = ownerStore owner
     -- Task events also go to the account's own log.
     report = meterReport (logWording (callRules call)) store "task" (contextReport context)
-    converse outcomes = do
-      let initial = [requestInput request]
-          chosen = models (callRules call)
-          tokens usage = report "api_usage" ["service" .= ("openai_task" :: Text), "input_tokens" .= field "input_tokens" usage, "output_tokens" .= field "output_tokens" usage]
-          chat = respondToMail call (contextSend context) (contextNow context) tokens
-          ports = TaskPorts
-            { portReserve = reserveMail store (contextLimit context) (contextNow context) (requestAction request)
-            , portEmail = emailOwner
-            , portCallOwner = if calls then callOwner else const noCalls
-            , portDial = if calls then dial else const noCalls
-            , portCalls = calls
-            , portFollow = \output -> chat [] (followHttp chosen) (initial <> output) }
-      result <- chat tools (responsesHttp chosen) initial
-      case result of
-        Left err -> report "mail_task_model_failed" ["error" .= failureCode err] >> pure (Left err)
-        Right turn -> runMailTurn report outcomes channel ports turn
-    dial brief = runExceptT $ do
-      target <- ExceptT (destination call (contextContacts context store) (ownerPhone owner) brief)
-      except (permittedRoute target)
-      let text = T.take 2000 (briefText brief)
-      ExceptT (contextPlace context (forParty [target] call) ErrandCall store target text)
-    -- The same rule as for putting the owner through: no calls abroad unless the plan allows them.
-    permittedRoute target = void (selectRoute Right (routes (callAccount call)) Owner target)
-    emailOwner prefix message = either (pure . Left) (submitMail (contextAWS context) sender) draft
+    initial = [requestInput request]
+    chosen = models (callRules call)
+    tokens usage = report "api_usage"
+      ["service" .= ("openai_task" :: Text), "input_tokens" .= field "input_tokens" usage, "output_tokens" .= field "output_tokens" usage]
+    chat = respondToMail call (contextSend context) (contextNow context) tokens
+    ports = TaskPorts
+      { portReserve = reserveMail store (contextLimit context) (contextNow context) (requestAction request)
+      , portEmail = emailOwner
+      , portCallOwner = allowed callOwner
+      , portDial = allowed dial
+      , portCalls = calls
+      , portFollow = \output -> chat [] (followHttp chosen) (initial <> output) }
+    allowed operation | calls = operation
+                      | otherwise = const noCalls
+    failed err = Left err <$ report "mail_task_model_failed" ["error" .= failureCode err]
+    proceed = runMailTurn report (callOutcomes wording) channel ports
+    dial brief = runExceptT (ExceptT resolve >>= place)
+      where
+        resolve = destination call (contextContacts context store) (ownerPhone owner) brief
+        text = T.take 2000 (briefText brief)
+        place target = except (forErrand (briefLanguage brief) target call) >>= ExceptT . dialTarget
+          where dialTarget selected = contextPlace context selected ErrandCall store target text
+    emailOwner prefix message = either (pure . Left) (submitAccountMail (contextReport context) store (contextAWS context) sender) draft
       where
         sender = baerbelSender (contextDomain context) prefix
         draft = reportDraft call (ownerEmail owner) (requestSubject request) message files
@@ -176,41 +171,39 @@ data TaskPorts = TaskPorts
 
 runMailTurn :: Report -> Map Text Text -> ReportChannel -> TaskPorts -> ([Value], MailTurn) -> IO (Result ())
 runMailTurn report outcomes requested ports (output, turn) = case turn of
-  MailReply _ Nothing -> report "mail_task_ignored" ["reason" .= ("no_request" :: Text)] >> pure (Right ())
+  MailReply _ Nothing -> ignore "no_request"
   MailReply chosen (Just message) -> claim (deliver (reportChannel requested chosen) "reply" "completed" message)
   MailCall ident brief -> claim (placeCall ident brief)
   where
-    claim action = do
-      claimed <- portReserve ports
-      case claimed of
-        Left err | failureCode err `elem` ["mail_already_submitted", "mail_daily_limit", "mail_address_unavailable"] ->
-          report "mail_task_ignored" ["reason" .= failureCode err] >> pure (Right ())
-        Left err -> pure (Left err)
-        Right prefix -> action prefix
+    claim action = portReserve ports >>= either rejected action
+    rejected err
+      | reason `elem` ["mail_already_submitted", "mail_daily_limit", "mail_address_unavailable"] = ignore reason
+      | otherwise = pure (Left err)
+      where reason = failureCode err
+    ignore reason = Right () <$ report "mail_task_ignored" ["reason" .= (reason :: Text)]
     deliver :: ReportChannel -> Text -> Text -> Text -> Text -> IO (Result ())
-    deliver wanted task operation message prefix = do
-      let channel | portCalls ports = wanted
-                  | otherwise = ReportByEmail
-          body = T.take 3800 (T.strip message)
-      sent <- case channel of
-        ReportByEmail -> portEmail ports prefix body
-        ReportByPhone -> fmap callStatus <$> portCallOwner ports body
-      let code = either failureCode (const "accepted") sent
-          searched item = textField "type" item == Just "web_search_call" && textField "status" item == Just "completed"
-      report "mail_task_reply" ["task" .= task, "operation" .= operation, "result" .= code
-        , "report" .= channelName channel, "web_search" .= any searched output]
-      pure (Right ())
-    placeCall ident brief prefix = do
-      outcome <- portDial ports brief
-      let observed = either (callFailure outcomes) (callNotice outcomes) outcome
-          detail = either failureValue toJSON outcome
-          tool = functionOutput ident detail
-          operation = either failureCode callStatus outcome
-      response <- portFollow ports (output <> [tool])
-      let message = case response of
-            Right (_, MailReply _ (Just answer)) -> answer
-            _ -> observed
-      deliver (reportChannel requested (briefReport brief)) "outbound_call" operation message prefix
+    deliver wanted task operation message prefix = sendReport >>= recordOutcome
+      where
+        channel | portCalls ports = wanted
+                | otherwise = ReportByEmail
+        body = T.take 3800 (T.strip message)
+        sendReport = case channel of
+          ReportByEmail -> fmap (const "accepted") <$> portEmail ports prefix body
+          ReportByPhone -> fmap callStatus <$> portCallOwner ports body
+        recordOutcome sent = Right () <$ report "mail_task_reply"
+          ["task" .= task, "operation" .= operation, "result" .= either failureCode id sent
+          , "report" .= channelName channel, "web_search" .= any searched output]
+        searched item = textField "type" item == Just "web_search_call" && textField "status" item == Just "completed"
+    placeCall ident brief prefix = portDial ports brief >>= follow
+      where
+        channel = reportChannel requested (briefReport brief)
+        follow outcome = portFollow ports (output <> [tool]) >>= send . message
+          where
+            tool = functionOutput ident (either failureValue toJSON outcome)
+            operation = either failureCode callStatus outcome
+            message (Right (_, MailReply _ (Just answer))) = answer
+            message _ = either (callFailure outcomes) (callNotice outcomes) outcome
+            send body = deliver channel "outbound_call" operation body prefix
 
 destination :: Call -> (Text -> IO (Result SearchResult)) -> Text -> CallBrief -> IO (Result Text)
 destination call search phone brief = case briefContact brief of
@@ -219,22 +212,19 @@ destination call search phone brief = case briefContact brief of
   where
     validate = validator (callRules call)
     requested = briefNumber brief
-    lookupName name = do
-      matches <- search name
-      pure $ do
-        explicit <- traverse validate requested
-        contact <- matches >>= contactDestination name explicit
-        taskNumber validate contact Nothing
+    lookupName name = resolve <$> search name
+      where
+        resolve matches = traverse validate requested >>= select >>= finish
+          where select explicit = matches >>= contactDestination name explicit
+        finish contact = taskNumber validate contact Nothing
 
 respondToMail :: Call -> RawSend -> UTCTime -> (Value -> IO ()) -> [Value] -> HttpPolicy -> [Value] -> IO (Result ([Value], MailTurn))
-respondToMail call send now tokens tools policy input = exchange (mailInstructions (callWording call) <> "\n\n" <> timeContext call now)
+respondToMail call send now tokens tools policy input = runExceptT (ExceptT (send request) >>= decode >>= turn)
   where
     chosen = models (callRules call)
-    exchange prompt = do
-      let payload = taskPayload chosen prompt tools input
-          request = authorize (Bearer (apiKey chosen)) (httpRequest policy "POST" (responsesUrl chosen) (JsonBody payload))
-      response <- send request
-      let body = response >>= \answer -> responseStatusResult (const False) (responseStatus answer) >> decodeBody (responseBody answer)
-      -- Each answered request counts its tokens for the account.
-      either (const (pure ())) (mapM_ tokens . field "usage") body
-      pure (body >>= mailTurn)
+    prompt = mailInstructions (callWording call) <> "\n\n" <> timeContext call now
+    payload = taskPayload chosen prompt tools input
+    request = authorize (Bearer (apiKey chosen)) (httpRequest policy "POST" (responsesUrl chosen) (JsonBody payload))
+    decode answer = except (responseStatusResult (const False) (responseStatus answer) *> decodeBody (responseBody answer))
+    -- Each answered request counts its tokens for the account.
+    turn body = lift (mapM_ tokens (field "usage" body)) *> except (mailTurn body)

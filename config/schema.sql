@@ -217,6 +217,18 @@ CREATE TABLE IF NOT EXISTS web_subscriptions (
     checked BIGINT NOT NULL
 );
 
+-- An ending is independent of provisioning. Remember the previous status only when access stops.
+CREATE TABLE IF NOT EXISTS web_service_ends (
+    registration TEXT PRIMARY KEY REFERENCES web_subscriptions(registration) ON DELETE CASCADE,
+    ends_at BIGINT NOT NULL,
+    resume_status TEXT
+);
+
+CREATE TABLE IF NOT EXISTS web_subscription_mail (
+    id TEXT PRIMARY KEY REFERENCES web_service_ends(registration) ON DELETE CASCADE,
+    status TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS web_registration_mail (
     id TEXT PRIMARY KEY REFERENCES web_registrations(id),
     status TEXT NOT NULL
@@ -319,4 +331,13 @@ CREATE TABLE IF NOT EXISTS web_mail_sends (
     created TIMESTAMPTZ NOT NULL,
     day DATE NOT NULL,
     PRIMARY KEY (user_id, action_id)
+);
+
+-- Installation forwarding aliases are independent of user mailboxes.
+CREATE TABLE IF NOT EXISTS mail_forwards (
+    bucket TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('pending', 'accepted', 'uncertain')),
+    expires TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (bucket, message_id)
 );

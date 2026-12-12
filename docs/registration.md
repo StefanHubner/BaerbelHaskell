@@ -1,22 +1,26 @@
 # Bärbel registration
 
-Registration and the assistant are in English.
+The portal is available in English and German. The account’s voice and default call language are separate settings. Bärbel can start in English, German, French or Spanish.
 
 ## Signup
 
-- **Name** — What should Bärbel call you?
-- **Mobile number** — Which number will you call Bärbel from? Verify it before activating the account. The planned number picker includes United Kingdom (+44), Austria (+43), and Germany (+49).
-- **Plan** — Standard gives access through a shared number. Pro gives you a dedicated number.
-- **Email address** — Optional for setup updates and account recovery. Require it if activation instructions are sent by email.
+1. **Choose Standard or Pro.** Standard uses a shared number. For Pro, choose a dedicated number in the UK, Germany or Austria. A UK area code is optional.
+2. **Enter your name and phone number.** Choose the country of the phone you’ll call from. The portal sends a six-digit code by text or reads it out on a call. UK landlines receive a call automatically. You can also request a spoken code.
+3. **Verify your email address.** Enter the second six-digit code sent to your personal email. This address receives account messages and task reports.
+4. **Review the payment and subscribe.** Revolut’s card form shows the amount due today and the recurring charge. Payment confirmation activates Standard. Pro customers see their requested prefix while the operator sets up the dedicated number.
 
-Show the privacy notice at signup. Ask for a separate service country only if it affects which service can be provided.
+The [signup countries](../config/global.yaml) cover the UK and the EU/EEA. The signup form displays prices in pounds for UK phone numbers and euros elsewhere. The dedicated number country is a separate choice. The [call policy](task-matrix.md#call-policy) explains which destinations each plan supports.
 
 ## After signup
 
-- **Pro setup** — Ask which country the dedicated number should be in and where screened calls should ring. Use the verified mobile as the default. Collect a service address if the carrier requires one.
-- **Billing** — Collect billing details at checkout.
-- **Google services** — Let users connect Gmail, Calendar, and Contacts when they want to use them.
+Sign in with the registered phone and a fresh code. The account page lets you resume an unfinished signup, check the access number and manage your Bärbel email address. You can choose a mailbox username once. Verify a new personal email address before it replaces the old one.
 
-## Country availability
+Active customers can choose a voice and default language and manage their [contacts](address-book.md). Standard customers can verify a replacement phone by SMS. For a dedicated line, contact the operator to change the phone. Enterprise customers can connect Gmail, Calendar and Google Contacts separately. Protected Gmail actions use a separate keypad PIN.
 
-The current PIN delivery for protected Gmail actions supports UK mobiles only. Offer Austria and Germany as expressions of interest until phone verification and PIN delivery work in both countries.
+## Subscription and account
+
+**Cancel subscription** stops renewal. You keep paid access until the date and time shown on the account page. The confirmation email shows the time in UTC. If a renewal payment fails, service stops at the last paid boundary and resumes if payment succeeds. You can still sign in after service ends.
+
+**Delete account** ends service immediately, including any remaining paid time. It removes your registration, contacts and settings and releases any dedicated number. You can register again with the same phone. For Enterprise or an operator-created account, contact the operator.
+
+[Registration backend and API](registration-backend.md) · [Billing and expiry](registration-backend.md#revolut-card-payments)

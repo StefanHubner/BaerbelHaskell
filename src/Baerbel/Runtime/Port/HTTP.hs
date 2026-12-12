@@ -70,10 +70,10 @@ sendWith mutation manager spec = withResponse uncertain manager spec consumeJSON
   where
   policy = mutation spec
   uncertain = isJust policy
-  consumeJSON response = runExceptT $ do
-    except (responseStatusResult (fromMaybe (const False) policy) (statusCode (HTTP.responseStatus response)))
-    body <- ExceptT (first mark <$> readBounded (requestLimit spec) (HTTP.responseBody response))
-    except (first mark (decodeBody body))
+  consumeJSON response = runExceptT (except status *> ExceptT body)
+    where
+      status = responseStatusResult (fromMaybe (const False) policy) (statusCode (HTTP.responseStatus response))
+      body = first mark . (>>= decodeBody) <$> readBounded (requestLimit spec) (HTTP.responseBody response)
   mark err = err {failureUncertain = uncertain}
 
 rawSend :: Client -> RawSend
@@ -84,9 +84,7 @@ rawSend manager spec = withResponse True manager spec readRaw
 withResponse :: Bool -> Client -> Request -> (HTTP.Response HTTP.BodyReader -> IO (Result a)) -> IO (Result a)
 withResponse uncertain manager spec consumeResponse = runExceptT (except (prepare spec) >>= ExceptT . exchange)
   where
-  exchange request = do
-    outcome <- try (HTTP.withResponse request manager consumeResponse)
-    pure (either (transport uncertain) id outcome)
+  exchange request = either (transport uncertain) id <$> try (HTTP.withResponse request manager consumeResponse)
 
 transport :: Bool -> HTTP.HttpException -> Result a
 transport _ (HTTP.InvalidUrlException _ _) = Left (failure "connection_failed")
@@ -135,11 +133,9 @@ readBounded limit reader = collect limit []
   add remaining chunks chunk
     | BS.null chunk = pure (Right (BS.concat (reverse chunks)))
     | BS.length chunk > remaining = pure (Left (failure "response_too_large"))
-    | otherwise = do
-        let left = remaining - BS.length chunk
-        collect left (chunk : chunks)
+    | otherwise = collect left (chunk : chunks)
+    where left = remaining - BS.length chunk
 
 authenticated :: IO (Result Text) -> (Request -> IO (Result a)) -> Request -> IO (Result a)
-authenticated token base request = runExceptT $ do
-  value <- ExceptT token
-  ExceptT (base (authorize (Bearer value) request))
+authenticated token base request = token >>= either (pure . Left) submit
+  where submit value = base (authorize (Bearer value) request)

@@ -1,6 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Baerbel.Core.Pin where
 
+import Data.Bifunctor (first)
 import Baerbel.Core.Error (Result, failure)
 import Crypto.Hash (SHA256(..))
 import Crypto.KDF.PBKDF2 (Parameters(..), generate, prfHMAC)
@@ -12,10 +13,11 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 
+data PinRules = PinRules
+  { pinPrefixes :: [Text], pinWindowMicros :: Int, pinMinimumDigits :: Int, pinMaximumDigits :: Int }
+
 data PinConfig = PinConfig
-  { pinEncoded :: Text, pinPrefixes :: [Text], pinWindowMicros :: Int
-  , pinMinimumDigits :: Int, pinMaximumDigits :: Int, pinPrompt :: Value, pinIncorrect :: Value, pinVerified :: Value
-  }
+  { pinRules :: PinRules, pinPrompt :: Value, pinIncorrect :: Value, pinVerified :: Value, configuredHash :: PinHash }
 
 data PinHash = PinHash Int BS.ByteString BS.ByteString
 
@@ -37,7 +39,7 @@ parsePinHash encoded = case T.splitOn ":" encoded of
     lowerHex char = char `elem` ("0123456789abcdef" :: String)
 
 decodeHex :: Text -> Result BS.ByteString
-decodeHex text = either (const (Left (failure "invalid_private_pin_hash"))) Right decoded
+decodeHex text = first (const (failure "invalid_private_pin_hash")) decoded
   where
     decoded = convertFromBase Base16 (TE.encodeUtf8 text)
 
@@ -72,10 +74,12 @@ verifiedState renewed verified stopped = (emptyPinState {pinUnlocked = verified 
             | otherwise = renewed
 
 -- A submitted PIN unlocks when its length is allowed and it matches the stored hash.
-pinAccepted :: PinConfig -> PinHash -> BS.ByteString -> Bool
-pinAccepted cfg encoded digits = validLength && verifyPin encoded digits
-  where validLength = BS.length digits >= pinMinimumDigits cfg && BS.length digits <= pinMaximumDigits cfg
+pinAccepted :: PinConfig -> BS.ByteString -> Bool
+pinAccepted cfg digits = validLength && verifyPin (configuredHash cfg) digits
+  where
+    rules = pinRules cfg
+    validLength = BS.length digits >= pinMinimumDigits rules && BS.length digits <= pinMaximumDigits rules
 
 -- A tool asks for the PIN when its name has a protected prefix and the call is still locked.
 needsPin :: PinConfig -> PinState -> Text -> Bool
-needsPin cfg current name = not (pinUnlocked current) && any (`T.isPrefixOf` name) (pinPrefixes cfg)
+needsPin cfg current name = not (pinUnlocked current) && any (`T.isPrefixOf` name) (pinPrefixes (pinRules cfg))

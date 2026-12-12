@@ -3,7 +3,6 @@ module Baerbel.Runtime.Gmail (module Baerbel.Core.Gmail, GmailRules(..), gmail, 
 
 import Baerbel.Core.Error (Result)
 import Baerbel.Core.Gmail
-import Baerbel.Core.HTTP ( Request(requestUrl, requestMethod) )
 import Baerbel.Core.JSON ( decodeValue )
 import Baerbel.Core.ProviderConfig ( GmailRules(..) )
 import Baerbel.Runtime.Cache ( onceSuccess )
@@ -63,72 +62,60 @@ walkParts rules state ((depth, part) : rest)
       | otherwise = walkContent rules visited depth part rest
 
 walkContent :: GmailRules -> BodyState -> Int -> Part -> [(Int, Part)] -> Run BodyState
-walkContent rules state depth part rest = do
-  let remaining = remainingBytes part state
-  contentType <- lift (decodeHeader rules False "Content-Type" part)
-  content <- except (partContent remaining part contentType)
-  decoded <- lift (decodeContent content)
-  let (updated, pending) = consumePart rules state depth part rest decoded
-  walkParts rules updated pending
+walkContent rules state depth part rest = content >>= lift . decodeContent >>= continue
+  where
+    remaining = remainingBytes part state
+    content = lift (decodeHeader rules False "Content-Type" part) >>= except . partContent remaining part
+    continue = uncurry (walkParts rules) . consumePart rules state depth part rest
 
 decodeContent :: BodyContent -> IO (Text, Int, Bool)
 decodeContent (EmptyContent cut) = pure ("", 0, cut)
-decodeContent (EncodedContent charset bytes cut) = do
-  text <- decodeCharset charset bytes
-  pure (text, Bytes.length bytes, cut)
+decodeContent (EncodedContent charset bytes cut) = decoded <$> decodeCharset charset bytes
+  where decoded text = (text, Bytes.length bytes, cut)
 
 messageValue :: GmailRules -> Message -> Run (Value, Bool)
-messageValue rules message = do
-  let part = fromMaybe emptyPart (messagePayload message)
-  body <- ExceptT (bodyText rules part)
-  decoded <- lift (decodeSummaryHeaders rules message)
-  headers <- except (summary rules message decoded)
-  pure (messageContent headers body)
+messageValue rules message = flip messageContent <$> ExceptT (bodyText rules part) <*> messageSummary rules message
+  where part = fromMaybe emptyPart (messagePayload message)
+
+messageSummary :: GmailRules -> Message -> Run Summary
+messageSummary rules message = lift (decodeSummaryHeaders rules message) >>= except . summary rules message
 
 search :: GmailRules -> Send -> SearchArgs -> IO (Result Value)
-search rules send args = runExceptT $ do
-  let request = searchRequest rules args
-      parse value = decodeValue "gmail_invalid_response" value >>= searchPage args
-  (page, ids) <- ExceptT (requestJSON send request parse)
-  messages <- ExceptT (sequence <$> boundedMap (gmailSearchConcurrency rules) (readSummary rules send) ids)
-  except (searchResult rules page messages)
+search rules send args = runExceptT (ExceptT (requestJSON send request parse) >>= collect)
+  where
+    request = searchRequest rules args
+    parse value = decodeValue "gmail_invalid_response" value >>= searchPage args
+    collect (page, ids) = ExceptT (sequenceA <$> messages) >>= except . searchResult rules page
+      where messages = boundedMap (gmailSearchConcurrency rules) (readSummary rules send) ids
 
 readSummary :: GmailRules -> Send -> MessageId -> IO (Result Summary)
-readSummary rules send ident = runExceptT $ do
-  let request = readMessage rules (midId ident) "metadata"
-  message <- ExceptT (requestJSON send request (decodeValue "gmail_invalid_response"))
-  decoded <- lift (decodeSummaryHeaders rules message)
-  except (summary rules message decoded)
+readSummary rules send ident = runExceptT (fetchMessage rules send (midId ident) "metadata" >>= messageSummary rules)
+
+fetchMessage :: GmailRules -> Send -> Text -> Text -> Run Message
+fetchMessage rules send ident format = ExceptT (requestJSON send request (decodeValue "gmail_invalid_response"))
+  where request = readMessage rules ident format
 
 readMail :: GmailRules -> Send -> ReadArgs -> IO (Result Value)
-readMail rules send args = runExceptT $ do
-  let request = readMessage rules (readMessageId args) "full"
-  message <- ExceptT (requestJSON send request (decodeValue "gmail_invalid_response"))
-  (value, _) <- messageValue rules message
-  let mark = toJSON (ContentMark "ok" True)
-  pure (combine [mark, value])
+readMail rules send args = runExceptT (marked <$> (message >>= messageValue rules))
+  where
+    message = fetchMessage rules send (readMessageId args) "full"
+    mark = toJSON (ContentMark "ok" True)
+    marked (value, _) = combine [mark, value]
 
 readThread :: GmailRules -> Send -> ThreadArgs -> IO (Result Value)
-readThread rules send args = runExceptT $ do
-  let request = get (gmailHttp rules) url params
-  thread <- ExceptT (requestJSON send request (decodeValue "gmail_invalid_response"))
-  finish thread
+readThread rules send args = runExceptT (ExceptT (requestJSON send request (decodeValue "gmail_invalid_response")) >>= finish)
   where
+    request = get (gmailHttp rules) url params
     ident = argThreadId args
     url = gmailBase rules <> "/threads/" <> ident
     params = [textParam "format" "full"]
-    finish thread = do
-      let messages = fromMaybe [] (threadMessages thread)
-      ordered <- except (orderMessages messages)
-      let selected = take (gmailThreadMessages rules) ordered
-      limited <- collectMessages rules (gmailThreadBytes rules) selected
-      pure (threadResult rules ident (length messages) limited)
+    finish thread = threadResult rules ident (length messages) <$> (except (orderMessages messages) >>= collect)
+      where messages = fromMaybe [] (threadMessages thread)
+    collect = collectMessages rules (gmailThreadBytes rules) . take (gmailThreadMessages rules)
 
 collectMessages :: GmailRules -> Int -> [Message] -> Run [(Value, Bool)]
 collectMessages _ _ [] = pure []
-collectMessages rules remaining (message : rest) = do
-  item <- messageValue rules message
-  advance item
+collectMessages rules remaining (message : rest) = messageValue rules message >>= advance
   where
     advance item@(value, _)
       | size > remaining = pure []
@@ -138,67 +125,60 @@ collectMessages rules remaining (message : rest) = do
         next = remaining - size
 
 sendEnvelope :: GmailRules -> Send -> Envelope -> [File] -> Maybe Text -> IO (Result Value)
-sendEnvelope rules send envelope files thread = runExceptT $ do
-  bytes <- ExceptT (ioResult "gmail_message_encoding_failed" (render envelope files))
-  let request = sendRequest rules thread bytes
-  ExceptT (requestJSON send request (sendReceipt (envelopeTo envelope)))
+sendEnvelope rules send envelope files thread = runExceptT (ExceptT encoded >>= ExceptT . submit)
+  where
+    encoded = ioResult "gmail_message_encoding_failed" (render envelope files)
+    submit bytes = requestJSON send (sendRequest rules thread bytes) (sendReceipt (envelopeTo envelope))
 
 mail :: GmailRules -> Send -> Text -> [Text] -> Text -> Text -> UTCTime -> Text -> Maybe Message -> IO (Result Value)
-mail rules send sender recipients subject body now requestId parent = runExceptT $ do
-  context <- traverse (decodeThreading rules) parent
-  ExceptT (deliver context)
+mail rules send sender recipients subject body now requestId parent =
+  runExceptT (traverse (decodeThreading rules) parent >>= ExceptT . deliver)
   where
     ident = "<" <> requestId <> "@phone-assistant.local>"
     deliver context = sendEnvelope rules send envelope [] (fst <$> context)
       where envelope = Envelope sender recipients subject body now ident (maybe [] snd context)
 
 decodeThreading :: GmailRules -> Message -> Run (Text, [(Bytes.ByteString, Text)])
-decodeThreading rules message = do
-  values <- lift ((,) <$> readHeader "Message-ID" <*> readHeader "References")
-  except (threading rules message values)
+decodeThreading rules message = lift values >>= except . threading rules message
   where
+    values = (,) <$> readHeader "Message-ID" <*> readHeader "References"
     part = fromMaybe emptyPart (messagePayload message)
     readHeader name = decodeHeader rules True name part
 
-sendMail :: GmailRules -> Send -> IO UTCTime -> Text -> SendArgs -> IO (Result Value)
-sendMail rules send clock requestId args = runExceptT $ do
-  let request = accountRequest rules
-  origin <- ExceptT (requestJSON send request account)
-  now <- lift clock
-  ExceptT (mail rules send origin (sendTo args) (sendSubject args) (sendBody args) now requestId Nothing)
+type AccountAddress = IO (Result Text)
 
-replyMail :: GmailRules -> Send -> IO UTCTime -> Text -> ReplyArgs -> IO (Result Value)
-replyMail rules send clock requestId args = runExceptT $ do
-  let request = readMessage rules (replyMessageId args) "full"
-  parent <- ExceptT (requestJSON send request (decodeValue "gmail_invalid_response"))
-  let part = fromMaybe emptyPart (messagePayload parent)
-  replyHeaders <- lift (decodeReplyHeaders rules part)
-  destination <- except (replyAddress replyHeaders)
-  original <- header rules True "Subject" part
-  subject <- except (replySubject rules original)
-  let profileRequest = accountRequest rules
-  sender <- ExceptT (requestJSON send profileRequest account)
-  now <- lift clock
-  ExceptT (mail rules send sender [destination] subject (replyBody args) now requestId (Just parent))
+sendMail :: GmailRules -> Send -> AccountAddress -> IO UTCTime -> Text -> SendArgs -> IO (Result Value)
+sendMail rules send address clock requestId args = runExceptT (ExceptT address >>= deliver)
+  where
+    deliver origin = lift clock >>= ExceptT . at origin
+    at origin now = mail rules send origin (sendTo args) (sendSubject args) (sendBody args) now requestId Nothing
+
+replyMail :: GmailRules -> Send -> AccountAddress -> IO UTCTime -> Text -> ReplyArgs -> IO (Result Value)
+replyMail rules send address clock requestId args = runExceptT (ExceptT parent >>= reply)
+  where
+    request = readMessage rules (replyMessageId args) "full"
+    parent = requestJSON send request (decodeValue "gmail_invalid_response")
+    reply message = prepare <$> destination <*> subject <*> ExceptT address <*> lift clock >>= ExceptT
+      where
+        part = fromMaybe emptyPart (messagePayload message)
+        destination = lift (decodeReplyHeaders rules part) >>= except . replyAddress
+        subject = header rules True "Subject" part >>= except . replySubject rules
+        prepare recipient title origin now = mail rules send origin [recipient] title (replyBody args) now requestId (Just message)
 
 gmail :: GmailRules -> Send -> Durable -> IO UTCTime -> Execute
-gmail rules send durable clock name arguments requestId = runExceptT (except (parseRequest rules name arguments) >>= ExceptT . execute)
+gmail rules send durable clock = gmailWith rules send durable clock (requestJSON send (accountRequest rules) account)
+
+gmailSession :: GmailRules -> Send -> Durable -> IO UTCTime -> IO Execute
+gmailSession rules send durable clock = gmailWith rules send durable clock <$> onceSuccess lookupAddress
+  where lookupAddress = requestJSON send (accountRequest rules) account
+
+gmailWith :: GmailRules -> Send -> Durable -> IO UTCTime -> AccountAddress -> Execute
+gmailWith rules send durable clock address name arguments requestId = runExceptT (except (parseRequest rules name arguments) >>= ExceptT . execute)
   where
-    execute GetProfile = requestJSON send profileRequest (fmap profile . account)
+    execute GetProfile = fmap profile <$> address
     execute (SearchMail args) = search rules send args
     execute (ReadMail args) = readMail rules send args
     execute (ReadThread args) = readThread rules send args
-    execute (SendMail args) = durable requestId name (toJSON args) (sendMail rules send clock requestId args)
-    execute (ReplyMail args) = durable requestId name (toJSON args) (replyMail rules send clock requestId args)
-    profileRequest = accountRequest rules
+    execute (SendMail args) = durable requestId name (toJSON args) (sendMail rules send address clock requestId args)
+    execute (ReplyMail args) = durable requestId name (toJSON args) (replyMail rules send address clock requestId args)
     profile value = toJSON (ProfileResult "ok" value "gmail_account_profile")
-
-
-gmailSession :: GmailRules -> Send -> Durable -> IO UTCTime -> IO Execute
-gmailSession rules send durable clock = do
-  let profileRequest = accountRequest rules
-  cached <- onceSuccess (requestJSON send profileRequest account)
-  let scoped request
-        | requestMethod request == "GET" && requestUrl request == gmailBase rules <> "/profile" = fmap (fmap (toJSON . Account)) cached
-        | otherwise = send request
-  pure (gmail rules scoped durable clock)

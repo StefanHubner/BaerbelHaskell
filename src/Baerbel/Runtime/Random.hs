@@ -15,13 +15,13 @@ randomBytes = getRandomBytes
 
 -- ASCII digits, each equally likely: bytes from 250 up are drawn again.
 randomDigits :: Int -> IO Bytes.ByteString
-randomDigits count = do
-  sample <- randomBytes count
-  let uniform = Bytes.map (\byte -> 48 + byte `mod` 10) (Bytes.filter (< 250) sample)
-      missing = count - Bytes.length uniform
-  case missing of
-    0 -> pure uniform
-    _ -> (uniform <>) <$> randomDigits missing
+randomDigits count = randomBytes count >>= complete . digits
+  where
+    digits = Bytes.map (\byte -> 48 + byte `mod` 10) . Bytes.filter (< 250)
+    complete uniform
+      | missing == 0 = pure uniform
+      | otherwise = (uniform <>) <$> randomDigits missing
+      where missing = count - Bytes.length uniform
 
 randomHex :: Int -> IO Text
 randomHex count = Text.decodeUtf8 . convertToBase Base16 <$> randomBytes count

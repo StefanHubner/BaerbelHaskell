@@ -16,15 +16,16 @@ openBook :: AccountStore -> Pg a -> IO (Result a)
 openBook store = transact "address_book_unavailable" (accountDatabase store)
 
 listContacts :: AccountStore -> IO (Result [Contact])
-listContacts store = openBook store $ do
-  rows <- runSelectReturningList (select (orderBy_ (\row -> (asc_ (bookNameKey row), asc_ (bookNumber row))) (filter_ (mine store) (all_ (dbAddressBook schema)))))
-  pure [Contact (bookName row) (bookNumber row) (bookLabel row) | row <- rows]
+listContacts store = openBook store (map contact <$> runSelectReturningList (select sorted))
+  where
+    sorted = orderBy_ (\row -> (asc_ (bookNameKey row), asc_ (bookNumber row))) (filter_ (mine store) (all_ (dbAddressBook schema)))
+    contact row = Contact (bookName row) (bookNumber row) (bookLabel row)
 
 saveContacts :: AccountStore -> Int -> [Contact] -> IO (Result ImportSummary)
-saveContacts store skipped entries = openBook store $ do
-  added <- length <$> runPgInsertReturningList (insertReturning (dbAddressBook schema) rows (onConflict anyConflict onConflictDoNothing) (Just bookNumber))
-  pure (ImportSummary added (length entries - added) skipped)
+saveContacts store skipped entries = openBook store (summary . length <$> runPgInsertReturningList returning)
   where
+    summary added = ImportSummary added (length entries - added) skipped
+    returning = insertReturning (dbAddressBook schema) rows (onConflict anyConflict onConflictDoNothing) (Just bookNumber)
     rows = insertValues [Book (accountStoreId store) (nameKey name) name number label | Contact name number label <- entries]
 
 -- Removes one saved number of one contact; a contact with no numbers left is gone.

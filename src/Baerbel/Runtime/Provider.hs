@@ -14,7 +14,7 @@ type Durable = Text -> Text -> Value -> IO (Result Value) -> IO (Result Value)
 type Existing = Text -> Text -> Value -> IO (Result (Maybe Value))
 
 boundedMap :: Int -> (a -> IO b) -> [a] -> IO [b]
-boundedMap concurrency operation items = do
-  sem <- newQSem concurrency
-  let run item = bracket_ (waitQSem sem) (signalQSem sem) (operation item)
-  mapConcurrently run items
+boundedMap concurrency operation items = newQSem concurrency >>= run
+  where
+    run sem = mapConcurrently (limited sem) items
+    limited sem = bracket_ (waitQSem sem) (signalQSem sem) . operation

@@ -7,62 +7,60 @@ import System.FilePath (takeExtension, (</>))
 import Test.Hspec
 
 spec :: Spec
-spec = describe "core module boundary" $ do
-  it "keeps production modules in Core or Runtime" $ do
-    files <- sourceFiles "src"
-    let placed path = any (`isPrefixOf` path) ["src/Baerbel/Core/", "src/Baerbel/Runtime/"]
-    filter (not . placed) files `shouldBe` []
-  it "keeps Core free of runtime dependencies and effect capabilities" checkCore
-  it "reads configuration only in Core parsers and the loader" checkRuntime
-  it "keeps database access in the store modules" checkStore
-  it "rejects runtime and unreviewed external imports" $ do
-    violations [] "import Baerbel.Runtime.Port.HTTP" `shouldBe` ["import Baerbel.Runtime.Port.HTTP"]
-    violations [] "import qualified Data.Text.IO as Text" `shouldBe` ["import Data.Text.IO", "IO"]
-    violations ["Data.Time"] "import Data.Time; clock = getCurrentTime" `shouldBe` ["getCurrentTime"]
-  it "rejects effectful aliases, record fields and mutable handles" $ do
-    violations [] "type Read = IO Text" `shouldBe` ["IO"]
-    violations [] "data Store = Store { readState :: IO State }" `shouldBe` ["IO"]
-    violations [] "data State = State (TVar Bool)" `shouldBe` ["TVar"]
-  it "rejects unsafe execution and effect-generating extensions" $ do
-    violations [] "x = unsafePerformIO action" `shouldBe` ["unsafePerformIO"]
-    violations [] "{-# LANGUAGE TemplateHaskell #-}" `shouldBe` ["TemplateHaskell"]
-  it "ignores comments and quoted text while checking qualified types" $ do
-    violations [] "-- IO\n{- outer {- TVar -} Socket -}\nlabel = \"IO\"" `shouldBe` []
-    violations [] "type Action = Prelude.IO Text" `shouldBe` ["IO"]
+spec = describe "core module boundary" $ sequence_
+  [ it "keeps production modules in Core or Runtime" $
+      sourceFiles "src" >>= \files ->
+        let placed path = any (`isPrefixOf` path) ["src/Baerbel/Core/", "src/Baerbel/Runtime/"]
+        in filter (not . placed) files `shouldBe` []
+  , it "keeps Core free of runtime dependencies and effect capabilities" checkCore
+  , it "reads configuration only in Core parsers and the loader" checkRuntime
+  , it "keeps database access in the store modules" checkStore
+  , it "rejects runtime and unreviewed external imports" $ sequence_
+      [ violations [] "import Baerbel.Runtime.Port.HTTP" `shouldBe` ["import Baerbel.Runtime.Port.HTTP"]
+      , violations [] "import qualified Data.Text.IO as Text" `shouldBe` ["import Data.Text.IO", "IO"]
+      , violations ["Data.Time"] "import Data.Time; clock = getCurrentTime" `shouldBe` ["getCurrentTime"]
+      ]
+  , it "rejects effectful aliases, record fields and mutable handles" $ sequence_
+      [ violations [] "type Read = IO Text" `shouldBe` ["IO"]
+      , violations [] "data Store = Store { readState :: IO State }" `shouldBe` ["IO"]
+      , violations [] "data State = State (TVar Bool)" `shouldBe` ["TVar"]
+      ]
+  , it "rejects unsafe execution and effect-generating extensions" $ sequence_
+      [ violations [] "x = unsafePerformIO action" `shouldBe` ["unsafePerformIO"]
+      , violations [] "{-# LANGUAGE TemplateHaskell #-}" `shouldBe` ["TemplateHaskell"]
+      ]
+  , it "ignores comments and quoted text while checking qualified types" $ sequence_
+      [ violations [] "-- IO\n{- outer {- TVar -} Socket -}\nlabel = \"IO\"" `shouldBe` []
+      , violations [] "type Action = Prelude.IO Text" `shouldBe` ["IO"]
+      ]
+  ]
 
 checkCore :: Expectation
-checkCore = do
-  allowed <- lines <$> readFile "architecture/core-imports.txt"
-  files <- sourceFiles "src/Baerbel/Core"
-  checkFiles (violations allowed) files
+checkCore = ((,) <$> allowed <*> sourceFiles "src/Baerbel/Core") >>= uncurry (checkFiles . violations)
+  where allowed = lines <$> readFile "architecture/core-imports.txt"
 
 -- Runtime receives parsed records: only the loader (Runtime.Config) looks values up.
 checkRuntime :: Expectation
-checkRuntime = do
-  files <- sourceFiles "src/Baerbel/Runtime"
-  checkFiles (filter (`elem` lookups) . tokens) (filter (/= "src/Baerbel/Runtime/Config.hs") files)
+checkRuntime = sourceFiles "src/Baerbel/Runtime" >>= checkFiles issues . filter (/= "src/Baerbel/Runtime/Config.hs")
   where
+    issues = filter (`elem` lookups) . tokens
     lookups = ["rule", "ruleSection", "setting", "requiredSetting", "booleanSetting", "integerSetting", "numericSetting", "toolDefinitions"]
 
 -- Only Runtime.Store talks to the database.
 checkStore :: Expectation
-checkStore = do
-  files <- sourceFiles "src"
-  checkFiles (filter ("Database." `isPrefixOf`) . imports . tokens) (filter (not . ("src/Baerbel/Runtime/Store/" `isPrefixOf`)) files)
+checkStore = sourceFiles "src" >>= checkFiles issues . filter outsideStore
+  where
+    issues = filter ("Database." `isPrefixOf`) . imports . tokens
+    outsideStore = not . ("src/Baerbel/Runtime/Store/" `isPrefixOf`)
 
 checkFiles :: (String -> [String]) -> [FilePath] -> Expectation
-checkFiles issues files = do
-  problems <- traverse inspect files
-  concat problems `shouldBe` []
+checkFiles issues files = concat <$> traverse inspect files `shouldReturn` []
   where inspect path = map ((path <> ": ") <>) . issues <$> readFile path
 
 sourceFiles :: FilePath -> IO [FilePath]
-sourceFiles directory = do
-  entries <- sort <$> listDirectory directory
-  let paths = map (directory </>) entries
-  concat <$> traverse descend paths
+sourceFiles directory = listDirectory directory >>= fmap concat . traverse descend . sort
   where
-    descend path = doesDirectoryExist path >>= choose path
+    descend entry = let path = directory </> entry in doesDirectoryExist path >>= choose path
     choose path True = sourceFiles path
     choose path False = pure [path | takeExtension path == ".hs"]
 

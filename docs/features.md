@@ -15,7 +15,7 @@ Update this file whenever a feature is added, changed or sold differently.
 - **Trace:** the log events to look for.
   - The admin log shows them as readable lines; the journal has them as JSON `event` names.
   - Tool calls appear as `live_tool` with the tool name, status and duration.
-  - Transcripts are deliberately left out of the admin log.
+  - The admin page keeps dialogue in [Call transcripts](#call-transcripts), separate from the event log.
 - **Plans are cumulative:** Pro includes Standard, and Enterprise includes Pro.
 - **Where the plan rules live:** what a plan switches on or off is set in `config/global.yaml` under `rules.plans`, not in code (see [Plan switches](#plan-switches)).
 
@@ -37,13 +37,14 @@ Update this file whenever a feature is added, changed or sold differently.
 
 ### Language follows the caller
 - **Expected:**
-  - An incoming caller is greeted in the language of their number: +43/+49 German, +33 French, +44 English, otherwise the owner's default.
+  - The longest matching prefix in `rules.live.number_languages` sets the opening language. The current mappings are German for +43 and +49, French for +33, Spanish for +34 and English for +44. Other and withheld numbers use the owner's default.
 - **Tested by:** unit (`checkNumberLanguages`), call.
 
 ### Language follows the person called
 - **Expected:**
-  - When she phones someone for the owner, she speaks the language of the destination number.
-- **Tested by:** unit, call.
+  - For an errand by email or phone, the owner's explicit choice of language sets the introduction, conversation instructions and farewell. Otherwise the destination number selects the starting language, with the owner's default as the fallback.
+  - The report stays in the owner's default language.
+- `MailSpec` checks a German call to a UK contact and the fallback when the request leaves the language open.
 
 ### Adapts mid-call
 - **Expected:**
@@ -77,13 +78,21 @@ Update this file whenever a feature is added, changed or sold differently.
 
 ### Phone verification, mobile or landline
 - **Expected:**
-  - Sign-up and sign-in accept a UK mobile (07) or a UK landline (01, 02, 03).
-  - A mobile gets the six-digit code by text; a landline gets a call from the shared number that reads the code out slowly, three times.
-  - On a mobile, "Call me with the code instead" asks for the call.
-  - Calls go only to UK numbers; other countries get a text.
-  - Codes by call share the text limits (one per phone per cooldown, a few per browser per window).
+  - Sign-up and sign-in accept ordinary mobile and fixed-line numbers from the countries in `rules.portal.countries`.
+  - The server chooses a spoken six-digit code for UK landlines and a text for other numbers. The browser uses the returned channel to explain where to find the code.
+  - A user can request a code call after a text. Each channel has its own resend delay per phone, and both count towards the requester's overall limit.
 - **Trace:** portal log `portal_code_call` (or `portal_sms`) with the outcome; Asterisk `[baerbel-code-dial]`.
 - **Tested by:** unit (PortalSpec landlines, TelephonySpec render), call.
+
+### Cancel subscription or delete account
+
+For a self-service subscription, **Cancel subscription** stops renewal and keeps service through the paid period. The account page shows the end date and the owner receives an email. If the portal cannot establish the paid period, it leaves renewal unchanged.
+
+The portal checks Revolut after signed notifications and once a day. A cancellation or a finished subscription uses the same paid cutoff. An overdue renewal grants no extra time for the unpaid cycle. Successful payment restores the previous service or provisioning status. The portal enforces saved cutoffs locally even if Revolut is unreachable.
+
+After expiry, calls, mailbox service and SMS stop. The owner can still sign in and delete the account. **Delete account** ends service immediately and removes account data, including contacts and settings. Enterprise accounts are managed separately.
+
+`PortalSpec` covers cancellation, expiry, recovery, provider-side changes and deletion. `CoreSpec` checks access after expiry.
 
 ## Standard: shared access number
 
@@ -135,25 +144,31 @@ Update this file whenever a feature is added, changed or sold differently.
 
 ### Own Bärbel email address
 - **Expected:**
-  - The owner chooses an address in the portal, verified by code.
-  - On request she lists, reads and sends from it.
+  - The portal generates a baerbel.io address. The owner can choose a different username once. A code verifies the owner's personal email address.
+  - On request she lists, reads and sends from the Bärbel mailbox through SES.
   - She sends only what the owner said in this call, and only once.
 - **Trace:** `live_tool` `mail_address`, `mail_list`, `mail_read`, `mail_send`.
 - **Tested by:** unit, delivery.
+
+### Dictated owner notes
+
+An account with `PHONE_ASSISTANT_OWNER_NOTES` enabled and a Bärbel mailbox can send a dictated note to the owner's verified address. SES sends the summary in the body and the selected words in `note-transcript.txt` from the account's baerbel.io address, including for Enterprise owners who use Gmail. Cancelling or hanging up discards an unfinished selection.
+
+`NotesSpec` covers selection and delivery. The trace records `live_tool` for `owner_note_*` and `owner_note_rejected` for a rejected action.
 
 ### Address book
 - **Expected:**
   - Contacts are added, imported (vCard) and deleted in the portal, and she can look them up by name.
   - A misheard name ("Marian Fennick") brings up the closest saved names, and she asks "Do you mean …?" before using a number.
   - She never says the portal contacts are unavailable.
-  - Email tasks need an exact name.
+  - An errand needs a unique contact match and an unambiguous number. If the owner supplies both a name and a number, the number must belong to that contact.
 - **Trace:** `live_tool` `contacts_search`; its result status is `ok` or `close_match`.
 - **Tested by:** unit (ContactsSpec close matches, PortalSpec delete), call.
 
 ### Tasks, email only
 - **Expected:**
   - The owner gives a task by phone ("find out X and email me") or emails it to their Bärbel address.
-  - She does the lookups, can email people for the owner, and emails the result.
+  - She does the lookup and emails the result to the verified owner. Sending a message to someone else uses the separate `mail_send` tool.
   - On Standard she **never phones anyone**: no errand calls and no report calls.
   - A task given by phone that asks for a call back is answered by email instead.
 - **Trace:**
@@ -164,9 +179,9 @@ Update this file whenever a feature is added, changed or sold differently.
 
 ## Pro: own number
 
-### Own UK number
+### Own number
 - **Expected:**
-  - A dedicated number with its own SIP account and outbound credentials.
+  - A dedicated number with its own SIP account and outbound credentials. The portal offers numbers in the UK, Germany and Austria.
 - **Tested by:** unit (renderer), call.
 
 ### Shows the own number
@@ -177,12 +192,12 @@ Update this file whenever a feature is added, changed or sold differently.
 ### Tasks with phone calls
 - **Expected:**
   - On top of the Standard tasks, she can phone someone on the owner's behalf: a named contact or a number given explicitly.
-  - She introduces herself as calling for the owner, in the language of the number.
+  - She introduces herself as calling for the owner in the requested language, or follows the destination number when the owner leaves the language open.
   - She reports back by email or phone, using the channel the request came from unless told otherwise.
   - She makes at most one errand call and one report call per task.
-  - Domestic only on Pro, as for putting the owner through: an errand call abroad is refused (`calls_abroad_not_in_plan`) and reported back.
+  - Pro errands use the account's A&A line. The [task matrix](task-matrix.md#call-policy) permits calls abroad to signup countries for up to ten minutes. Domestic errands and report calls retain their 90-second limit.
 - **Trace:**
-  - `mail_task_reply` operation=outbound_call;
+  - `mail_task_reply` records `task=outbound_call`, the errand outcome in `operation` and the report outcome in `result`.
   - `outbound_call_started` / `outbound_call_finished` with a status;
   - the task's call minutes count as kind `task`.
 - **Tested by:** unit (MailSpec workflow), call.
@@ -227,12 +242,6 @@ Update this file whenever a feature is added, changed or sold differently.
   - then `connected_call_finished` with the destination (domestic / abroad) and seconds.
 - **Tested by:** unit, call.
 
-### Owner notes
-- **Expected:**
-  - With owner notes enabled and their Bärbel mailbox configured, the owner can select a dictated note and ask Bärbel to email it. Bärbel sends from the account’s baerbel.io address to the owner’s verified email address. The email contains a summary in the body and the selected transcript as a .txt attachment. Cancelling or hanging up discards an unfinished note.
-- **Trace:** `live_tool` `owner_note_*`; on failure, `owner_note_rejected`.
-- **Tested by:** unit, None yet (live).
-
 ### Event log
 - **Expected:**
   - Incoming events are written to a per-account file.
@@ -262,7 +271,8 @@ Update this file whenever a feature is added, changed or sold differently.
 
 ### Calls abroad and putting through to anyone
 - **Expected:**
-  - Bärbel can call and put the owner through to numbers abroad, after an extra confirmation.
+  - Bärbel asks for confirmation before putting the owner through to a number abroad.
+  - Enterprise errands can reach any validated destination and retain their 90-second limit.
   - She can put the owner through to contacts and to numbers the owner dictates, not only to ones found in the call.
 - **Tested by:** call.
 
@@ -296,11 +306,11 @@ Update this file whenever a feature is added, changed or sold differently.
 
 | Switch | Standard | Pro | Effect |
 |---|---|---|---|
-| `PHONE_ASSISTANT_TASK_CALLS` | false | true | Tasks may phone people (errands, report calls). When false, tasks run by email only. |
+| `PHONE_ASSISTANT_TASK_CALLS` | none | signup | Standard tasks only email. Pro tasks may call the owner and run domestic and signup-country errands. Enterprise uses `any` for worldwide errands. |
 | `INCOMING_SCREENING_ENABLED` | false | true | Public callers on the account's number are screened. |
 | `PHONE_ASSISTANT_DIRECT_CALLS` | false | true | "Connect me to…" |
 | `PHONE_ASSISTANT_PUT_THROUGH` | – | found | `found`: only numbers found in this call through Maps. Enterprise: `any`. |
-| `PHONE_ASSISTANT_CALLS_ABROAD` | false | false | Calls to a country other than the outgoing line's, for putting through and task calls. Enterprise: true. |
+| `PHONE_ASSISTANT_CALLS_ABROAD` | false | false | Only Enterprise permits putting the owner through abroad, after an international charge warning. |
 | `PHONE_ASSISTANT_NOTE_TAKER` | false | false | Note-taker in conference calls. Enterprise: true. |
 | `TELEMATICA_OUTBOUND_ENABLED`, `INCOMING_MESSAGES_ENABLED`, `INCOMING_SMS_ENABLED` | false | (account setting) | Pro extras, set per installation. |
 | `HOME_PHONE_ENABLED` | false | (account setting) | Desk phone handset; sold with Enterprise only, handsets not included. |
@@ -330,7 +340,9 @@ Not sold, and not visible to customers. Only accounts listed by ID in `PHONE_ASS
 
 ### Call transcripts
 
-The admin page lists calls across accounts. Select **Transcript** to see the conversation, with one line per speaker turn. Owner calls, screened calls and calls placed for a task use the same transcript format in PostgreSQL’s `call_trace` table. The account ID and call ID identify the conversation together. Calls with no retained dialogue show **Unavailable**.
+The admin page lists calls across accounts. Select **Transcript** to see the conversation, with one line per speaker turn. Calls with no retained dialogue show **Unavailable**.
+
+Owner, screened and task calls use the same writer for PostgreSQL’s `call_trace` table. The account ID and call ID identify each conversation. Trace retention is 14 days under `rules.runtime.trace_days`. The phone assistant processes live audio without saving new call recordings. Owner dialogue also reaches the service journal.
 
 ### API usage
 - **What it shows:** per account and month, the requests to each external API and, for OpenAI, input and output tokens:
@@ -353,7 +365,7 @@ The admin page lists calls across accounts. Select **Transcript** to see the con
   - Phone calls in tasks are Pro.
   - Enforced through `PHONE_ASSISTANT_TASK_CALLS`.
 - Plan restrictions are configured in `rules.plans`, not in code.
-- Calls abroad are Enterprise only. Pro is domestic: the dialled country matches the outgoing line's, so the Austrian line calling Austrian numbers is allowed.
+- Only Enterprise can put the owner through abroad. Pro can run an errand abroad in a signup country.
 - On Pro, "connect me to…" only reaches numbers she found in the same call through Maps. Putting through to contacts or dictated numbers is Enterprise. Pro task calls are unaffected.
 - Usage and logs are for the operator only, not shown in the customer portal.
 - The usage, API and log tables only receive new rows; every total is computed when read.

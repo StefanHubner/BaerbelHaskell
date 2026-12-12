@@ -64,12 +64,12 @@ selectedScopes groups options
 
 clientDocument :: AuthorizationRules -> Value -> Result DesktopClient
 clientDocument rules (Object document) = case KM.lookup "installed" document of
-  Just (Object fields) -> do
-    endpoint <- optionalText "auth_uri" (authEndpoint rules) fields
-    tokenEndpoint <- optionalText "token_uri" (authTokenEndpoint rules) fields
-    ident <- requiredText "client_id" fields
-    secret <- requiredText "client_secret" fields
-    checkedClient rules endpoint tokenEndpoint (DesktopClient ident secret)
+  Just (Object fields) -> endpoints >>= check
+    where
+      endpoints = (,) <$> optionalText "auth_uri" (authEndpoint rules) fields
+                      <*> optionalText "token_uri" (authTokenEndpoint rules) fields
+      client = DesktopClient <$> requiredText "client_id" fields <*> requiredText "client_secret" fields
+      check (endpoint, tokenEndpoint) = client >>= checkedClient rules endpoint tokenEndpoint
   _ -> Left (failure "authorization_desktop_client_required")
 clientDocument _ _ = Left (failure "authorization_desktop_client_required")
 
@@ -157,14 +157,13 @@ supportedScopes groups scopes = not (Set.null requested) && requested == union &
     complete group = group `Set.isSubsetOf` requested
 
 tokenDocument :: AuthorizationRules -> DesktopClient -> [Text] -> UTCTime -> Value -> Result Value
-tokenDocument rules client scopes now (Object fields) = do
-  granted <- tokenText "scope" fields
-  kind <- tokenText "token_type" fields
-  access <- tokenText "access_token" fields
-  refresh <- tokenText "refresh_token" fields
-  lifetime <- expiryValue rules (KM.lookup "expires_in" fields)
-  validateGrant scopes granted kind
-  Right (authorizedDocument rules client scopes now access refresh lifetime)
+tokenDocument rules client scopes now (Object fields) = grant >>= authorize
+  where
+    text key = tokenText key fields
+    grant = (,) <$> text "scope" <*> text "token_type"
+    document = authorizedDocument rules client scopes now <$> text "access_token" <*> text "refresh_token" <*> lifetime
+    lifetime = expiryValue rules (KM.lookup "expires_in" fields)
+    authorize (granted, kind) = document <* validateGrant scopes granted kind
 tokenDocument _ _ _ _ _ = Left (failure "authorization_invalid_token_response")
 
 validateGrant :: [Text] -> Text -> Text -> Result ()

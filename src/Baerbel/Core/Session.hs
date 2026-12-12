@@ -16,7 +16,7 @@ import Baerbel.Core.Wording (Outbound(..), Wording(..), promptKeys)
 import Data.Aeson (Value)
 import Data.List (elemIndex, sortOn)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Time (LocalTime(..), TimeOfDay(..), UTCTime, ZonedTime, defaultTimeLocale, formatTime, timeZoneName, utcToZonedTime)
@@ -52,10 +52,9 @@ lastWords :: Text -> Text
 lastWords line = T.unwords (drop (max 0 (length spoken - 5)) spoken)
   where spoken = T.words line
 
-pinConfiguration :: Call -> Pin.PinConfig
-pinConfiguration (Call rules account wording) = (pinTemplate rules)
-  { Pin.pinEncoded = pinHash account, Pin.pinPrompt = promptPin wording
-  , Pin.pinIncorrect = incorrectPin wording, Pin.pinVerified = verifiedPin wording }
+pinConfiguration :: Call -> Maybe Pin.PinConfig
+pinConfiguration (Call rules account wording) = configured <$> pinHash account
+  where configured = Pin.PinConfig (privatePinRules rules) (promptPin wording) (incorrectPin wording) (verifiedPin wording)
 
 endConfiguration :: Call -> EndConfig
 endConfiguration (Call rules _ wording) = EndConfig (farewell wording) (farewellDone wording) (farewellMicros rules)
@@ -90,8 +89,8 @@ buildSessionWithProfile call now profile tools =
     wording = callWording call
     names = mapMaybe (textField "name") tools
     offers prefixes = any (\name -> any (`T.isPrefixOf` name) prefixes) names
-    pin = not (T.null (pinHash (callAccount call)))
-    protected = Pin.pinPrefixes (pinTemplate rules)
+    pin = isJust (pinHash (callAccount call))
+    protected = Pin.pinPrefixes (privatePinRules rules)
     blocks = [promptBlock call key | (True, key) <- promptKeys (pin && offers protected) (webSearch rules) offers]
     saved = [profile | offers ["profile_"]]
     time = timeContext call now

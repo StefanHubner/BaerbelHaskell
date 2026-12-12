@@ -24,22 +24,17 @@ import qualified Data.Text as Text
 type Places = MVar MapState
 
 saveCandidate :: MapsRules -> Places -> (Place, Candidate) -> IO Candidate
-saveCandidate rules places candidate = do
-  bytes <- randomBytes (mapsReferenceBytes rules)
-  stateMVar places (cacheCandidate rules bytes candidate)
+saveCandidate rules places candidate = randomBytes (mapsReferenceBytes rules) >>= save
+  where save bytes = stateMVar places (cacheCandidate rules bytes candidate)
 
 lookupArea :: MapsRules -> (Text -> Text) -> Send -> Places -> Text -> IO (Result AreaResolution)
-lookupArea rules redact send state text = do
-  current <- readMVar state
-  case Map.lookup key (fst (storedAreas current)) of
-    Just value -> pure (Right (ResolvedArea value))
-    Nothing -> runExceptT $ do
-      let request = geocodeRequest rules text
-      response <- ExceptT (requestJSON send request geocode)
-      area <- except (resolveArea rules redact response)
-      ExceptT (remember area)
+lookupArea rules redact send state text = readMVar state >>= maybe fetch cached . Map.lookup key . fst . storedAreas
   where
     key = Text.toCaseFold text
+    cached = pure . Right . ResolvedArea
+    request = geocodeRequest rules text
+    fetch = runExceptT (ExceptT (requestJSON send request geocode) >>= resolve)
+    resolve response = except (resolveArea rules redact response) >>= ExceptT . remember
     remember result@(ResolvedArea value) = stateMVar state (cacheArea rules key value result)
     remember result = pure (Right result)
 
@@ -47,32 +42,31 @@ findPlace :: MapsRules -> (Text -> Text) -> Send -> Places -> FindArgs -> IO (Re
 findPlace rules redact send places args = case planFind rules args of
   Left issue -> pure (Left issue)
   Right (FindContext result) -> pure (Right (toJSON result))
-  Right (FindQuery area query) -> runExceptT $ do
-    found <- ExceptT (lookupArea rules redact send places area)
-    ExceptT (searchArea rules redact send places query found)
+  Right (FindQuery area query) -> lookupArea rules redact send places area >>= either (pure . Left) search
+    where search = searchArea rules redact send places query
 
 searchArea :: MapsRules -> (Text -> Text) -> Send -> Places -> Text -> AreaResolution -> IO (Result Value)
 searchArea rules _ _ _ _ (AreaChoices candidates) = pure (Right (toJSON result))
   where result = NeedsContext "error" "needs_context" (mapsAreaPrompt rules) (Just candidates)
-searchArea rules redact send places query (ResolvedArea area) = runExceptT $ do
-  response <- ExceptT (requestJSON send request (decodeValue "maps_invalid_place_response"))
-  found <- except (placeCandidates rules redact response)
-  candidates <- maybe geocoded pure found
-  ExceptT (savePlaces rules redact places area candidates)
+searchArea rules redact send places query (ResolvedArea area) = runExceptT $
+  ExceptT (requestJSON send request (decodeValue "maps_invalid_place_response"))
+    >>= except . placeCandidates rules redact
+    >>= maybe geocoded pure
+    >>= lift . savePlaces rules redact places area
   where
     request = searchRequest rules query area
     fallback = geocodeRequest rules query
     geocoded = ExceptT (requestJSON send fallback geocode) >>= except . geocodeCandidates rules redact
 
-savePlaces :: MapsRules -> (Text -> Text) -> Places -> Geocode -> (Bool, [(Place, Candidate)]) -> IO (Result Value)
-savePlaces rules redact places area (more, candidates) = do
-  saved <- traverse (saveCandidate rules places) candidates
-  pure (Right (toJSON (findResult rules redact area more saved)))
+savePlaces :: MapsRules -> (Text -> Text) -> Places -> Geocode -> (Bool, [(Place, Candidate)]) -> IO Value
+savePlaces rules redact places area (more, candidates) =
+  toJSON . findResult rules redact area more <$> traverse (saveCandidate rules places) candidates
 
 maps :: MapsRules -> RouteRules -> (Text -> Text) -> Send -> Bool -> IO UTCTime -> IO Execute
-maps rules routeRules redact send elevation clock = do
-  places <- newMVar (MapState (Map.empty, []) (Map.empty, []))
-  pure (execute rules routeRules redact (apiSend rules send) elevation clock places)
+maps rules routeRules redact send elevation clock = execute rules routeRules redact sender elevation clock <$> newMVar initial
+  where
+    initial = MapState (Map.empty, []) (Map.empty, [])
+    sender = apiSend rules send
 
 execute :: MapsRules -> RouteRules -> (Text -> Text) -> Send -> Bool -> IO UTCTime -> Places -> Execute
 execute rules routeRules redact send elevation clock places name arguments _ = runExceptT $ case name of
@@ -83,21 +77,17 @@ execute rules routeRules redact send elevation clock places name arguments _ = r
   where
     decoded :: FromJSON a => Run a
     decoded = except (decodeValue "maps_invalid_arguments" arguments)
-    resolved reference = do
-      known <- lift (fst . storedPlaces <$> readMVar places)
-      except (resolvePlace known reference)
-    details args = do
-      let reference = detailsPlaceRef args
-      place <- resolved reference
-      let request = detailsRequest rules place
-      response <- ExceptT (requestJSON send request (decodeValue "maps_invalid_place_response"))
-      now <- lift clock
-      except (placeDetails rules redact now reference place response)
-    directions args = do
-      origin <- resolved (routeOriginRef args)
-      destination <- resolved (routeDestinationRef args)
-      ExceptT (route routeRules send elevation origin destination)
-
+    resolved reference = ExceptT (lookupPlace <$> readMVar places)
+      where lookupPlace state = resolvePlace (fst (storedPlaces state)) reference
+    details args = resolved reference >>= fetch
+      where
+        reference = detailsPlaceRef args
+        fetch place = ExceptT (requestJSON send (detailsRequest rules place) parsePlace) >>= render place
+        parsePlace = decodeValue "maps_invalid_place_response"
+        render place response = ExceptT (summarize <$> clock)
+          where summarize now = placeDetails rules redact now reference place response
+    directions args = endpoints >>= ExceptT . uncurry (route routeRules send elevation)
+      where endpoints = (,) <$> resolved (routeOriginRef args) <*> resolved (routeDestinationRef args)
 
 apiSend :: MapsRules -> Send -> Send
 apiSend rules send request = requestJSON send request (apiResponse rules)
